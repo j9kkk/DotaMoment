@@ -1,0 +1,81 @@
+# DotaMoment: control plane (server) + render worker (renderer).
+#
+#   cp .env.example .env      # set GPU GIDs, ports, optional proxy/mirrors
+#   docker compose up -d --build
+#   open http://127.0.0.1:8080/
+#
+# Constraints encoded here:
+#   * server needs outbound internet (OpenDota + Valve replay CDN); set
+#     HTTP_PROXY / HTTPS_PROXY in .env if your network needs a proxy;
+#   * renderer needs /dev/dri (Vulkan + VAAPI) and host video/render group IDs
+#     (VIDEO_GID / RENDER_GID); display stack is sway headless + Xwayland
+#     (RENDERER_BACKEND=wayland);
+#   * both containers use host networking so the renderer can reach the control
+#     plane on 127.0.0.1:${DOTAMOMENT_PORT} and Dota 2's VConsole2 stays on
+#     loopback 127.0.0.1:29000.
+name: dotamoment
+
+services:
+  server:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.server
+      args:
+        GO_IMAGE: ${GO_IMAGE:-golang:1.23}
+        GOPROXY: ${GOPROXY:-https://proxy.golang.org,direct}
+        HTTP_PROXY: ${HTTP_PROXY:-}
+        HTTPS_PROXY: ${HTTPS_PROXY:-}
+    image: dotamoment/server:${DOTAMOMENT_VERSION:-0.1}
+    network_mode: host
+    environment:
+      DATA_DIR: /data
+      PORT: ${DOTAMOMENT_PORT:-8080}
+      HTTP_PROXY: ${HTTP_PROXY:-}
+      HTTPS_PROXY: ${HTTPS_PROXY:-}
+      NO_PROXY: 127.0.0.1,localhost,.valve.net
+      TEMPLATES_DIR: /templates
+    volumes:
+      - ./data:/data
+      - ./templates:/templates:ro
+    restart: unless-stopped
+
+  renderer:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.renderer
+      args:
+        BASE_IMAGE: ${BASE_IMAGE:-debian:trixie-slim}
+        DEBIAN_MIRROR: ${DEBIAN_MIRROR:-}
+        HTTP_PROXY: ${HTTP_PROXY:-}
+        HTTPS_PROXY: ${HTTPS_PROXY:-}
+    image: dotamoment/renderer:${DOTAMOMENT_VERSION:-0.1}
+    network_mode: host
+    depends_on:
+      - server
+    devices:
+      - /dev/dri:/dev/dri
+    group_add:
+      - "${VIDEO_GID:-44}"    # host `video` group (`getent group video`)
+      - "${RENDER_GID:-109}"  # host `render` group (`getent group render`)
+    environment:
+      RENDERER_BACKEND: wayland
+      SERVER_URL: http://127.0.0.1:${DOTAMOMENT_PORT:-8080}
+      DOTA2_DIR: /data/dota2
+      WORK_DIR: /data/work
+      OUTPUTS_DIR: /data/outputs
+      CLIPS_DIR: /data/clips
+      HUD_MODE: clean
+      TEMPLATES_DIR: /templates
+      POLL_INTERVAL_SEC: "5"
+      HEARTBEAT_INTERVAL_SEC: "30"
+      XDG_RUNTIME_DIR: /tmp/xdg-runtime
+      PULSE_SERVER: unix:/tmp/pulse-native
+      LIBVA_DRIVER_NAME: ${LIBVA_DRIVER_NAME:-}
+    volumes:
+      - ./data:/data
+      - ./templates:/templates:ro
+    # Dota 2 + Vulkan need enough shared memory; the 64 MB default crashes randomly.
+    shm_size: "2gb"
+    command: ["python3", "-u", "/opt/renderer/worker.py"]
+    stop_grace_period: 60s
+    restart: unless-stopped

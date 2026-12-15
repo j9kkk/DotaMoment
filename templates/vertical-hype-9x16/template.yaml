@@ -1,0 +1,42 @@
+id: vertical-hype-9x16
+name: "竖屏高燃风 (9:16)"
+description: "9:16 竖屏高燃风：居中清晰前景带 + 高斯模糊背景填充 + 2.0s 片头 + 0.5s 淡入淡出转场 + 底部高光角标 + 战绩片尾。"
+aspect: "9:16"
+width: 1080
+height: 1920
+fps: 60
+is_default: false
+
+layout:
+  mode: blur_pad
+  crop_width_ratio: 0.62
+  blur_sigma: 28
+  fg_y_ratio: 0.50
+
+intro:
+  enabled: true
+  duration_sec: 2.0
+  title_template: "高燃时刻"
+  subtitle_template: "{hero_name} · MATCH {match_id}"
+
+outro:
+  enabled: true
+  duration_sec: 2.0
+  title_template: "战绩回顾"
+  subtitle_template: "{clip_count} 段高光 · MATCH {match_id}"
+
+transition:
+  type: fade
+  duration_sec: 0.5
+
+badge:
+  enabled: true
+  position: bottom_center
+  margin_x: 0
+  margin_y: 260
+  accent_color: "#ff3b5c"
+
+audio:
+  bgm_file: ""
+  bgm_volume: 0.30
+  duck_game_volume: 1.0

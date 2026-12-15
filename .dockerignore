@@ -1,0 +1,23 @@
+# 构建上下文瘦身：Go 源码 + 内嵌单页 + renderer/（Python worker）+ Dockerfile。
+# renderer/ 必须进上下文：docker/Dockerfile.renderer 要 COPY 它进镜像。
+.git
+.gitignore
+.env
+.env.*
+.worktrees
+data
+probe
+docs
+**/__pycache__
+**/*.pyc
+**/*.dem
+**/*.dem.bz2
+**/*.dem.part
+**/*.dem.download
+**/*.mp4
+**/*.db
+**/*.db-wal
+**/*.db-shm
+**/*_test.go.orig
+.DS_Store
+*.log

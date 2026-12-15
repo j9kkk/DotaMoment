@@ -1,0 +1,29 @@
+# 运行期数据与产物（绝不入 git）
+data/
+probe/
+*.dem
+*.dem.bz2
+*.dem.download
+*.dem.part
+*.mp4
+*.db
+*.db-wal
+*.db-shm
+
+# 构建/工具产物
+/server
+/bin/
+/dist/
+tmp/
+.next/
+node_modules/
+__pycache__/
+*.pyc
+
+# 本地环境
+.env
+.env.*
+!.env.example
+.DS_Store
+*.log
+.worktrees/

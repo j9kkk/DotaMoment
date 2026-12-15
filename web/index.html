@@ -1,0 +1,525 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DotaMoment</title>
+<link rel="icon" href="data:,">
+<style>
+  :root {
+    --bg: #0d1117;
+    --panel: #161b22;
+    --line: #30363d;
+    --text: #e6edf3;
+    --muted: #8b949e;
+    --accent: #4493f8;
+    --ok: #3fb950;
+    --warn: #d29922;
+    --bad: #f85149;
+    --radius: 8px;
+    --focus: #4493f8;
+  }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+
+  /* 全局交互规则：焦点环与圆角只在这里定义，组件不再各自覆盖。 */
+  :focus-visible {
+    outline: 2px solid var(--focus);
+    outline-offset: 2px;
+  }
+  a, button, input, select, video { border-radius: var(--radius); }
+
+  html, body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--text);
+    font: 14px/1.55 -apple-system, "Segoe UI", "Noto Sans SC", Roboto, sans-serif;
+  }
+  main { max-width: 880px; margin: 0 auto; padding: 40px 20px 80px; }
+  h1 { font-size: 20px; font-weight: 600; margin: 0 0 4px; letter-spacing: .2px; }
+  .sub { color: var(--muted); margin: 0 0 28px; font-size: 13px; }
+
+  form {
+    display: flex; gap: 10px; flex-wrap: wrap; align-items: flex-end;
+    background: var(--panel); border: 1px solid var(--line);
+    border-radius: var(--radius); padding: 16px;
+  }
+  label { display: block; font-size: 12px; color: var(--muted); margin-bottom: 6px; }
+  input, select {
+    background: #0d1117; color: var(--text);
+    border: 1px solid var(--line); padding: 9px 11px;
+    font: inherit; width: 220px;
+  }
+  input:hover, select:hover { border-color: #474e57; }
+  input[type="checkbox"] {
+    width: 16px; height: 16px; padding: 0; margin: 0;
+    background: transparent; border: 0;
+    accent-color: var(--accent); color-scheme: dark; cursor: pointer;
+  }
+  .check {
+    display: flex; align-items: center; gap: 6px;
+    color: var(--text); font-size: 13px; margin-bottom: 9px; cursor: pointer;
+  }
+  button {
+    background: var(--accent); color: #fff; border: 1px solid transparent;
+    padding: 9px 18px; font: inherit; font-weight: 600; cursor: pointer;
+  }
+  button:hover { background: #58a6ff; }
+  button:disabled { background: #21262d; color: var(--muted); cursor: not-allowed; }
+  button.del {
+    background: transparent; color: var(--bad); border: 1px solid var(--line);
+    padding: 2px 10px; font-size: 12px; font-weight: 500; flex: none;
+  }
+  button.del:hover { background: #2d1517; border-color: #5b1f1e; }
+  button.del:disabled { background: #21262d; color: var(--muted); border-color: var(--line); }
+
+  .list { margin-top: 20px; display: flex; flex-direction: column; gap: 10px; }
+  .list:empty { display: none; }
+  .job {
+    background: var(--panel); border: 1px solid var(--line);
+    border-radius: var(--radius); padding: 14px 16px;
+  }
+  /* 元数据允许换行：窄屏下不再把 hero/slot 截断成省略号。
+     桌面端与 job-id/status 同行，窄屏（<=720px）元数据整行折到下一行占满宽度。 */
+  .job-head { display: flex; align-items: flex-start; flex-wrap: nowrap; gap: 4px 10px; }
+  .job-id { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 13px; flex: none; }
+  .job-meta {
+    display: flex; flex-wrap: wrap; gap: 2px 6px;
+    color: var(--muted); font-size: 12px; flex: 1 1 0; min-width: 0;
+  }
+  /* 元数据按「match … / steam32 … / slot … / 英雄 / N 段高光」分段：
+     段间可换行，段内超长也可安全折行，任何视口下都不越过卡片边界。 */
+  .job-meta .meta-part {
+    min-width: 0; max-width: 100%;
+    white-space: normal; overflow-wrap: anywhere;
+  }
+  .job-meta .meta-part + .meta-part::before {
+    content: '·'; margin-right: 6px; color: var(--muted);
+  }
+  .job-head .status { flex: none; margin-left: auto; }
+  /* 窄屏：job-id/status/del 占第一行，元数据独占第二行，避免被挤压后越界或与徽章重叠。 */
+  @media (max-width: 720px) {
+    .job-head { flex-wrap: wrap; }
+    .job-head .job-meta { order: 2; flex: 1 1 100%; }
+  }
+  .status {
+    font-size: 12px; font-weight: 600; padding: 2px 9px;
+    border-radius: var(--radius); border: 1px solid var(--line); color: var(--muted);
+  }
+  .status.analyzing, .status.rendering { color: var(--warn); border-color: #513c11; }
+  .status.ready_to_render { color: var(--accent); border-color: #1f3d68; }
+  .status.done { color: var(--ok); border-color: #1c3b23; }
+  .status.failed { color: var(--bad); border-color: #5b1f1e; }
+
+  .stage { color: var(--muted); font-size: 12px; margin-top: 8px; }
+  .bar { height: 4px; background: #21262d; border-radius: var(--radius); margin-top: 8px; overflow: hidden; }
+  .bar > i { display: block; height: 100%; background: var(--accent); width: 0; transition: width .3s; }
+
+  table { width: 100%; border-collapse: collapse; margin-top: 12px; font-size: 13px; }
+  th, td { text-align: left; padding: 7px 8px; border-bottom: 1px solid var(--line); }
+  th { color: var(--muted); font-weight: 500; font-size: 12px; }
+  td.num { font-variant-numeric: tabular-nums; color: var(--muted); }
+  .tag { font-weight: 600; font-size: 12px; letter-spacing: .3px; }
+  .tag.rampage { color: #ff7b72; }
+  .tag.ultra_kill { color: #d29922; }
+  .tag.triple_kill { color: #79c0ff; }
+  .tag.aegis_snatch { color: #a5d6ff; }
+
+  .err { color: var(--bad); font-size: 12px; margin-top: 10px; white-space: pre-wrap; }
+  .rerender { margin-top: 8px; display: flex; align-items: center; gap: 8px; }
+  .rerender select { width: auto; padding: 3px 8px; font-size: 12px; }
+  .video-wrap:empty { display: none; }
+  video { width: 100%; margin-top: 12px; background: #000; border: 1px solid var(--line); }
+  .video-links { margin-top: 8px; font-size: 12px; }
+  .video-links a { color: var(--accent); text-decoration: none; }
+  .video-links a:hover { text-decoration: underline; }
+  .empty { color: var(--muted); font-size: 13px; padding: 18px 0; }
+</style>
+</head>
+<body>
+<main>
+  <h1>DotaMoment</h1>
+  <p class="sub">提交比赛与玩家，自动拉取 Valve 回放并识别三杀 / 四杀 / 暴走 / 抢盾高光。</p>
+
+  <form id="f">
+    <div>
+      <label for="match">match_id</label>
+      <input id="match" name="match_id" inputmode="numeric" placeholder="8000000000" required>
+    </div>
+    <div>
+      <label for="steam">steam32_id</label>
+      <input id="steam" name="steam32_id" inputmode="numeric" placeholder="123456789" required>
+    </div>
+    <div>
+      <label for="template">模板</label>
+      <select id="template" name="template_id"></select>
+    </div>
+    <label class="check" for="force">
+      <input id="force" name="force" type="checkbox">
+      强制重录
+    </label>
+    <button id="submit" type="submit">提交任务</button>
+  </form>
+
+  <div class="empty" id="empty">暂无任务</div>
+  <div class="list" id="list"></div>
+</main>
+
+<script>
+const listEl = document.getElementById('list');
+const emptyEl = document.getElementById('empty');
+const formEl = document.getElementById('f');
+const btnEl = document.getElementById('submit');
+const forceEl = document.getElementById('force');
+const templateEl = document.getElementById('template');
+const FALLBACK_TEMPLATE = { id: 'esports-clean-16x9', name: '电竞干净 16:9', aspect: '16:9', is_default: true };
+let templates = [FALLBACK_TEMPLATE];
+let defaultTemplateID = FALLBACK_TEMPLATE.id;
+function templateName(id) {
+  const t = templates.find(x => x.id === id);
+  return t ? t.name : (id || '');
+}
+const STAGE_TEXT = {
+  queued: '排队中',
+  fetching_replay: '拉取回放',
+  opening_replay: '打开回放',
+  parsing_replay: '解析回放',
+  detecting_highlights: '识别高光',
+  highlights_ready: '高光已就绪',
+  requeued_after_restart: '重启后重新排队',
+  claimed: '渲染 Worker 已领取',
+  rendered: '渲染完成',
+};
+const ACTIVE = new Set(['analyzing', 'ready_to_render', 'rendering']);
+// job_id -> { root, ...节点引用, clipsSig, videoURL }
+const cards = new Map();
+let timer = null;
+
+function esc(s) {
+  return String(s == null ? '' : s).replace(/[&<>"']/g, c => (
+    { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]
+  ));
+}
+function fmtSec(v) {
+  const s = Math.max(0, Math.round(v));
+  const m = Math.floor(s / 60);
+  return m + ':' + String(s % 60).padStart(2, '0');
+}
+function statusText(st) { return STAGE_TEXT[st] || st; }
+function heroShort(name) {
+  return String(name || '').replace(/^npc_dota_hero_/, '').replace(/_/g, ' ');
+}
+function el(tag, cls) {
+  const n = document.createElement(tag);
+  if (cls) n.className = cls;
+  return n;
+}
+function setText(node, text) {
+  text = text == null ? '' : String(text);
+  if (node.textContent !== text) node.textContent = text;
+}
+function setHidden(node, hidden) {
+  if (node.hidden !== hidden) node.hidden = hidden;
+}
+
+function clipsTable(h) {
+  const t = el('table');
+  t.innerHTML = '<thead><tr><th>#</th><th>高光</th><th>时间</th><th>tick</th><th>score</th></tr></thead><tbody>'
+    + h.clips.map(c => `<tr>
+      <td class="num">${esc(c.id)}</td>
+      <td class="tag ${esc(c.type)}">${esc(c.label)}</td>
+      <td class="num">${fmtSec(c.start_sec)} – ${fmtSec(c.end_sec)}</td>
+      <td class="num">${c.start_tick} – ${c.end_tick}</td>
+      <td class="num">${c.score}</td>
+    </tr>`).join('')
+    + '</tbody>';
+  return t;
+}
+
+function createCard() {
+  const root = el('div', 'job');
+  const head = el('div', 'job-head');
+  const idEl = el('span', 'job-id');
+  const metaEl = el('span', 'job-meta');
+  const statusEl = el('span', 'status');
+  const delBtn = el('button', 'del');
+  delBtn.type = 'button';
+  delBtn.textContent = '删除';
+  head.append(idEl, metaEl, statusEl, delBtn);
+
+  const stageEl = el('div', 'stage');
+  const barEl = el('div', 'bar');
+  const fillEl = el('i');
+  barEl.appendChild(fillEl);
+
+  const errEl = el('div', 'err');
+  const clipsEl = el('div', 'clips');
+  const videoEl = el('div', 'video-wrap');
+  const rerenderEl = el('div', 'rerender');
+  const retemplateEl = document.createElement('select');
+  retemplateEl.className = 'retemplate';
+  retemplateEl.setAttribute('aria-label', '换模板重剪');
+  retemplateEl.title = '选择其他模板，按该模板重剪';
+  rerenderEl.appendChild(retemplateEl);
+
+  root.append(head, stageEl, barEl, errEl, clipsEl, videoEl, rerenderEl);
+  const card = {
+    root, idEl, metaEl, statusEl, delBtn, stageEl, barEl, fillEl, errEl, clipsEl, videoEl,
+    rerenderEl, retemplateEl, retemplateSig: '', clipsSig: '', videoURL: '', metaSig: '', jobID: '', job: null,
+  };
+  delBtn.addEventListener('click', () => deleteJob(card));
+  retemplateEl.addEventListener('change', () => {
+    const target = retemplateEl.value;
+    if (target) reRenderJob(card, target);
+  });
+  return card;
+}
+
+// 只更新变化的节点：正在播放的 <video> 绝不能因为一次轮询被销毁重建。
+function renderJob(j, card) {
+  card.jobID = j.job_id;
+  card.job = j;
+  setText(card.idEl, j.job_id);
+
+  const h = j.highlights;
+  const parts = ['match ' + j.match_id, 'steam32 ' + j.steam32_id];
+  const tid = j.template_id || '';
+  const tname = templateName(tid);
+  parts.push('模板 ' + (tname && tname !== tid ? tname + ' (' + tid + ')' : tid));
+  if (h) {
+    parts.push('slot ' + h.player_slot);
+    if (h.hero_name) parts.push(heroShort(h.hero_name));
+    parts.push((h.clips || []).length + ' 段高光');
+  }
+  // 分隔符由 CSS ::before 渲染：窄屏折行时段首不会孤立出现「·」。
+  const metaKey = parts.join('\u0001');
+  if (card.metaSig !== metaKey) {
+    card.metaSig = metaKey;
+    card.metaEl.replaceChildren(...parts.map(p => {
+      const s = el('span', 'meta-part');
+      s.textContent = p;
+      return s;
+    }));
+  }
+
+  setText(card.statusEl, statusText(j.status));
+  const cls = 'status ' + j.status;
+  if (card.statusEl.className !== cls) card.statusEl.className = cls;
+
+  // 分析/渲染中的任务服务端会拒绝删除，这里同步禁用按钮。
+  const undeletable = j.status === 'analyzing' || j.status === 'rendering';
+  if (card.delBtn.disabled !== undeletable) card.delBtn.disabled = undeletable;
+  const delTitle = undeletable ? '任务进行中，暂不能删除' : '删除该任务及其成片';
+  if (card.delBtn.title !== delTitle) card.delBtn.title = delTitle;
+
+  // 已完成任务提供紧凑「换模板重剪」：只列出其他模板，选择即提交新任务。
+  const showRerender = j.status === 'done';
+  setHidden(card.rerenderEl, !showRerender);
+  if (showRerender) {
+    const others = templates.filter(t => t.id !== tid);
+    const sig = tid + '|' + others.map(t => t.id + ':' + t.name + ':' + t.aspect).join(',');
+    if (card.retemplateSig !== sig) {
+      card.retemplateSig = sig;
+      const opts = [new Option('换模板重剪…', '')];
+      others.forEach(t => opts.push(new Option(t.name + ' · ' + t.aspect, t.id)));
+      card.retemplateEl.replaceChildren(...opts);
+      card.retemplateEl.value = '';
+    }
+    card.retemplateEl.disabled = others.length === 0;
+    const rTitle = others.length === 0 ? '没有其他可用模板' : '选择其他模板，按该模板重剪';
+    if (card.retemplateEl.title !== rTitle) card.retemplateEl.title = rTitle;
+  }
+
+  const active = ACTIVE.has(j.status);
+  setHidden(card.stageEl, !active);
+  setHidden(card.barEl, !active);
+  if (active) {
+    const pct = Math.max(0, Math.min(100, Number(j.progress) || 0));
+    setText(card.stageEl, statusText(j.stage) + ' · ' + pct + '%');
+    card.fillEl.style.width = pct + '%';
+  }
+
+  setHidden(card.errEl, !j.error);
+  setText(card.errEl, j.error || '');
+
+  const sig = h ? JSON.stringify(h.clips || []) : '';
+  if (sig !== card.clipsSig) {
+    card.clipsSig = sig;
+    card.clipsEl.replaceChildren(h && h.clips && h.clips.length ? clipsTable(h) : document.createTextNode(''));
+  }
+
+  const vurl = (j.status === 'done' && j.video_url) ? j.video_url : '';
+  if (vurl !== card.videoURL) {
+    card.videoURL = vurl;
+    if (!vurl) {
+      card.videoEl.replaceChildren();
+    } else {
+      const v = document.createElement('video');
+      v.controls = true;
+      v.preload = 'metadata';
+      v.src = vurl;
+      const links = el('div', 'video-links');
+      const a = document.createElement('a');
+      a.href = vurl;
+      a.download = j.job_id + '.mp4';
+      a.textContent = '下载成片 MP4';
+      links.appendChild(a);
+      card.videoEl.replaceChildren(v, links);
+    }
+  }
+}
+
+// notice 只存用户操作提示（复用/提交失败/删除失败），跨轮询保留；
+// loadError 存轮询瞬时拉取失败，refresh() 成功即清空，不污染 notice。
+let notice = '';
+let loadError = '';
+
+function paintNotice() {
+  const msg = loadError || notice;
+  if (msg) {
+    setText(emptyEl, msg);
+    setHidden(emptyEl, false);
+    return;
+  }
+  setText(emptyEl, '暂无任务');
+  setHidden(emptyEl, listEl.children.length > 0);
+}
+
+function showNotice(msg) {
+  notice = msg || '';
+  paintNotice();
+}
+
+function schedule(active) {
+  if (active && !timer) timer = setInterval(refresh, 2000);
+  else if (!active && timer) { clearInterval(timer); timer = null; }
+}
+
+async function refresh() {
+  try {
+    const r = await fetch('/api/jobs?limit=20', { cache: 'no-store' });
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    const jobs = await r.json();
+
+    const seen = new Set();
+    jobs.forEach((j, i) => {
+      seen.add(j.job_id);
+      let card = cards.get(j.job_id);
+      if (!card) {
+        card = createCard();
+        cards.set(j.job_id, card);
+      }
+      // 顺序变化时才移动节点；同位置时完全不动 DOM，避免打断播放/动画。
+      if (listEl.children[i] !== card.root) listEl.insertBefore(card.root, listEl.children[i] || null);
+      renderJob(j, card);
+    });
+    for (const [id, card] of cards) {
+      if (!seen.has(id)) {
+        card.root.remove();
+        cards.delete(id);
+      }
+    }
+
+    loadError = '';
+    paintNotice();
+    schedule(jobs.some(j => ACTIVE.has(j.status)));
+  } catch (e) {
+    // 瞬时拉取失败只写 loadError，不写入 notice，恢复 200 后自动消失。
+    loadError = '读取任务列表失败：' + e.message;
+    paintNotice();
+    schedule(true);
+  }
+}
+
+async function deleteJob(card) {
+  if (!card.jobID || card.delBtn.disabled) return;
+  card.delBtn.disabled = true;
+  try {
+    const r = await fetch('/api/jobs/' + encodeURIComponent(card.jobID), { method: 'DELETE' });
+    const body = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(body.error || ('HTTP ' + r.status));
+    notice = '';
+    await refresh();
+  } catch (e) {
+    showNotice('删除失败：' + e.message);
+    await refresh();
+  }
+}
+
+async function reRenderJob(card, templateID) {
+  const j = card.job;
+  if (!j || !templateID) return;
+  card.retemplateEl.disabled = true;
+  try {
+    const r = await fetch('/api/jobs', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ match_id: j.match_id, steam32_id: j.steam32_id, template_id: templateID }),
+    });
+    const body = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(body.error || ('HTTP ' + r.status));
+    notice = body.reused
+      ? '已复用该模板任务 ' + body.job_id + '（' + statusText(body.status) + '）'
+      : '已提交换模板重剪：' + templateName(templateID);
+    await refresh();
+  } catch (e) {
+    showNotice('换模板重剪失败：' + e.message);
+    await refresh();
+  } finally {
+    card.retemplateEl.value = '';
+    card.retemplateEl.disabled = card.retemplateEl.options.length <= 1;
+  }
+}
+
+async function loadTemplates() {
+  try {
+    const r = await fetch('/api/templates', { cache: 'no-store' });
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    const data = await r.json();
+    if (Array.isArray(data.templates) && data.templates.length) templates = data.templates;
+    defaultTemplateID = data.default_template_id || (templates[0] && templates[0].id) || FALLBACK_TEMPLATE.id;
+  } catch (e) {
+    templates = [FALLBACK_TEMPLATE];
+    defaultTemplateID = FALLBACK_TEMPLATE.id;
+  }
+  const prev = templateEl.value;
+  templateEl.replaceChildren(...templates.map(t => new Option(t.name + ' · ' + t.aspect, t.id)));
+  if (prev && templates.some(t => t.id === prev)) templateEl.value = prev;
+  else if (templates.some(t => t.id === defaultTemplateID)) templateEl.value = defaultTemplateID;
+  else if (templates.length) templateEl.value = templates[0].id;
+}
+
+formEl.addEventListener('submit', async ev => {
+  ev.preventDefault();
+  const matchID = Number(document.getElementById('match').value.trim());
+  const steam32 = Number(document.getElementById('steam').value.trim());
+  if (!Number.isFinite(matchID) || !Number.isFinite(steam32) || matchID <= 0 || steam32 <= 0) return;
+  btnEl.disabled = true;
+  try {
+    const r = await fetch('/api/jobs', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        match_id: matchID,
+        steam32_id: steam32,
+        template_id: templateEl.value || defaultTemplateID,
+        force: forceEl.checked,
+      }),
+    });
+    const body = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(body.error || ('HTTP ' + r.status));
+    notice = body.reused
+      ? '已复用相同任务 ' + body.job_id + '（' + statusText(body.status) + '），勾选「强制重录」可重新生成'
+      : '';
+    await refresh();
+  } catch (e) {
+    showNotice('提交失败：' + e.message);
+  } finally {
+    btnEl.disabled = false;
+  }
+});
+
+loadTemplates().then(refresh);
+</script>
+</body>
+</html>

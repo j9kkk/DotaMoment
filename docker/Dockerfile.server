@@ -1,0 +1,40 @@
+ARG GO_IMAGE=golang:1.23
+
+FROM ${GO_IMAGE} AS build
+
+ARG GOPROXY=https://proxy.golang.org,direct
+ENV GOPROXY=${GOPROXY} \
+    GOFLAGS=-mod=mod \
+    CGO_ENABLED=0
+
+WORKDIR /src
+
+# 先只拷依赖清单，命中构建缓存。
+COPY go.mod go.sum ./
+RUN go mod download
+
+COPY . .
+
+RUN go vet ./... \
+ && CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o /out/server ./cmd/server \
+ && ls -l /out/server \
+ && mkdir -p /out/tmp && chmod 1777 /out/tmp
+
+# 运行体：纯静态二进制 + CA 证书 + 时区库 + 一个可写的 /tmp，无包管理器、无 shell。
+FROM scratch
+
+ENV DATA_DIR=/data
+ENV PORT=8080
+# scratch 没有 shell，TMPDIR 必须显式给；/tmp 由下面的 COPY 带入（1777）。
+ENV TMPDIR=/tmp
+
+COPY --from=build /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
+COPY --from=build /usr/share/zoneinfo /usr/share/zoneinfo
+# 空目录 + 1777：multipart 临时文件（未走流式解析的路径）与第三方库需要可写 /tmp。
+COPY --from=build /out/tmp /tmp
+COPY --from=build /out/server /server
+
+VOLUME ["/data"]
+EXPOSE 8080
+
+ENTRYPOINT ["/server"]

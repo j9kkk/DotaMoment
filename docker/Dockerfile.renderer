@@ -1,0 +1,140 @@
+# NOTE: intentionally no `# syntax=` directive — the classic Dockerfile parser
+# handles everything here, so builds do not depend on pulling an external
+# Dockerfile frontend image.
+#
+# DotaMoment Linux headless renderer image
+# ---------------------------------------------------------------------------
+# Capture chain (see docs/renderer-env.md):
+#   Xvfb (RADV real GPU) + x11grab --(h264_vaapi)--> mp4
+#   pulseaudio null-sink "virt" + `-f pulse -i virt.monitor` --(AAC 48k)--> m4a
+#   then `-c copy` mux.  NEVER put x11grab and pulse in the same ffmpeg process
+#   (frame rate collapses to ~4.4 fps, see docs/renderer-env.md).
+#
+# Build (from repo root; pass HTTP_PROXY/HTTPS_PROXY build-args if your network
+# needs a proxy for apt / the Valve CDN):
+#   docker build --network host \
+#     --build-arg HTTP_PROXY=<proxy> \
+#     --build-arg HTTPS_PROXY=<proxy> \
+#     -t dotamoment/renderer:0.1 -f docker/Dockerfile.renderer .
+
+ARG BASE_IMAGE=debian:trixie-slim
+FROM ${BASE_IMAGE}
+
+ARG HTTP_PROXY=
+ARG HTTPS_PROXY=
+ARG DEBIAN_MIRROR=
+
+# LIBVA_DRIVER_NAME is intentionally left to libva auto-detection. Override it
+# at runtime (e.g. `LIBVA_DRIVER_NAME=radeonsi`) if auto-detection picks the
+# wrong driver on your GPU. Note: libva rejects an empty-but-set value, so
+# xenv.sh unsets it when empty.
+ENV DEBIAN_FRONTEND=noninteractive \
+    LANG=C.UTF-8 \
+    DISPLAY=:99 \
+    XDG_RUNTIME_DIR=/tmp/xdg-runtime \
+    PULSE_SERVER=unix:/tmp/pulse-native \
+    DOTA2_DIR=/data/dota2 \
+    PATH=/usr/local/bin:$PATH
+
+# Runtime packages: X / GL / Vulkan / VAAPI, headless compositor + capture,
+# audio, ffmpeg, CJK fonts for overlay text, Python runtime for renderer/*.py,
+# and small diagnostic tools.
+#
+#   X / GL / Vulkan / VAAPI : xvfb x11-utils x11-apps xauth libgl1 libegl1
+#                             libglx-mesa0 libgl1-mesa-dri mesa-utils libvulkan1
+#                             mesa-vulkan-drivers mesa-va-drivers vainfo
+#                             vulkan-tools
+#   headless comp / capture  : sway xwayland wf-recorder grim
+#                             Xvfb cannot present a Vulkan swapchain (its DRI3
+#                             extension is advertised but xcb_dri3_open has no
+#                             DRM fd), so Dota 2 dies with CreateSwapChain().
+#                             The game therefore runs as an X11 client inside
+#                             sway's headless output + Xwayland, and wf-recorder
+#                             grabs that output through wlr-screencopy (dmabuf,
+#                             no X readback). See docs/renderer-env.md §5.
+#   audio                   : pulseaudio pulseaudio-utils libpulse0
+#   capture / encode        : ffmpeg (x11grab, pulse, h264_vaapi, drawtext)
+#   fonts                   : fontconfig fonts-dejavu-core fonts-noto-core
+#                             fonts-noto-cjk
+#   python                  : python3 python3-requests python3-yaml python3-pil
+#                             (yaml = template packages, PIL = intro/outro/badge PNGs)
+#   tooling                 : ca-certificates curl procps tini xdotool tzdata
+RUN set -eux; \
+    if [ -n "$HTTP_PROXY" ]; then \
+        printf 'Acquire::http::Proxy "%s";\nAcquire::https::Proxy "%s";\n' \
+            "$HTTP_PROXY" "${HTTPS_PROXY:-$HTTP_PROXY}" \
+            > /etc/apt/apt.conf.d/99build-proxy; \
+    fi; \
+    if [ -n "$DEBIAN_MIRROR" ]; then \
+        mirror="$(printf '%s' "$DEBIAN_MIRROR" | sed -e 's|/*$||' -e 's|/debian$||')"; \
+        sed -i "s|http://deb.debian.org|$mirror|g" /etc/apt/sources.list.d/debian.sources; \
+    fi; \
+    apt-get update; \
+    apt-get install -y --no-install-recommends \
+        xvfb x11-utils x11-apps xauth \
+        libgl1 libegl1 libglx-mesa0 libgl1-mesa-dri mesa-utils \
+        libvulkan1 mesa-vulkan-drivers \
+        mesa-va-drivers vainfo vulkan-tools \
+        sway xwayland wf-recorder grim \
+        pulseaudio pulseaudio-utils libpulse0 \
+        ffmpeg \
+        fontconfig fonts-dejavu-core fonts-noto-core fonts-noto-cjk \
+        python3 python3-requests python3-yaml python3-pil \
+        ca-certificates curl procps tini xdotool tzdata \
+        lib32gcc-s1 libc6-i386; \
+    rm -f /etc/apt/apt.conf.d/99build-proxy; \
+    apt-get clean; \
+    rm -rf /var/lib/apt/lists/*
+
+# Fail the build early if any part of the capture chain is missing.
+RUN set -eux; \
+    ffmpeg -hide_banner -devices 2>/dev/null | grep -q x11grab; \
+    for b in Xvfb xdpyinfo vulkaninfo vainfo vkcube ffmpeg ffprobe pulseaudio pactl \
+             python3 tini sway Xwayland wf-recorder grim xdotool; do \
+        command -v "$b"; \
+    done; \
+    ffmpeg -hide_banner -encoders 2>/dev/null | grep -q h264_vaapi; \
+    python3 -c 'import requests, yaml, PIL; print("requests", requests.__version__, "yaml", yaml.__version__, "PIL", PIL.__version__)'
+
+
+# steamcmd: fetched from Valve CDN at build time. Anonymous login is enough to
+# *install* the tool; only the AppID 570 download needs a real account later.
+# If the CDN is not directly reachable, pass the proxy build-args (see the
+# build command at the top of this file).
+ARG STEAMCMD_URL=https://steamcdn-a.akamaihd.net/client/installer/steamcmd_linux.tar.gz
+RUN set -eux; \
+    mkdir -p /opt/steamcmd; \
+    if [ -n "$HTTP_PROXY" ]; then \
+        export http_proxy="$HTTP_PROXY" https_proxy="${HTTPS_PROXY:-$HTTP_PROXY}"; \
+    fi; \
+    curl -fsSL --retry 3 --connect-timeout 20 -o /tmp/steamcmd.tar.gz "$STEAMCMD_URL"; \
+    tar -xzf /tmp/steamcmd.tar.gz -C /opt/steamcmd; \
+    rm -f /tmp/steamcmd.tar.gz; \
+    chmod 755 /opt/steamcmd/steamcmd.sh; \
+    test -x /opt/steamcmd/linux32/steamcmd
+
+# Renderer scripts: entrypoint, X/PulseAudio bring-up, recording + stage A/B
+# acceptance helpers. Each script is symlinked into /usr/local/bin.
+COPY docker/renderer/ /opt/renderer/
+# Render worker (vconsole.py / recorder.py / worker.py) + its unit tests.
+COPY renderer/ /opt/renderer/
+# Declarative template packages: /templates/<id>/template.yaml
+COPY templates/ /templates/
+# PYTHONPATH so worker.py can `import recorder` / `import vconsole` no matter
+# what the working directory is (the worker is exec'd directly by compose).
+ENV PYTHONPATH=/opt/renderer
+# Clean master-tape contract defaults (see docs/renderer-worker.md §master):
+# /data/clips/<match_id>_<steam32_id>/{timeline.json,clip-*.mp4}
+ENV CLIPS_DIR=/data/clips HUD_MODE=clean TEMPLATES_DIR=/templates
+RUN set -eux; \
+    find /opt/renderer -maxdepth 1 -type f \( -name '*.sh' -o -name '*.py' \) -exec chmod 755 {} +; \
+    find /opt/renderer -maxdepth 1 -type f \( -name '*.sh' -o -name '*.py' \) | while read -r s; do \
+        ln -sf "$s" "/usr/local/bin/$(basename "$s")"; \
+    done; \
+    mkdir -p /data/clips /data/dota2 /data/replays /data/outputs /data/work /tmp/xdg-runtime
+
+WORKDIR /opt/renderer
+# tini as PID 1 so Xvfb/pulseaudio/ffmpeg children are reaped and signals are
+# forwarded (no zombie Xvfb after a recording job).
+ENTRYPOINT ["/usr/bin/tini", "--", "/opt/renderer/entrypoint.sh"]
+CMD ["/bin/bash"]

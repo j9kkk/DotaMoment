@@ -1,0 +1,558 @@
+"""Compositor tests: pure filtergraph/timeline checks + real FFmpeg renders."""
+import dataclasses
+import io
+import json
+import os
+import shutil
+import statistics
+import subprocess
+import sys
+import tempfile
+import unittest
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+import compositor  # noqa: E402
+import templates  # noqa: E402
+from compositor import (  # noqa: E402
+    Segment, badge_windows, build_compose_plan, build_timeline, card_context,
+    compose_template, format_text, hero_display_name, overlay_xy,
+    render_badge_png, render_card_png, wrap_text,
+)
+from PIL import Image, ImageDraw, ImageFont  # noqa: E402
+
+HAVE_FFMPEG = shutil.which("ffmpeg") and shutil.which("ffprobe")
+
+
+def shipped_templates():
+    root = templates.default_templates_dir()
+    return (templates.load_template("esports-clean-16x9", root),
+            templates.load_template("vertical-hype-9x16", root))
+
+
+class TextHelperTests(unittest.TestCase):
+    def test_hero_display_name(self):
+        self.assertEqual(hero_display_name("npc_dota_hero_antimage"), "Antimage")
+        self.assertEqual(hero_display_name("npc_dota_hero_queenofpain"), "Queenofpain")
+        self.assertEqual(hero_display_name("npc_dota_hero_phantom_assassin"), "Phantom Assassin")
+        self.assertEqual(hero_display_name(""), "")
+
+    def test_format_text_placeholders(self):
+        ctx = card_context({"hero_name": "npc_dota_hero_antimage", "match_id": 9115058345}, 2)
+        self.assertEqual(ctx["hero_name"], "Antimage")
+        self.assertEqual(format_text("{hero_name} · MATCH {match_id}", ctx),
+                         "Antimage · MATCH 9115058345")
+        self.assertEqual(format_text("unknown {nope} placeholder", ctx), "unknown  placeholder")
+        self.assertEqual(format_text("", ctx), "")
+        self.assertEqual(format_text("literal { broken", ctx), "literal { broken")
+
+    def test_wrap_text_breaks_long_lines(self):
+        font = compositor.load_font(compositor.find_font(True), 40)
+        draw = ImageDraw.Draw(Image.new("RGB", (10, 10)))
+        lines = wrap_text(draw, "A" * 200, font, 400)
+        self.assertGreater(len(lines), 1)
+        self.assertEqual("".join(lines), "A" * 200)
+
+
+class TimelineTests(unittest.TestCase):
+    def test_build_timeline_offsets_accumulate(self):
+        starts, total = build_timeline([10.0, 10.0, 10.0], 0.5)
+        self.assertEqual(starts, [0.0, 9.5, 19.0])
+        self.assertAlmostEqual(total, 29.0, places=3)
+
+    def test_build_timeline_rejects_empty_and_short_segments(self):
+        with self.assertRaises(ValueError):
+            build_timeline([], 0.5)
+        with self.assertRaises(ValueError):
+            build_timeline([0.2, 10.0], 0.5)
+        with self.assertRaises(ValueError):
+            build_timeline([10.0, 10.0], -1)
+        # the xfade tail segment is also a transition input and must be long enough
+        with self.assertRaises(ValueError):
+            build_timeline([2.5, 0.3], 0.6)
+        # a single-segment timeline never xfades, so its duration is unconstrained
+        self.assertEqual(build_timeline([0.3], 0.6), ([0.0], 0.3))
+
+    def test_badge_windows_are_contiguous_and_half_open(self):
+        segs = [Segment("clip", 0, 1, 2.0, 0), Segment("clip", 2, 3, 2.0, 1)]
+        starts, total = build_timeline([2.0, 2.0], 0.6)
+        windows = badge_windows(segs, starts, total, 0.6)
+        self.assertEqual(windows, [(0, (0.0, 1.7)), (1, (1.7, 3.4))])
+        for t in (0.0, 0.8, 1.699, 1.701, 2.5, 3.399):
+            self.assertEqual(sum(1 for _i, (a, b) in windows if a <= t < b), 1, "t=%s" % t)
+
+    def test_badge_windows_skip_intro_and_outro_only_time(self):
+        segs = [
+            Segment("intro", 0, 1, 2.5),
+            Segment("clip", 2, 3, 2.0, 0),
+            Segment("clip", 4, 5, 2.0, 1),
+            Segment("outro", 6, 7, 2.0),
+        ]
+        starts, total = build_timeline([2.5, 2.0, 2.0, 2.0], 0.6)
+        self.assertEqual(starts, [0.0, 1.9, 3.3, 4.7])
+        self.assertAlmostEqual(total, 6.7, places=3)
+        windows = badge_windows(segs, starts, total, 0.6)
+        self.assertEqual(windows, [(0, (2.2, 3.6)), (1, (3.6, 5.0))])
+        # no badge during the intro card, the intro->clip0 first half, or the outro
+        for t in (0.0, 1.0, 2.1, 5.1, 6.0):
+            self.assertEqual(sum(1 for _i, (a, b) in windows if a <= t < b), 0, "t=%s" % t)
+        for t in (2.25, 2.8, 3.59, 3.61, 4.2, 4.99):
+            self.assertEqual(sum(1 for _i, (a, b) in windows if a <= t < b), 1, "t=%s" % t)
+
+
+class FilterPlanTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.t16, cls.t916 = shipped_templates()
+
+    def _plan(self, template, labels=("TRIPLE KILL", "RAMPAGE"), durations=(2.0, 2.0), **kw):
+        assets = {
+            "intro_png": "/tmp/intro.png",
+            "outro_png": "/tmp/outro.png",
+            "badge_pngs": ["/tmp/b%d.png" % i for i in range(len(labels))],
+            "bgm_path": template.bgm_path(),
+        }
+        assets.update(kw)
+        return build_compose_plan(
+            template, ["/tmp/c%d.mp4" % i for i in range(len(labels))],
+            list(durations), list(labels), "/tmp/out.mp4", **assets)
+
+    def test_16x9_fit_plan_has_intro_clips_outro_and_gated_badges(self):
+        plan = self._plan(self.t16)
+        self.assertAlmostEqual(plan.expected_duration, 6.7, places=3)
+        self.assertEqual(plan.badge_windows, [(0, 2.2, 3.6), (1, 3.6, 5.0)])
+        graph = plan.graph
+        self.assertIn("scale=1920:1080:force_original_aspect_ratio=decrease", graph)
+        self.assertIn("pad=1920:1080:(ow-iw)/2:(oh-ih)/2:color=black", graph)
+        self.assertNotIn("gblur", graph)
+        self.assertNotIn("drawtext", graph)
+        self.assertIn("xfade=transition=fade:duration=0.600:offset=1.900", graph)
+        self.assertIn("xfade=transition=fade:duration=0.600:offset=3.300", graph)
+        self.assertIn("xfade=transition=fade:duration=0.600:offset=4.700", graph)
+        self.assertEqual(graph.count("acrossfade=d=0.600"), 3)
+        self.assertIn("overlay=x=W-w-64:y=56:enable='gte(t\\,2.200)*lt(t\\,3.600)'", graph)
+        self.assertIn("overlay=x=W-w-64:y=56:enable='gte(t\\,3.600)*lt(t\\,5.000)'", graph)
+        self.assertIn("scale=out_range=tv,format=yuv420p[vout]", graph)
+        cmd = plan.cmd
+        self.assertEqual(cmd[0], "ffmpeg")
+        self.assertEqual(cmd.count("-i"), 8)           # intro v+a, 2 clips, outro v+a, 2 badges
+        self.assertIn("libx264", cmd)
+        self.assertIn("aac", cmd)
+        self.assertIn("+faststart", cmd)
+        self.assertEqual(cmd[cmd.index("-r") + 1], "60")
+        self.assertEqual(cmd[-1], "/tmp/out.mp4")
+
+    def test_9x16_blur_pad_plan_and_bottom_badge(self):
+        plan = self._plan(self.t916, durations=(2.0, 2.0))
+        self.assertAlmostEqual(plan.expected_duration, 6.5, places=3)
+        self.assertEqual(plan.badge_windows, [(0, 1.75, 3.25), (1, 3.25, 4.75)])
+        graph = plan.graph
+        self.assertIn("split=2", graph)
+        self.assertIn("crop=iw*0.6200:ih:iw*(1-0.6200)/2:0", graph)
+        self.assertIn("gblur=sigma=7.00", graph)       # blur_sigma 28 at 1/4 resolution
+        self.assertIn("overlay=x=(W-w)/2:y=(H-h)*0.5000", graph)
+        self.assertIn("overlay=x=(W-w)/2:y=H-h-260", graph)
+        self.assertIn("xfade=transition=fade:duration=0.500:offset=1.500", graph)
+        self.assertEqual(plan.cmd[plan.cmd.index("-r") + 1], "60")
+
+    def test_9x16_blur_pad_only_applies_to_clip_segments(self):
+        """Intro/outro cards are full-canvas PNGs: no crop/zoom/blur chains."""
+        plan = self._plan(self.t916, durations=(2.0, 2.0))
+        parts = plan.graph.split(";")
+        # input layout: intro v=0/a=1, clip0=2, clip1=3, outro v=4/a=5, badges 6/7
+        intro = [p for p in parts if p.startswith("[0:v]")]
+        outro = [p for p in parts if p.startswith("[4:v]")]
+        clip0 = [p for p in parts if p.startswith("[2:v]")]
+        clip1 = [p for p in parts if p.startswith("[3:v]")]
+        self.assertEqual(len(intro), 1)
+        self.assertEqual(len(outro), 1)
+        for name, chain in (("intro", intro[0]), ("outro", outro[0])):
+            self.assertNotIn("gblur", chain, name)
+            self.assertNotIn("crop=iw*", chain, name)
+            self.assertNotIn("split=2", chain, name)
+            self.assertIn("fps=60", chain)
+            self.assertIn("scale=1080:1920:flags=lanczos", chain)
+            self.assertIn("setsar=1", chain)
+            self.assertIn("format=yuv420p", chain)
+        self.assertEqual(len(clip0), 1)
+        self.assertEqual(len(clip1), 1)
+        for name, chain, tag in (("clip0", clip0[0], "s1"), ("clip1", clip1[0], "s2")):
+            self.assertIn("split=2[%sbg][%sfg]" % (tag, tag), chain, name)
+            bg = [p for p in parts if p.startswith("[%sbg]" % tag)]
+            fg = [p for p in parts if p.startswith("[%sfg]" % tag)]
+            self.assertEqual(len(bg), 1, name)
+            self.assertEqual(len(fg), 1, name)
+            self.assertIn("gblur=sigma=7.00", bg[0], name)
+            self.assertIn("crop=iw*0.6200:ih:iw*(1-0.6200)/2:0", fg[0], name)
+        self.assertEqual(plan.graph.count("gblur=sigma=7.00"), 2)
+        self.assertEqual(plan.graph.count("crop=iw*0.6200"), 2)
+
+    def test_single_clip_without_cards_has_no_xfade(self):
+        t = dataclasses.replace(
+            self.t16,
+            intro=dataclasses.replace(self.t16.intro, enabled=False),
+            outro=dataclasses.replace(self.t16.outro, enabled=False))
+        plan = self._plan(t, labels=("AEGIS SNATCH",), durations=(3.0,))
+        self.assertAlmostEqual(plan.expected_duration, 3.0, places=3)
+        self.assertNotIn("xfade", plan.graph)
+        self.assertIn("overlay=x=W-w-64:y=56:enable='gte(t\\,0.000)*lt(t\\,3.000)'", plan.graph)
+        self.assertEqual(plan.cmd.count("-i"), 2)      # clip (v+a) + badge
+
+    def test_zero_transition_falls_back_to_concat(self):
+        t = dataclasses.replace(
+            self.t16,
+            transition=dataclasses.replace(self.t16.transition, duration_sec=0.0),
+            intro=dataclasses.replace(self.t16.intro, enabled=False),
+            outro=dataclasses.replace(self.t16.outro, enabled=False))
+        plan = self._plan(t, durations=(2.0, 2.0))
+        self.assertAlmostEqual(plan.expected_duration, 4.0, places=3)
+        self.assertNotIn("xfade", plan.graph)
+        self.assertIn("concat=n=2:v=1:a=0", plan.graph)
+        self.assertIn("concat=n=2:v=0:a=1", plan.graph)
+
+    def test_bgm_adds_loop_input_and_ducked_mix(self):
+        t = dataclasses.replace(
+            self.t16,
+            audio=dataclasses.replace(self.t16.audio, bgm_file="/music/hype.wav",
+                                      bgm_volume=0.4, duck_game_volume=0.6))
+        plan = self._plan(t)
+        self.assertIn("-stream_loop", plan.cmd)
+        self.assertIn("/music/hype.wav", plan.cmd)
+        self.assertIn("volume=0.600[agame]", plan.graph)
+        self.assertIn("atrim=0:6.700", plan.graph)
+        self.assertIn("volume=0.400[abgm]", plan.graph)
+        self.assertIn("amix=inputs=2:duration=first:dropout_transition=0:normalize=0[aout]",
+                      plan.graph)
+
+    def test_badge_positions(self):
+        expected = {
+            "top_left": ("64", "56"),
+            "top_right": ("W-w-64", "56"),
+            "top_center": ("(W-w)/2", "56"),
+            "bottom_left": ("64", "H-h-56"),
+            "bottom_right": ("W-w-64", "H-h-56"),
+            "bottom_center": ("(W-w)/2", "H-h-56"),
+        }
+        for position, xy in expected.items():
+            t = dataclasses.replace(
+                self.t16, badge=dataclasses.replace(self.t16.badge, position=position))
+            self.assertEqual(overlay_xy(t), xy, position)
+
+    def test_plan_rejects_bad_inputs(self):
+        with self.assertRaises(ValueError):
+            self._plan(self.t16, labels=("A", "B"), durations=(2.0, 2.0), badge_pngs=["/b0.png"])
+        with self.assertRaises(ValueError):
+            self._plan(self.t16, intro_png=None)
+        with self.assertRaises(ValueError):
+            self._plan(self.t16, badge_pngs=None)
+        with self.assertRaises(ValueError):
+            build_compose_plan(self.t16, ["/a.mp4"], [2.0], ["A", "B"], "/o.mp4",
+                               intro_png="/i.png", outro_png="/o.png",
+                               badge_pngs=["/b.png"])
+        with self.assertRaises(ValueError):
+            build_compose_plan(self.t16, ["/a.mp4", "/b.mp4"], [2.0, 2.0], ["A", "B"],
+                               "/o.mp4", intro_png="/i.png", outro_png="/o.png",
+                               badge_pngs=["/b0.png"])
+        with self.assertRaises(ValueError):
+            build_compose_plan(self.t16, [], [], [], "/o.mp4")
+
+
+class PillowAssetTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.t16, cls.t916 = shipped_templates()
+        cls.tmp = tempfile.mkdtemp(prefix="assets-test-")
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.tmp, ignore_errors=True)
+
+    def test_intro_and_outro_cards_match_canvas_and_contain_text(self):
+        ctx = card_context({"hero_name": "npc_dota_hero_antimage", "match_id": 9115058345}, 2)
+        for template in (self.t16, self.t916):
+            for kind in ("intro", "outro"):
+                path = os.path.join(self.tmp, "%s-%s.png" % (template.id, kind))
+                render_card_png(template, kind, ctx, path)
+                img = Image.open(path)
+                self.assertEqual(img.size, (template.width, template.height))
+                self.assertEqual(img.mode, "RGB")
+                gray = img.convert("L")
+                bright = sum(1 for v in gray.getdata() if v > 200)
+                self.assertGreater(bright, 500, "%s %s 没有渲染出文字" % (template.id, kind))
+                # corners are the dark gradient backdrop, not text
+                corner = gray.crop((0, 0, 80, 80))
+                self.assertLess(statistics.mean(corner.getdata()), 80)
+
+    def test_badge_png_is_transparent_with_plate_and_accent(self):
+        a = os.path.join(self.tmp, "badge-a.png")
+        b = os.path.join(self.tmp, "badge-b.png")
+        render_badge_png(self.t16, "TRIPLE KILL", a)
+        render_badge_png(self.t16, "RAMPAGE", b)
+        img_a = Image.open(a)
+        self.assertEqual(img_a.mode, "RGBA")
+        self.assertGreater(img_a.width, 200)
+        self.assertGreater(img_a.height, 40)
+        self.assertEqual(img_a.getpixel((0, 0))[3], 0, "圆角外侧必须透明")
+        alphas = [px[3] for px in img_a.getdata()]
+        self.assertGreater(sum(1 for v in alphas if v > 200), 100)
+        # accent bar colour (#ffb020) is present
+        rgb = img_a.convert("RGB")
+        accent_hits = sum(1 for px in rgb.getdata()
+                          if abs(px[0] - 255) < 12 and abs(px[1] - 176) < 12 and px[2] < 60)
+        self.assertGreater(accent_hits, 50)
+        img_b = Image.open(b)
+        self.assertNotEqual(img_a.size, img_b.size, "不同标签的角标宽度应随文字变化")
+
+
+@unittest.skipUnless(HAVE_FFMPEG, "ffmpeg/ffprobe not installed")
+class ComposeIntegrationTests(unittest.TestCase):
+    """Real FFmpeg renders of the shipped templates against synthetic clips."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.t16, cls.t916 = shipped_templates()
+        cls.dir = tempfile.mkdtemp(prefix="compose-int-")
+
+        def make_clip(name, video_src, tone, dur=2):
+            path = os.path.join(cls.dir, name)
+            subprocess.run([
+                "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
+                "-f", "lavfi", "-i", video_src,
+                "-f", "lavfi", "-i", "sine=frequency=%d:sample_rate=48000:duration=%d" % (tone, dur),
+                "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
+                "-c:a", "aac", "-ar", "48000", "-ac", "2", "-shortest", path,
+            ], check=True)
+            return path
+
+        cls.clips = [
+            make_clip("clip-a.mp4", "color=c=0x203040:s=1920x1080:r=60:d=2", 440),
+            make_clip("clip-b.mp4", "color=c=0x402010:s=1920x1080:r=60:d=2", 660),
+        ]
+        cls.flat_clips = [
+            make_clip("flat-a.mp4", "color=c=0x303030:s=1920x1080:r=60:d=2", 440),
+            make_clip("flat-b.mp4", "color=c=0x303030:s=1920x1080:r=60:d=2", 660),
+        ]
+        cls.pattern_clips = [
+            make_clip("pat-a.mp4", "testsrc2=s=1920x1080:r=60:d=2", 440),
+            make_clip("pat-b.mp4", "testsrc2=s=1920x1080:r=60:d=2", 660),
+        ]
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.dir, ignore_errors=True)
+
+    def _probe(self, path):
+        out = subprocess.run(
+            ["ffprobe", "-v", "error", "-print_format", "json", "-show_streams",
+             "-show_format", path], capture_output=True, text=True, check=True).stdout
+        return json.loads(out)
+
+    def _frame(self, path, t):
+        buf = subprocess.run(
+            ["ffmpeg", "-hide_banner", "-loglevel", "error", "-ss", "%.3f" % t,
+             "-i", path, "-frames:v", "1", "-f", "image2pipe", "-vcodec", "png", "-"],
+            capture_output=True, check=True).stdout
+        return Image.open(io.BytesIO(buf)).convert("RGB")
+
+    @staticmethod
+    def _bright_count(img, box, threshold=180):
+        crop = img.crop(box).convert("L")
+        return sum(1 for v in crop.getdata() if v > threshold)
+
+    @staticmethod
+    def _hf_energy(img, box):
+        """Mean horizontal pixel-to-pixel jump: high on sharp detail, low when blurred."""
+        crop = img.crop(box).convert("L")
+        w, h = crop.size
+        px = crop.tobytes()
+        total = 0
+        for y in range(h):
+            row = px[y * w:(y + 1) * w]
+            total += sum(abs(row[x + 1] - row[x]) for x in range(w - 1))
+        return total / float(h * (w - 1))
+
+    def _assert_av(self, path, width, height, duration):
+        probe = self._probe(path)
+        streams = probe["streams"]
+        video = [s for s in streams if s["codec_type"] == "video"][0]
+        audio = [s for s in streams if s["codec_type"] == "audio"][0]
+        self.assertEqual(video["codec_name"], "h264")
+        self.assertEqual((video["width"], video["height"]), (width, height))
+        self.assertEqual(video["avg_frame_rate"], "60/1")
+        self.assertEqual(video["pix_fmt"], "yuv420p")
+        self.assertEqual(audio["codec_name"], "aac")
+        self.assertEqual(audio["sample_rate"], "48000")
+        self.assertEqual(audio["channels"], 2)
+        actual = float(probe["format"]["duration"])
+        self.assertAlmostEqual(actual, duration, delta=0.6)
+        return probe
+
+    def test_16x9_shipped_template_end_to_end(self):
+        out = os.path.join(self.dir, "out-16x9.mp4")
+        meta = {"hero_name": "npc_dota_hero_antimage", "match_id": 9115058345}
+        compose_template(self.t16, self.clips, ["TRIPLE KILL", "RAMPAGE"], out,
+                         meta=meta, preset="ultrafast")
+        self.assertGreater(os.path.getsize(out), 50_000)
+        # intro 2.5 + clip 2 + clip 2 + outro 2.0 - 3 * 0.6 = 6.7
+        self._assert_av(out, 1920, 1080, 6.7)
+
+        center = (460, 350, 1460, 700)
+        top_right = (1220, 0, 1920, 220)
+
+        intro = self._frame(out, 0.5)
+        self.assertGreater(self._bright_count(intro, center), 200, "片头卡标题缺失")
+        self.assertLess(self._bright_count(intro, top_right), 30, "片头期间不应出现角标")
+
+        body = self._frame(out, 2.8)
+        self.assertGreater(self._bright_count(body, top_right), 100, "右上角角标缺失")
+        self.assertLess(self._bright_count(body, center), 30, "主体画面不应有片头文字残留")
+
+        outro = self._frame(out, 6.3)
+        self.assertGreater(self._bright_count(outro, center), 200, "片尾卡标题缺失")
+        self.assertLess(self._bright_count(outro, top_right), 30, "片尾期间角标应已消失")
+
+    def test_9x16_vertical_template_end_to_end(self):
+        out = os.path.join(self.dir, "out-9x16.mp4")
+        meta = {"hero_name": "npc_dota_hero_antimage", "match_id": 9115058345}
+        compose_template(self.t916, self.pattern_clips, ["TRIPLE KILL", "RAMPAGE"], out,
+                         meta=meta, preset="ultrafast")
+        self.assertGreater(os.path.getsize(out), 50_000)
+        # intro 2.0 + clip 2 + clip 2 + outro 2.0 - 3 * 0.5 = 6.5
+        self._assert_av(out, 1080, 1920, 6.5)
+
+        body = self._frame(out, 2.3)
+        # blur_pad: sharp fg band (1080x980 centred at fg_y_ratio 0.5 -> y 470..1450)
+        fg_hf = self._hf_energy(body, (0, 500, 1080, 1420))
+        bg_hf = self._hf_energy(body, (0, 0, 1080, 420))
+        self.assertGreater(fg_hf, 0.8, "前景带应保留清晰细节 fg_hf=%.2f" % fg_hf)
+        self.assertGreater(fg_hf, bg_hf * 3.0,
+                           "背景应为模糊填充 fg_hf=%.2f bg_hf=%.2f" % (fg_hf, bg_hf))
+
+        bottom = (200, 1460, 880, 1740)
+        self.assertGreater(self._bright_count(body, bottom), 100, "底部高光角标缺失")
+        intro = self._frame(out, 0.5)
+        self.assertLess(self._bright_count(intro, bottom), 30, "片头期间不应出现角标")
+
+    def test_9x16_intro_outro_preserve_brand_and_long_name(self):
+        """blur_pad must not re-crop intro/outro cards: brand + long text intact."""
+        meta = {"hero_name": "npc_dota_hero_phantom_assassin", "match_id": 9115058345}
+        out = os.path.join(self.dir, "out-9x16-long-name.mp4")
+        compose_template(self.t916, self.pattern_clips, ["TRIPLE KILL", "RAMPAGE"], out,
+                         meta=meta, preset="ultrafast")
+        self._assert_av(out, 1080, 1920, 6.5)
+
+        def bright_bbox(img, threshold=130):
+            gray = img.convert("L")
+            mask = gray.point(lambda v: 255 if v > threshold else 0)
+            bbox = mask.getbbox()
+            self.assertIsNotNone(bbox, "画面没有任何亮色文字")
+            return bbox
+
+        brand_box = (40, 100, 380, 190)
+        ctx = card_context(meta, 2)
+        for kind, at in (("intro", 0.5), ("outro", 6.0)):
+            frame = self._frame(out, at)
+            # brand mark DOTAMOMENT sits at 6% width / 6.5% height on the card
+            self.assertGreater(
+                self._bright_count(frame, brand_box, threshold=120), 200,
+                "%s 片头/片尾左上角 DOTAMOMENT 品牌角标缺失" % kind)
+
+            ref_path = os.path.join(self.dir, "ref-9x16-%s.png" % kind)
+            render_card_png(self.t916, kind, ctx, ref_path)
+            ref_bbox = bright_bbox(Image.open(ref_path))
+            frame_bbox = bright_bbox(frame)
+            # long hero name (Phantom Assassin · MATCH 9115058345) wraps inside
+            # the 0.78*w safe area and must never touch the canvas edge
+            self.assertGreater(frame_bbox[0], 40, "%s 文字左侧被截断: %r" % (kind, frame_bbox))
+            self.assertLess(frame_bbox[2], 1040, "%s 文字右侧被截断: %r" % (kind, frame_bbox))
+            for edge, name in ((0, "left"), (1, "top"), (2, "right"), (3, "bottom")):
+                self.assertAlmostEqual(
+                    frame_bbox[edge], ref_bbox[edge], delta=25,
+                    msg="%s 片头/片尾相对原始卡片发生缩放/位移 (%s: frame=%r ref=%r)"
+                        % (kind, name, frame_bbox, ref_bbox))
+
+    def test_transition_frames_show_exactly_one_badge(self):
+        """Every sampled transition frame matches ONE badge reference, never both."""
+        t = dataclasses.replace(
+            self.t16,
+            intro=dataclasses.replace(self.t16.intro, enabled=False),
+            outro=dataclasses.replace(self.t16.outro, enabled=False))
+        out = os.path.join(self.dir, "transition.mp4")
+        compose_template(t, self.flat_clips, ["TRIPLE KILL", "ULTRA KILL"], out,
+                         preset="ultrafast")
+        # windows: clip0 [0, 1.7), clip1 [1.7, 3.4)
+        crop = "800:240:1100:20"
+
+        def raw(path, at):
+            proc = subprocess.run(
+                ["ffmpeg", "-hide_banner", "-loglevel", "error", "-ss", "%.3f" % at,
+                 "-i", path, "-frames:v", "1", "-vf", "crop=%s" % crop,
+                 "-f", "rawvideo", "-pix_fmt", "rgb24", "-"],
+                capture_output=True, check=True)
+            return proc.stdout
+
+        def mad(a, b):
+            n = min(len(a), len(b))
+            return sum(abs(a[i] - b[i]) for i in range(n)) / float(n)
+
+        ref = {}
+        for key, label in (("A", "TRIPLE KILL"), ("B", "ULTRA KILL")):
+            path = os.path.join(self.dir, "ref-%s.mp4" % key)
+            compose_template(t, [self.flat_clips[0 if key == "A" else 1]], [label],
+                             path, preset="ultrafast")
+            ref[key] = raw(path, 1.0)
+
+        for at, expected in ((0.5, "A"), (1.55, "A"), (1.85, "B"), (2.6, "B")):
+            frame = raw(out, at)
+            da, db = mad(frame, ref["A"]), mad(frame, ref["B"])
+            closest = "A" if da < db else "B"
+            self.assertEqual(closest, expected, "t=%.2f da=%.3f db=%.3f" % (at, da, db))
+            self.assertLess(min(da, db), 3.0,
+                            "t=%.2f 角标与参考帧不符 da=%.3f db=%.3f" % (at, da, db))
+            self.assertGreater(max(da, db), 5.0,
+                               "t=%.2f 两段角标疑似叠影 da=%.3f db=%.3f" % (at, da, db))
+
+    def test_full_range_source_is_normalised_to_yuv420p(self):
+        """wf-recorder master clips are yuvj420p (pc range); output must be yuv420p."""
+        full = os.path.join(self.dir, "full-range.mp4")
+        subprocess.run([
+            "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
+            "-f", "lavfi", "-i", "testsrc2=s=1920x1080:r=60:d=1",
+            "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=1",
+            "-vf", "format=yuvj420p", "-color_range", "pc",
+            "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuvj420p",
+            "-c:a", "aac", "-ar", "48000", "-ac", "2", "-shortest", full], check=True)
+        t = dataclasses.replace(
+            self.t16,
+            intro=dataclasses.replace(self.t16.intro, enabled=False),
+            outro=dataclasses.replace(self.t16.outro, enabled=False))
+        out = os.path.join(self.dir, "full-range-out.mp4")
+        compose_template(t, [full], ["TRIPLE KILL"], out, preset="ultrafast")
+        probe = self._probe(out)
+        video = [s for s in probe["streams"] if s["codec_type"] == "video"][0]
+        self.assertEqual(video["pix_fmt"], "yuv420p")
+        self.assertNotEqual(video.get("color_range"), "pc")
+
+    def test_bgm_mix_produces_audio_track(self):
+        bgm = os.path.join(self.dir, "bgm.wav")
+        subprocess.run([
+            "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
+            "-f", "lavfi", "-i", "sine=frequency=880:sample_rate=48000:duration=3",
+            "-ac", "2", bgm], check=True)
+        t = dataclasses.replace(
+            self.t16,
+            intro=dataclasses.replace(self.t16.intro, enabled=False),
+            outro=dataclasses.replace(self.t16.outro, enabled=False),
+            audio=dataclasses.replace(self.t16.audio, bgm_file=bgm,
+                                      bgm_volume=0.4, duck_game_volume=0.6))
+        out = os.path.join(self.dir, "bgm-out.mp4")
+        compose_template(t, [self.clips[0]], ["TRIPLE KILL"], out, preset="ultrafast")
+        probe = self._probe(out)
+        audio = [s for s in probe["streams"] if s["codec_type"] == "audio"]
+        self.assertEqual(len(audio), 1)
+        self.assertEqual(audio[0]["codec_name"], "aac")
+        self.assertAlmostEqual(float(probe["format"]["duration"]), 2.0, delta=0.5)
+
+
+if __name__ == "__main__":
+    unittest.main()

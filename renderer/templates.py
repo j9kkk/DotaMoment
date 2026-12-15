@@ -1,0 +1,356 @@
+"""Declarative template packages for the DotaMoment renderer.
+
+A template is a directory ``<TEMPLATES_DIR>/<id>/template.yaml``.  The control
+plane (P1-1) scans the same directory to publish ``GET /api/templates``, so the
+schema here and the Go structs in ``internal/jobs`` must stay in lockstep:
+
+    id, name, description, aspect, width, height, fps, is_default,
+    layout{mode,crop_width_ratio,blur_sigma,fg_y_ratio},
+    intro{enabled,duration_sec,title_template,subtitle_template},
+    outro{enabled,duration_sec,title_template,subtitle_template},
+    transition{type,duration_sec},
+    badge{enabled,position,margin_x,margin_y,accent_color},
+    audio{bgm_file,bgm_volume,duck_game_volume}
+
+Missing or malformed templates raise :class:`TemplateError` with the offending
+path and field, never a silent default.
+"""
+
+from __future__ import annotations
+
+import os
+import re
+from dataclasses import dataclass
+from typing import Any, Dict, List, Mapping, Optional
+
+import yaml
+
+DEFAULT_TEMPLATE_ID = "esports-clean-16x9"
+TEMPLATE_FILE = "template.yaml"
+TEMPLATE_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
+ASPECT_RATIOS = {"16:9": (16.0, 9.0), "9:16": (9.0, 16.0)}
+LAYOUT_MODES = ("fit", "blur_pad")
+BADGE_POSITIONS = (
+    "top_left", "top_right", "top_center",
+    "bottom_left", "bottom_right", "bottom_center",
+)
+#: ffmpeg ``xfade`` transition names we accept for ``transition.type``.
+XFADE_TRANSITIONS = (
+    "fade", "dissolve", "fadeblack", "fadewhite",
+    "wipeleft", "wiperight", "slideleft", "slideright",
+    "smoothleft", "smoothright", "circleopen", "circleclose",
+)
+HEX_COLOR_RE = re.compile(r"^#[0-9a-fA-F]{6}$")
+
+
+class TemplateError(ValueError):
+    """模板缺失或字段非法（消息里带模板路径与字段名，便于直接定位）。"""
+
+
+@dataclass(frozen=True)
+class Layout:
+    mode: str
+    crop_width_ratio: float
+    blur_sigma: float
+    fg_y_ratio: float
+
+
+@dataclass(frozen=True)
+class Card:
+    enabled: bool
+    duration_sec: float
+    title_template: str
+    subtitle_template: str
+
+
+@dataclass(frozen=True)
+class Transition:
+    type: str
+    duration_sec: float
+
+
+@dataclass(frozen=True)
+class Badge:
+    enabled: bool
+    position: str
+    margin_x: int
+    margin_y: int
+    accent_color: str
+
+
+@dataclass(frozen=True)
+class Audio:
+    bgm_file: str
+    bgm_volume: float
+    duck_game_volume: float
+
+
+@dataclass(frozen=True)
+class Template:
+    id: str
+    name: str
+    description: str
+    aspect: str
+    width: int
+    height: int
+    fps: int
+    is_default: bool
+    layout: Layout
+    intro: Card
+    outro: Card
+    transition: Transition
+    badge: Badge
+    audio: Audio
+    directory: str = ""
+
+    def bgm_path(self) -> Optional[str]:
+        """Absolute BGM path, or ``None`` when the template ships no BGM."""
+        name = (self.audio.bgm_file or "").strip()
+        if not name:
+            return None
+        if os.path.isabs(name):
+            return name
+        return os.path.join(self.directory, name)
+
+
+def default_templates_dir() -> str:
+    """``TEMPLATES_DIR`` env, else ``/templates``, else the repo ``templates/``."""
+    env = os.environ.get("TEMPLATES_DIR")
+    if env:
+        return env
+    repo = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "templates")
+    if os.path.isdir("/templates"):
+        return "/templates"
+    if os.path.isdir(repo):
+        return repo
+    return "/templates"
+
+
+# --------------------------------------------------------------------------- #
+# field helpers (explicit types, explicit errors)
+# --------------------------------------------------------------------------- #
+def _fail(where: str, message: str) -> TemplateError:
+    return TemplateError("%s: %s" % (where, message))
+
+
+def _mapping(data: Any, where: str) -> Mapping:
+    if not isinstance(data, dict):
+        raise _fail(where, "应为映射（YAML object），实际为 %s" % type(data).__name__)
+    return data
+
+
+def _require(data: Mapping, key: str, where: str) -> Any:
+    if key not in data or data[key] is None:
+        raise _fail(where, "缺少必填字段 %s" % key)
+    return data[key]
+
+
+def _str(data: Mapping, key: str, where: str, *, required: bool = True,
+         default: str = "") -> str:
+    if key not in data or data[key] is None:
+        if required:
+            raise _fail(where, "缺少必填字段 %s" % key)
+        return default
+    value = data[key]
+    if not isinstance(value, str):
+        raise _fail(where, "字段 %s 应为字符串，实际为 %s" % (key, type(value).__name__))
+    if required and not value.strip():
+        raise _fail(where, "字段 %s 不能为空" % key)
+    return value
+
+
+def _bool(data: Mapping, key: str, where: str, *, default: Optional[bool] = None) -> bool:
+    if key not in data or data[key] is None:
+        if default is None:
+            raise _fail(where, "缺少必填字段 %s" % key)
+        return default
+    value = data[key]
+    if not isinstance(value, bool):
+        raise _fail(where, "字段 %s 应为布尔值，实际为 %r" % (key, value))
+    return value
+
+
+def _number(data: Mapping, key: str, where: str, *, default: Optional[float] = None,
+            minimum: Optional[float] = None, maximum: Optional[float] = None,
+            exclusive_min: bool = False) -> float:
+    if key not in data or data[key] is None:
+        if default is None:
+            raise _fail(where, "缺少必填字段 %s" % key)
+        value = float(default)
+    else:
+        raw = data[key]
+        if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+            raise _fail(where, "字段 %s 应为数值，实际为 %r" % (key, raw))
+        value = float(raw)
+    if minimum is not None:
+        if exclusive_min and value <= minimum:
+            raise _fail(where, "字段 %s 必须大于 %s，实际 %s" % (key, minimum, value))
+        if not exclusive_min and value < minimum:
+            raise _fail(where, "字段 %s 不能小于 %s，实际 %s" % (key, minimum, value))
+    if maximum is not None and value > maximum:
+        raise _fail(where, "字段 %s 不能大于 %s，实际 %s" % (key, maximum, value))
+    return value
+
+
+def _integer(data: Mapping, key: str, where: str, *, default: Optional[int] = None,
+             minimum: Optional[int] = None, maximum: Optional[int] = None) -> int:
+    if key not in data or data[key] is None:
+        if default is None:
+            raise _fail(where, "缺少必填字段 %s" % key)
+        value = int(default)
+    else:
+        raw = data[key]
+        if isinstance(raw, bool) or not isinstance(raw, int):
+            raise _fail(where, "字段 %s 应为整数，实际为 %r" % (key, raw))
+        value = int(raw)
+    if minimum is not None and value < minimum:
+        raise _fail(where, "字段 %s 不能小于 %d，实际 %d" % (key, minimum, value))
+    if maximum is not None and value > maximum:
+        raise _fail(where, "字段 %s 不能大于 %d，实际 %d" % (key, maximum, value))
+    return value
+
+
+# --------------------------------------------------------------------------- #
+# schema validation
+# --------------------------------------------------------------------------- #
+def validate_template(data: Any, *, expected_id: Optional[str] = None,
+                      path: str = TEMPLATE_FILE, directory: str = "") -> Template:
+    """Validate a parsed YAML document and build a :class:`Template`."""
+    where = path
+    doc = _mapping(data, where)
+
+    template_id = _str(doc, "id", where)
+    if not TEMPLATE_ID_RE.match(template_id):
+        raise _fail(where, "id %r 不匹配 ^[a-z0-9][a-z0-9_-]{0,63}$" % template_id)
+    if expected_id is not None and template_id != expected_id:
+        raise _fail(where, "id %r 与模板目录名 %r 不一致" % (template_id, expected_id))
+
+    name = _str(doc, "name", where)
+    description = _str(doc, "description", where, required=False)
+    aspect = _str(doc, "aspect", where)
+    if aspect not in ASPECT_RATIOS:
+        raise _fail(where, "aspect %r 非法（可选 %s）" % (aspect, "/".join(ASPECT_RATIOS)))
+    width = _integer(doc, "width", where, minimum=16, maximum=7680)
+    height = _integer(doc, "height", where, minimum=16, maximum=7680)
+    if width % 2 or height % 2:
+        raise _fail(where, "width/height 必须为偶数（H.264 yuv420p），实际 %dx%d" % (width, height))
+    ratio = float(width) / float(height)
+    want = ASPECT_RATIOS[aspect][0] / ASPECT_RATIOS[aspect][1]
+    if abs(ratio - want) > 0.02:
+        raise _fail(where, "width:height=%dx%d 与 aspect %s 不一致" % (width, height, aspect))
+    fps = _integer(doc, "fps", where, minimum=1, maximum=240)
+    is_default = _bool(doc, "is_default", where, default=False)
+
+    layout_doc = _mapping(_require(doc, "layout", where), "%s.layout" % where)
+    lw = "%s.layout" % where
+    mode = _str(layout_doc, "mode", lw)
+    if mode not in LAYOUT_MODES:
+        raise _fail(lw, "mode %r 非法（可选 %s）" % (mode, "/".join(LAYOUT_MODES)))
+    layout = Layout(
+        mode=mode,
+        crop_width_ratio=_number(layout_doc, "crop_width_ratio", lw, default=1.0,
+                                 minimum=0.1, maximum=1.0),
+        blur_sigma=_number(layout_doc, "blur_sigma", lw, default=0.0,
+                           minimum=0.0, maximum=200.0),
+        fg_y_ratio=_number(layout_doc, "fg_y_ratio", lw, default=0.5,
+                           minimum=0.0, maximum=1.0),
+    )
+    if mode == "blur_pad" and layout.crop_width_ratio > 0.98:
+        raise _fail(lw, "blur_pad 模式需要 crop_width_ratio < 1（实际 %s）" % layout.crop_width_ratio)
+
+    def _card(key: str) -> Card:
+        cw = "%s.%s" % (where, key)
+        card_doc = _mapping(_require(doc, key, where), cw)
+        enabled = _bool(card_doc, "enabled", cw)
+        duration = _number(card_doc, "duration_sec", cw, default=0.0, minimum=0.0, maximum=30.0)
+        if enabled and duration <= 0:
+            raise _fail(cw, "enabled=true 时 duration_sec 必须大于 0")
+        return Card(
+            enabled=enabled,
+            duration_sec=duration,
+            title_template=_str(card_doc, "title_template", cw, required=False),
+            subtitle_template=_str(card_doc, "subtitle_template", cw, required=False),
+        )
+
+    intro = _card("intro")
+    outro = _card("outro")
+
+    tw = "%s.transition" % where
+    transition_doc = _mapping(_require(doc, "transition", where), tw)
+    transition_type = _str(transition_doc, "type", tw)
+    if transition_type not in XFADE_TRANSITIONS:
+        raise _fail(tw, "type %r 非法（可选 %s）" % (transition_type, "/".join(XFADE_TRANSITIONS)))
+    transition = Transition(
+        type=transition_type,
+        duration_sec=_number(transition_doc, "duration_sec", tw, default=0.0,
+                             minimum=0.0, maximum=5.0),
+    )
+
+    bw = "%s.badge" % where
+    badge_doc = _mapping(_require(doc, "badge", where), bw)
+    position = _str(badge_doc, "position", bw, required=False, default="top_right")
+    if position not in BADGE_POSITIONS:
+        raise _fail(bw, "position %r 非法（可选 %s）" % (position, "/".join(BADGE_POSITIONS)))
+    accent = _str(badge_doc, "accent_color", bw, required=False, default="#ffb020")
+    if not HEX_COLOR_RE.match(accent):
+        raise _fail(bw, "accent_color %r 应为 #RRGGBB" % accent)
+    badge = Badge(
+        enabled=_bool(badge_doc, "enabled", bw, default=False),
+        position=position,
+        margin_x=_integer(badge_doc, "margin_x", bw, default=0, minimum=0, maximum=4096),
+        margin_y=_integer(badge_doc, "margin_y", bw, default=0, minimum=0, maximum=4096),
+        accent_color=accent,
+    )
+
+    aw = "%s.audio" % where
+    audio_doc = _mapping(doc.get("audio") or {}, aw)
+    audio = Audio(
+        bgm_file=_str(audio_doc, "bgm_file", aw, required=False, default=""),
+        bgm_volume=_number(audio_doc, "bgm_volume", aw, default=0.25, minimum=0.0, maximum=2.0),
+        duck_game_volume=_number(audio_doc, "duck_game_volume", aw, default=1.0,
+                                 minimum=0.0, maximum=1.0),
+    )
+
+    return Template(
+        id=template_id, name=name, description=description, aspect=aspect,
+        width=width, height=height, fps=fps, is_default=is_default,
+        layout=layout, intro=intro, outro=outro, transition=transition,
+        badge=badge, audio=audio, directory=directory,
+    )
+
+
+# --------------------------------------------------------------------------- #
+# loading
+# --------------------------------------------------------------------------- #
+def load_template(template_id: str, templates_dir: Optional[str] = None) -> Template:
+    """Load and validate ``<templates_dir>/<template_id>/template.yaml``."""
+    if not isinstance(template_id, str) or not TEMPLATE_ID_RE.match(template_id):
+        raise TemplateError("非法模板 id %r（应匹配 ^[a-z0-9][a-z0-9_-]{0,63}$）" % (template_id,))
+    root = templates_dir or default_templates_dir()
+    directory = os.path.join(root, template_id)
+    path = os.path.join(directory, TEMPLATE_FILE)
+    if not os.path.isfile(path):
+        raise TemplateError("模板 %r 不存在: 找不到 %s" % (template_id, path))
+    try:
+        with open(path, "r", encoding="utf-8") as fh:
+            data = yaml.safe_load(fh)
+    except yaml.YAMLError as exc:
+        raise TemplateError("模板 %s YAML 解析失败: %s" % (path, exc)) from exc
+    except OSError as exc:
+        raise TemplateError("模板 %s 无法读取: %s" % (path, exc)) from exc
+    if data is None:
+        raise TemplateError("模板 %s 为空" % path)
+    return validate_template(data, expected_id=template_id, path=path, directory=directory)
+
+
+def load_templates(templates_dir: Optional[str] = None) -> List[Template]:
+    """Load every valid template under ``templates_dir`` (sorted by id)."""
+    root = templates_dir or default_templates_dir()
+    if not os.path.isdir(root):
+        raise TemplateError("模板目录不存在: %s" % root)
+    found: List[Template] = []
+    for entry in sorted(os.listdir(root)):
+        path = os.path.join(root, entry, TEMPLATE_FILE)
+        if os.path.isfile(path):
+            found.append(load_template(entry, root))
+    return found

@@ -4,6 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
+	"net/http"
+	"strings"
 	"time"
 )
 
@@ -12,9 +15,18 @@ const (
 	defaultRecentCacheTTL = 60 * time.Second
 	// replayExpireWindow 是 Valve 回放 CDN 的近似保留窗口（超过 10 天标记可能已过期）。
 	replayExpireWindow = 10 * 24 * time.Hour
+	// openDotaMatchesLimit 是默认拉取的近期对局上限（包含快速模式 Turbo 等非 significant 模式）。
+	openDotaMatchesLimit = 20
 	// maxRecentCacheEntries 防止长期运行下缓存键无限增长。
 	maxRecentCacheEntries = 512
 )
+
+// PlayerProfile 是 OpenDota GET /api/players/{steam32_id} 返回的公开档案摘要。
+type PlayerProfile struct {
+	AccountID          int64  `json:"account_id"`
+	PersonaName        string `json:"personaname"`
+	HistoryUnavailable bool   `json:"fh_unavailable"`
+}
 
 // RecentMatch 是 GET /api/players/{steam32_id}/recent-matches 返回的单场战绩摘要。
 type RecentMatch struct {
@@ -84,8 +96,10 @@ func (c *Client) RecentMatchesContext(ctx context.Context, steam32ID int64) ([]R
 	reqCtx, cancel := context.WithTimeout(ctx, metadataTimeout)
 	defer cancel()
 
-	u := fmt.Sprintf("%s/players/%d/recentMatches", c.baseURL(), steam32ID)
-	body, err := c.getJSON(reqCtx, u, "OpenDota /recentMatches")
+	// 使用 /matches?limit=20&significant=0 而不是 /recentMatches：
+	// OpenDota 的 /recentMatches 默认只返回 significant=1 对局，会把快速模式（Turbo, game_mode=23）过滤掉。
+	u := fmt.Sprintf("%s/players/%d/matches?limit=%d&significant=0", c.baseURL(), steam32ID, openDotaMatchesLimit)
+	body, err := c.getJSON(reqCtx, u, "OpenDota /matches")
 	if err != nil {
 		return nil, err
 	}
@@ -120,6 +134,63 @@ func (c *Client) RecentMatchesContext(ctx context.Context, steam32ID int64) ([]R
 
 	c.putRecentCache(steam32ID, matches, fetchNow)
 	return cloneRecentMatches(matches), nil
+}
+
+// InvalidateRecentCache 主动清除指定玩家的近期战绩缓存（用于刷新同步后立刻重查）。
+func (c *Client) InvalidateRecentCache(steam32ID int64) {
+	c.recentMu.Lock()
+	defer c.recentMu.Unlock()
+	if c.recentCache != nil {
+		delete(c.recentCache, steam32ID)
+	}
+}
+
+// PlayerProfileContext 查询玩家在 OpenDota 的公开档案摘要（用于区分“未开公开数据/未同步”与“近期无对局”）。
+func (c *Client) PlayerProfileContext(ctx context.Context, steam32ID int64) (*PlayerProfile, error) {
+	if steam32ID <= 0 {
+		return nil, fmt.Errorf("非法的 steam32_id: %d", steam32ID)
+	}
+	reqCtx, cancel := context.WithTimeout(ctx, metadataTimeout)
+	defer cancel()
+
+	u := fmt.Sprintf("%s/players/%d", c.baseURL(), steam32ID)
+	body, err := c.getJSON(reqCtx, u, "OpenDota /players")
+	if err != nil {
+		return nil, err
+	}
+	var raw struct {
+		Profile *PlayerProfile `json:"profile"`
+	}
+	if err := json.Unmarshal(body, &raw); err != nil {
+		return nil, fmt.Errorf("解析 OpenDota 玩家档案失败: %w", err)
+	}
+	return raw.Profile, nil
+}
+
+// RefreshPlayerContext 调用 OpenDota POST /players/{id}/refresh 触发战绩同步，并清除本地缓存。
+func (c *Client) RefreshPlayerContext(ctx context.Context, steam32ID int64) error {
+	if steam32ID <= 0 {
+		return fmt.Errorf("非法的 steam32_id: %d", steam32ID)
+	}
+	reqCtx, cancel := context.WithTimeout(ctx, metadataTimeout)
+	defer cancel()
+
+	u := fmt.Sprintf("%s/players/%d/refresh", c.baseURL(), steam32ID)
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, u, nil)
+	if err != nil {
+		return err
+	}
+	resp, err := c.httpClient().Do(req)
+	if err != nil {
+		return fmt.Errorf("请求 OpenDota /refresh 失败: %w", err)
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return fmt.Errorf("OpenDota /refresh 返回 %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
+	}
+	c.InvalidateRecentCache(steam32ID)
+	return nil
 }
 
 func (c *Client) getRecentCache(steam32ID int64, now time.Time) ([]RecentMatch, bool) {

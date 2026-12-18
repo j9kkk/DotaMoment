@@ -586,18 +586,23 @@ class ReplayRenderer:
         base = 25 + int(60 * (index - 1) / max(1, total))
         self.progress("recording_clip", base,
                       "录制第 %d/%d 段 %s (tick %d)" % (index, total, clip.label, clip.start_tick))
-        self.seek(clip.start_tick)
+        # Pre-roll 1.5s before clip.start_tick so Dota 2 finishes streaming
+        # shaders/particles after demo_gototick before wf-recorder starts
+        # capturing (avoids frame-rate dips in the first few seconds).
+        preroll_sec = 1.5 if clip.start_tick > 60 else 0.5
+        seek_tick = max(0, clip.start_tick - int(round(preroll_sec * 30))) if clip.start_tick > 60 else clip.start_tick
+        self.seek(seek_tick)
         self.follow_player(spectator_index)
         self.collapse_replay_panel()
         out = os.path.join(self.work_dir, "%s-%02d.mp4" % (clip.id, index))
         cmd = build_record_cmd(out, clip.duration, size=self.size, fps=self.fps,
                                bitrate=self.bitrate, backend=self.backend)
-        log.info("capturing %.2fs -> %s", clip.duration, out)
+        log.info("capturing %.2fs -> %s (preroll=%.1fs)", clip.duration, out, preroll_sec)
         # Unpause BEFORE the capture starts: a paused replay paints the big
         # "PLAYBACK PAUSED" banner, and that banner would land in the clip.
         if self._vc is not None:
             self._vc.send_all(["demo_timescale 1", "demo_resume"])
-        time.sleep(0.5)
+        time.sleep(preroll_sec)
         proc = self.procs.popen(cmd, env=self._env(), stdout=subprocess.PIPE,
                                 stderr=subprocess.STDOUT, text=True)
         try:

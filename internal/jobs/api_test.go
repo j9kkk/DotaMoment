@@ -1138,27 +1138,44 @@ func TestRecentMatchesAPI(t *testing.T) {
 		t.Fatalf("502 错误信息不清晰: %q", msg)
 	}
 
-	// 正常返回近期战绩 JSON 数组。
+	// 正常返回近期战绩 JSON 数组（包含快速模式 game_mode=23，且支持空结果档案诊断与刷新同步）。
 	nowSec := time.Now().Add(-2 * 24 * time.Hour).Unix()
 	od := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/api/players/170896543/recentMatches" {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/players/170896543/matches":
+			if r.URL.Query().Get("significant") != "0" {
+				http.Error(w, "missing significant=0", http.StatusBadRequest)
+				return
+			}
+			_ = json.NewEncoder(w).Encode([]map[string]any{
+				{
+					"match_id":    9117197032,
+					"player_slot": 0,
+					"radiant_win": true,
+					"hero_id":     114,
+					"kills":       16,
+					"deaths":      3,
+					"assists":     9,
+					"duration":    2310,
+					"start_time":  nowSec,
+					"game_mode":   23,
+				},
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/players/172287252/matches":
+			_, _ = w.Write([]byte("[]"))
+		case r.Method == http.MethodGet && r.URL.Path == "/api/players/172287252":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"profile": map[string]any{
+					"account_id":     172287252,
+					"personaname":    "祈求者",
+					"fh_unavailable": true,
+				},
+			})
+		case r.Method == http.MethodPost && r.URL.Path == "/api/players/172287252/refresh":
+			_, _ = w.Write([]byte("{}"))
+		default:
 			http.NotFound(w, r)
-			return
 		}
-		_ = json.NewEncoder(w).Encode([]map[string]any{
-			{
-				"match_id":    9117197032,
-				"player_slot": 0,
-				"radiant_win": true,
-				"hero_id":     114,
-				"kills":       16,
-				"deaths":      3,
-				"assists":     9,
-				"duration":    2310,
-				"start_time":  nowSec,
-				"game_mode":   22,
-			},
-		})
 	}))
 	t.Cleanup(od.Close)
 	srv.OpenDota = &replay.Client{BaseURL: od.URL + "/api", HTTP: od.Client()}
@@ -1175,8 +1192,25 @@ func TestRecentMatchesAPI(t *testing.T) {
 	if err := json.NewDecoder(resp.Body).Decode(&list); err != nil {
 		t.Fatalf("解析响应失败: %v", err)
 	}
-	if len(list) != 1 || list[0].MatchID != 9117197032 || list[0].HeroCN != "齐天大圣" || !list[0].Win || list[0].ReplayExpired {
+	if len(list) != 1 || list[0].MatchID != 9117197032 || list[0].HeroCN != "齐天大圣" || !list[0].Win || list[0].GameMode != 23 || list[0].ReplayExpired {
 		t.Fatalf("近期战绩返回不符: %+v", list)
+	}
+
+	// 空战绩时应附带玩家档案诊断响应头，并支持 POST /refresh。
+	emptyResp, err := ts.Client().Get(ts.URL + "/api/players/172287252/recent-matches")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer emptyResp.Body.Close()
+	if emptyResp.Header.Get("X-Player-History-Unavailable") != "true" {
+		t.Fatalf("应返回 X-Player-History-Unavailable=true，实际 %q", emptyResp.Header.Get("X-Player-History-Unavailable"))
+	}
+	if emptyResp.Header.Get("X-Player-Name") == "" {
+		t.Fatal("应返回 X-Player-Name 响应头")
+	}
+	refResp, refBody := doJSON(t, ts, http.MethodPost, "/api/players/172287252/refresh", nil)
+	if refResp.StatusCode != http.StatusOK || refBody["ok"] != true {
+		t.Fatalf("refresh 应返回 200 ok=true，实际 %d: %v", refResp.StatusCode, refBody)
 	}
 }
 

@@ -510,8 +510,12 @@
       </div>
       <button id="lookup-btn" type="submit">查近期战绩</button>
     </form>
-    <div class="field-help">提示：好友代码即「游戏内个人资料右上角数字」（需在 Dota 2 设置中开启“公开比赛数据”）。</div>
+    <div class="field-help">提示：好友代码即「游戏内个人资料右上角数字」，支持普通、天梯及快速模式（Turbo），需在 Dota 2「设置 → 社交」中开启“公开比赛数据”。</div>
     <div class="matches-msg" id="matches-msg" hidden></div>
+    <div id="matches-empty-actions" style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px;" hidden>
+      <button id="refresh-player-btn" type="button" class="secondary sm">同步战绩（刷新 OpenDota）</button>
+      <button id="open-manual-btn" type="button" class="secondary sm">展开手动输入 match_id</button>
+    </div>
     <div class="matches-wrap" id="matches-wrap" hidden>
       <div class="matches-scroll" id="matches-list"></div>
     </div>
@@ -634,7 +638,7 @@ const GAME_MODE_TEXT = {
   5: '全随机',
   18: '技能征召',
   22: '天梯/全选',
-  23: '加速模式',
+  23: '快速模式',
 };
 
 const ACTIVE = new Set(['analyzing', 'ready_to_render', 'rendering']);
@@ -997,6 +1001,9 @@ function initWorkspaceMode() {
   const steamQueryEl = document.getElementById('steam-query');
   const lookupBtn = document.getElementById('lookup-btn');
   const matchesMsgEl = document.getElementById('matches-msg');
+  const matchesEmptyActionsEl = document.getElementById('matches-empty-actions');
+  const refreshPlayerBtn = document.getElementById('refresh-player-btn');
+  const openManualBtn = document.getElementById('open-manual-btn');
   const matchesWrapEl = document.getElementById('matches-wrap');
   const matchesListEl = document.getElementById('matches-list');
 
@@ -1129,17 +1136,32 @@ function initWorkspaceMode() {
   updateAddClipState();
 
   // ---- 查近期战绩 ----
-  function renderMatches(steam32, matches) {
+  function renderMatches(steam32, matches, meta) {
     matchesListEl.replaceChildren();
     if (!Array.isArray(matches) || matches.length === 0) {
       setHidden(matchesWrapEl, true);
-      setText(matchesMsgEl, '未查到近期对局：请确认好友代码正确，且已在 Dota 2 设置中开启「公开比赛数据」。');
+      const pName = meta && meta.playerName ? meta.playerName : '';
+      const historyUnavail = Boolean(meta && meta.historyUnavailable);
+      if (historyUnavail) {
+        const who = pName ? ('「' + pName + '」') : String(steam32);
+        setText(
+          matchesMsgEl,
+          '已找到玩家 ' + who + '，但 OpenDota 暂未获取到公开对局记录（含快速模式）。请在 Dota 2「设置 → 社交」中勾选「公开比赛数据」，然后点击下方「同步战绩」重试；若不愿公开战绩，也可点击展开手动输入单局 match_id 生成。'
+        );
+      } else {
+        setText(
+          matchesMsgEl,
+          '未查到近期对局（含普通/天梯/快速模式）：请确认好友代码正确、已在 Dota 2 设置中开启「公开比赛数据」，或点击下方「同步战绩」刷新后再试。'
+        );
+      }
       matchesMsgEl.className = 'matches-msg';
       setHidden(matchesMsgEl, false);
+      setHidden(matchesEmptyActionsEl, false);
       return;
     }
 
-    setText(matchesMsgEl, '已加载最近 ' + matches.length + ' 场对局（点击「一键生成高光」将使用上方渲染参数）');
+    setHidden(matchesEmptyActionsEl, true);
+    setText(matchesMsgEl, '已加载最近 ' + matches.length + ' 场对局（含普通/天梯/快速模式，点击「一键生成高光」将使用上方渲染参数）');
     matchesMsgEl.className = 'matches-msg';
     setHidden(matchesMsgEl, false);
     setHidden(matchesWrapEl, false);
@@ -1151,6 +1173,9 @@ function initWorkspaceMode() {
       const heroTitle = el('div', 'match-hero-name');
       const hName = (m.hero_cn && String(m.hero_cn).trim()) ? String(m.hero_cn).trim() : ('英雄 #' + m.hero_id);
       heroTitle.appendChild(el('span', '', hName));
+      if (m.game_mode === 23) {
+        heroTitle.appendChild(el('span', 'pill', '快速模式'));
+      }
       if (m.replay_expired) {
         const exp = el('span', 'pill warn', '回放可能过期');
         exp.title = '超过 10 天的对局 Valve CDN 回放可能已清理';
@@ -1201,7 +1226,8 @@ function initWorkspaceMode() {
 
     lookupBtn.disabled = true;
     lookupBtn.textContent = '查询中…';
-    setText(matchesMsgEl, '正在拉取近期 20 场战绩…');
+    setHidden(matchesEmptyActionsEl, true);
+    setText(matchesMsgEl, '正在拉取近期 20 场战绩（含快速模式）…');
     matchesMsgEl.className = 'matches-msg';
     setHidden(matchesMsgEl, false);
 
@@ -1209,9 +1235,16 @@ function initWorkspaceMode() {
       const r = await fetch('/api/players/' + encodeURIComponent(String(steam32)) + '/recent-matches', { cache: 'no-store' });
       const body = await r.json().catch(() => ({}));
       if (!r.ok) throw new Error(body.error || ('HTTP ' + r.status));
-      renderMatches(steam32, body);
+      let playerName = '';
+      const rawName = r.headers.get('X-Player-Name') || '';
+      if (rawName) {
+        try { playerName = decodeURIComponent(rawName.replace(/\+/g, ' ')); } catch (_) { playerName = rawName; }
+      }
+      const historyUnavailable = r.headers.get('X-Player-History-Unavailable') === 'true';
+      renderMatches(steam32, body, { playerName, historyUnavailable });
     } catch (e) {
       setHidden(matchesWrapEl, true);
+      setHidden(matchesEmptyActionsEl, true);
       setText(matchesMsgEl, '查询战绩失败：' + e.message);
       matchesMsgEl.className = 'matches-msg error';
       setHidden(matchesMsgEl, false);
@@ -1220,6 +1253,39 @@ function initWorkspaceMode() {
       lookupBtn.textContent = '查近期战绩';
     }
   }
+
+  refreshPlayerBtn.addEventListener('click', async () => {
+    const clean = String(currentQueriedSteam || steamQueryEl.value || '').trim();
+    const steam32 = Number(clean);
+    if (!clean || !Number.isInteger(steam32) || steam32 <= 0) return;
+    refreshPlayerBtn.disabled = true;
+    refreshPlayerBtn.textContent = '正在请求同步…';
+    try {
+      const r = await fetch('/api/players/' + encodeURIComponent(String(steam32)) + '/refresh', { method: 'POST' });
+      const body = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(body.error || ('HTTP ' + r.status));
+      setText(matchesMsgEl, '已向 OpenDota 提交同步请求，3 秒后自动重查（若刚开启公开比赛数据，完整同步可能需要 1–2 分钟）…');
+      matchesMsgEl.className = 'matches-msg';
+      setHidden(matchesMsgEl, false);
+      setTimeout(() => { fetchRecentMatches(clean); }, 3000);
+    } catch (e) {
+      setText(matchesMsgEl, '触发同步失败：' + e.message);
+      matchesMsgEl.className = 'matches-msg error';
+      setHidden(matchesMsgEl, false);
+    } finally {
+      refreshPlayerBtn.disabled = false;
+      refreshPlayerBtn.textContent = '同步战绩（刷新 OpenDota）';
+    }
+  });
+
+  openManualBtn.addEventListener('click', () => {
+    const adv = document.getElementById('advanced-panel');
+    if (adv) adv.open = true;
+    if (currentQueriedSteam && !manualSteamEl.value.trim()) {
+      manualSteamEl.value = currentQueriedSteam;
+    }
+    manualMatchEl.focus();
+  });
 
   lookupForm.addEventListener('submit', ev => {
     ev.preventDefault();

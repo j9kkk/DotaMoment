@@ -1,6 +1,7 @@
 package replay
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -41,10 +42,13 @@ func TestRecentMatchesParsingAndExpiry(t *testing.T) {
 	expiredStart := fixedNow.Add(-11 * 24 * time.Hour).Unix()
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/api/players/170896543/recentMatches" {
+		if r.URL.Path != "/api/players/170896543/matches" {
 			t.Errorf("请求路径不符: %s", r.URL.Path)
 			http.NotFound(w, r)
 			return
+		}
+		if r.URL.Query().Get("significant") != "0" || r.URL.Query().Get("limit") != "20" {
+			t.Errorf("查询参数应包含 limit=20&significant=0（覆盖快速模式 Turbo），实际: %s", r.URL.RawQuery)
 		}
 		_ = json.NewEncoder(w).Encode([]map[string]any{
 			{
@@ -236,5 +240,73 @@ func TestRecentMatchesEmptyAndErrorsNotCached(t *testing.T) {
 	raw, err := json.Marshal(got)
 	if err != nil || string(raw) != "[]" {
 		t.Fatalf("空列表应序列化为 []，实际 %q err=%v", raw, err)
+	}
+}
+
+func TestPlayerProfileAndRefreshInvalidatesCache(t *testing.T) {
+	var (
+		mu          sync.Mutex
+		matchCalls  int
+		refreshed   bool
+	)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/players/172287252/matches":
+			if r.URL.Query().Get("significant") != "0" {
+				t.Errorf("应携带 significant=0，实际 %q", r.URL.RawQuery)
+			}
+			mu.Lock()
+			matchCalls++
+			n := matchCalls
+			mu.Unlock()
+			if n == 1 {
+				_, _ = w.Write([]byte("[]"))
+				return
+			}
+			_ = json.NewEncoder(w).Encode([]map[string]any{
+				{"match_id": 99001, "player_slot": 0, "radiant_win": true, "hero_id": 74, "game_mode": 23, "kills": 12, "deaths": 1, "assists": 9, "duration": 1200, "start_time": time.Now().Unix()},
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/players/172287252":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"profile": map[string]any{
+					"account_id":     172287252,
+					"personaname":    "祈求者",
+					"fh_unavailable": true,
+				},
+			})
+		case r.Method == http.MethodPost && r.URL.Path == "/api/players/172287252/refresh":
+			mu.Lock()
+			refreshed = true
+			mu.Unlock()
+			_, _ = w.Write([]byte("{}"))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	c := &Client{BaseURL: srv.URL + "/api", HTTP: srv.Client()}
+
+	got1, err := c.RecentMatches(172287252)
+	if err != nil || len(got1) != 0 {
+		t.Fatalf("首次应返回空列表: len=%d err=%v", len(got1), err)
+	}
+	prof, err := c.PlayerProfileContext(context.Background(), 172287252)
+	if err != nil || prof == nil || prof.PersonaName != "祈求者" || !prof.HistoryUnavailable {
+		t.Fatalf("玩家档案解析不符: prof=%+v err=%v", prof, err)
+	}
+	if err := c.RefreshPlayerContext(context.Background(), 172287252); err != nil {
+		t.Fatalf("RefreshPlayerContext 失败: %v", err)
+	}
+	mu.Lock()
+	wasRefreshed := refreshed
+	mu.Unlock()
+	if !wasRefreshed {
+		t.Fatal("应触发 POST /players/172287252/refresh")
+	}
+	// Refresh 必须清掉空缓存，再次查询应立刻拿到新对局（含快速模式 game_mode=23）。
+	got2, err := c.RecentMatches(172287252)
+	if err != nil || len(got2) != 1 || got2[0].GameMode != 23 || got2[0].HeroCN != "祈求者" {
+		t.Fatalf("刷新后重查不符: got=%+v err=%v", got2, err)
 	}
 }

@@ -266,11 +266,23 @@ class FilterPlanTests(unittest.TestCase):
             build_compose_plan(self.t16, [], [], [], "/o.mp4")
 
     def test_quality_tiers_encode_flags(self):
-        self.assertEqual(quality_encode_args(QUALITY_HIGH), ["-crf", "20"])
+        self.assertEqual(quality_encode_args(QUALITY_HIGH),
+                         ["-crf", "20", "-maxrate", "12M", "-bufsize", "24M"])
         self.assertEqual(quality_encode_args(QUALITY_SOCIAL),
                          ["-crf", "23", "-maxrate", "6M", "-bufsize", "12M"])
         with self.assertRaises(ValueError):
             quality_encode_args("ultra4k")
+        plan = build_compose_plan(
+            self.t16, ["/a.mp4"], [6.0], ["TRIPLE KILL"], "/o.mp4",
+            intro_png="/i.png", outro_png="/out.png", badge_pngs=["/b.png"],
+            quality=QUALITY_SOCIAL,
+        )
+        self.assertIn("-level:v", plan.cmd)
+        self.assertEqual(plan.cmd[plan.cmd.index("-level:v") + 1], "4.2")
+        self.assertIn("-g", plan.cmd)
+        self.assertEqual(plan.cmd[plan.cmd.index("-g") + 1], str(self.t16.fps * 2))
+        self.assertIn("-keyint_min", plan.cmd)
+        self.assertEqual(plan.cmd[plan.cmd.index("-keyint_min") + 1], str(self.t16.fps))
 
         plan_social = self._plan(self.t16, quality=QUALITY_SOCIAL)
         self.assertEqual(plan_social.cmd[plan_social.cmd.index("-crf") + 1], "23")
@@ -279,7 +291,8 @@ class FilterPlanTests(unittest.TestCase):
 
         plan_high = self._plan(self.t16, quality=QUALITY_HIGH)
         self.assertEqual(plan_high.cmd[plan_high.cmd.index("-crf") + 1], "20")
-        self.assertNotIn("-maxrate", plan_high.cmd)
+        self.assertEqual(plan_high.cmd[plan_high.cmd.index("-maxrate") + 1], "12M")
+        self.assertEqual(plan_high.cmd[plan_high.cmd.index("-bufsize") + 1], "24M")
 
     def test_watermark_resolution_and_overlay_plan(self):
         ctx_no_tag = card_context({"hero_name": "npc_dota_hero_antimage"}, 2)

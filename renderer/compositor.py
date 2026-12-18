@@ -206,7 +206,9 @@ def quality_encode_args(quality: Optional[str] = None,
     if q not in QUALITY_MODES:
         raise ValueError("非法画质档位 %r（可选 %s）" % (quality, "/".join(QUALITY_MODES)))
     if q == QUALITY_HIGH:
-        return ["-crf", str(20 if crf is None else int(crf))]
+        # Keep CRF 20 quality while capping transient bitrate spikes (~23 Mbps
+        # bursts caused mobile progressive playback stutter).
+        return ["-crf", str(20 if crf is None else int(crf)), "-maxrate", "12M", "-bufsize", "24M"]
     # social: WeChat / mobile-friendly bitrate ceiling (~20-30 MB for ~50s 1080p60)
     return ["-crf", str(23 if crf is None else int(crf)), "-maxrate", "6M", "-bufsize", "12M"]
 
@@ -779,11 +781,15 @@ def build_compose_plan(template: Template, clip_paths: Sequence[str],
     else:
         parts.append("[%s]anull[aout]" % acur)
 
+    gop = max(1, int(fps) * 2)
+    keyint_min = max(1, int(fps))
     graph = ";".join(parts)
     cmd += [
         "-filter_complex", graph,
         "-map", "[vout]", "-map", "[aout]",
-        "-c:v", "libx264", "-preset", preset, *encode_args, "-profile:v", "high",
+        "-c:v", "libx264", "-preset", preset, *encode_args,
+        "-profile:v", "high", "-level:v", "4.2",
+        "-g", str(gop), "-keyint_min", str(keyint_min),
         "-pix_fmt", "yuv420p", "-r", str(fps),
         "-c:a", "aac", "-b:a", "160k", "-ar", "48000", "-ac", "2",
         "-movflags", "+faststart", "-shortest", out_path,

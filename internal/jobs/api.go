@@ -61,6 +61,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /share/{id}", s.handleShare)
 	mux.HandleFunc("GET /api/templates", s.handleListTemplates)
 	mux.HandleFunc("GET /api/players/{steam32_id}/recent-matches", s.handleRecentMatches)
+	mux.HandleFunc("POST /api/players/{steam32_id}/refresh", s.handleRefreshPlayer)
 	mux.HandleFunc("POST /api/jobs", s.handleCreateJob)
 	mux.HandleFunc("GET /api/jobs", s.handleListJobs)
 	mux.HandleFunc("GET /api/jobs/{id}", s.handleGetJob)
@@ -105,7 +106,32 @@ func (s *Server) handleRecentMatches(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadGateway, "查询 OpenDota 近期战绩失败: "+err.Error())
 		return
 	}
+	// 当对局为空时顺带探测玩家公开档案，帮助前端明确提示“未开启公开比赛数据 / 需刷新同步”。
+	if len(matches) == 0 {
+		if prof, pErr := s.OpenDota.PlayerProfileContext(r.Context(), steam32ID); pErr == nil && prof != nil {
+			if name := strings.TrimSpace(prof.PersonaName); name != "" {
+				w.Header().Set("X-Player-Name", url.QueryEscape(name))
+			}
+			if prof.HistoryUnavailable {
+				w.Header().Set("X-Player-History-Unavailable", "true")
+			}
+		}
+	}
 	writeJSON(w, http.StatusOK, matches)
+}
+
+func (s *Server) handleRefreshPlayer(w http.ResponseWriter, r *http.Request) {
+	rawID := strings.TrimSpace(r.PathValue("steam32_id"))
+	steam32ID, err := strconv.ParseInt(rawID, 10, 64)
+	if err != nil || steam32ID <= 0 || steam32ID > math.MaxUint32 {
+		writeErr(w, http.StatusBadRequest, "steam32_id 必须为有效的正整数（Dota 2 好友代码）")
+		return
+	}
+	if err := s.OpenDota.RefreshPlayerContext(r.Context(), steam32ID); err != nil {
+		writeErr(w, http.StatusBadGateway, "触发 OpenDota 战绩同步失败: "+err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "steam32_id": steam32ID})
 }
 
 func writeJSON(w http.ResponseWriter, code int, v any) {

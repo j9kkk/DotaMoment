@@ -124,22 +124,55 @@ class Clip:
 
 @dataclass(frozen=True)
 class MatchMeta:
-    """Replay identity carried into ``timeline.json`` (from ``highlights``)."""
+    """Replay identity & optional match stats carried into timeline/compositor."""
     match_id: int
     steam32_id: int
     player_slot: int
     hero_name: str
+    hero_cn: str = ""
+    kills: Optional[int] = None
+    deaths: Optional[int] = None
+    assists: Optional[int] = None
+    win: Optional[bool] = None
+    match_duration_sec: Optional[float] = None
+
+
+def _opt_int(payload: Dict, key: str) -> Optional[int]:
+    val = payload.get(key)
+    if val is None or isinstance(val, bool):
+        return None
+    try:
+        return int(val)
+    except (TypeError, ValueError):
+        return None
+
+
+def _opt_float(payload: Dict, key: str) -> Optional[float]:
+    val = payload.get(key)
+    if val is None or isinstance(val, bool):
+        return None
+    try:
+        return float(val)
+    except (TypeError, ValueError):
+        return None
 
 
 def parse_match_meta(payload: Dict) -> MatchMeta:
     if not isinstance(payload, dict):
         raise ValueError("highlights 不是 JSON 对象")
     try:
+        win_raw = payload.get("win")
         return MatchMeta(
             match_id=int(payload["match_id"]),
             steam32_id=int(payload["steam32_id"]),
             player_slot=int(payload.get("player_slot") or 0),
             hero_name=str(payload.get("hero_name") or ""),
+            hero_cn=str(payload.get("hero_cn") or "").strip(),
+            kills=_opt_int(payload, "kills"),
+            deaths=_opt_int(payload, "deaths"),
+            assists=_opt_int(payload, "assists"),
+            win=win_raw if isinstance(win_raw, bool) else None,
+            match_duration_sec=_opt_float(payload, "match_duration_sec"),
         )
     except (KeyError, TypeError, ValueError) as exc:
         raise ValueError("highlights 缺少对局标识: %s" % (exc,)) from exc
@@ -260,6 +293,7 @@ class ReplayRenderer:
                  keep_clips: bool = False,
                  clips_dir: str = "/data/clips", force_rerecord: bool = False,
                  hud_mode: str = HUD_MODE_CLEAN,
+                 render_options: Optional[Dict] = None,
                  progress: ProgressFn = _noop_progress) -> None:
         if hud_mode not in HUD_MODES:
             raise ValueError("非法 HUD_MODE %r（可选 %s）" % (hud_mode, "/".join(HUD_MODES)))
@@ -281,6 +315,7 @@ class ReplayRenderer:
         self.clips_dir = clips_dir
         self.force_rerecord = force_rerecord
         self.hud_mode = hud_mode
+        self.render_options = dict(render_options) if isinstance(render_options, dict) else {}
         self.progress = progress
         self.work_dir = work_dir or os.path.join("/tmp", "render-%d" % int(time.time()))
         self.procs = ProcessRegistry()
@@ -585,15 +620,20 @@ class ReplayRenderer:
 
     # -- composition -------------------------------------------------------- #
     def compose(self, clip_paths: Sequence[str], labels: Sequence[str], out_path: str,
-                meta: Optional[MatchMeta] = None) -> str:
+                meta: Optional[MatchMeta] = None,
+                render_options: Optional[Dict] = None) -> str:
         """Compose the final MP4 through the declarative template engine."""
-        self.progress("compositing", 90, "模板 %s 合成 %d 段（转场/片头片尾/角标）"
-                      % (self.template.id, len(clip_paths)))
+        opts = render_options if render_options is not None else self.render_options
+        quality = (str(opts.get("quality") or "").strip()
+                   if isinstance(opts, dict) else "") or compositor.QUALITY_SOCIAL
+        self.progress("compositing", 90, "模板 %s 合成 %d 段（画质=%s）"
+                      % (self.template.id, len(clip_paths), quality))
         compositor.compose_template(
             self.template, list(clip_paths), list(labels), out_path,
-            meta=meta, work_dir=self.work_dir, timeout=3600.0)
-        log.info("compose done: template=%s duration=%.2fs -> %s",
-                 self.template.id, probe_duration(out_path), out_path)
+            meta=meta, work_dir=self.work_dir, quality=quality,
+            render_options=opts, timeout=3600.0)
+        log.info("compose done: template=%s quality=%s duration=%.2fs -> %s",
+                 self.template.id, quality, probe_duration(out_path), out_path)
         return out_path
 
     # -- master tape: clean clips + timeline.json (P1 contract) -------------- #
@@ -709,16 +749,25 @@ class ReplayRenderer:
         return published
 
     # -- orchestration ------------------------------------------------------ #
-    def render(self, highlights: Dict, dem_path: str, job_id: str) -> str:
+    def render(self, highlights: Dict, dem_path: str, job_id: str,
+               render_options: Optional[Dict] = None) -> str:
         """Full pipeline: master reuse | launch → capture → persist → compose."""
         clips, spectator_index, tick_rate = parse_highlights(highlights)
         meta = parse_match_meta(highlights)
+        effective_opts = render_options if render_options is not None else self.render_options
         os.makedirs(self.work_dir, exist_ok=True)
         os.makedirs(self.outputs_dir, exist_ok=True)
         master_dir = self.master_dir(meta)
         final = os.path.join(self.outputs_dir, "%s.mp4" % job_id)
         labels = [c.label for c in clips]
         recorded: List[str] = []
+
+        def _run_compose(paths: Sequence[str]) -> None:
+            if effective_opts:
+                self.compose(paths, labels, final, meta, render_options=effective_opts)
+            else:
+                self.compose(paths, labels, final, meta)
+
         try:
             master_clips = None
             if not self.force_rerecord:
@@ -728,7 +777,7 @@ class ReplayRenderer:
                               "命中干净母带 %s（hud_mode=%s，%d 段），跳过 Dota 2 录制"
                               % (master_dir, self.hud_mode, len(master_clips)))
                 log.info("master tape hit: %s (template=%s)", master_dir, self.template.id)
-                self.compose(master_clips, labels, final, meta)
+                _run_compose(master_clips)
                 total = probe_duration(final)
                 self.progress("compositing", 99, "成片 %.2fs（复用母带 %d 段，tick_rate=%d）"
                               % (total, len(clips), tick_rate))
@@ -741,7 +790,7 @@ class ReplayRenderer:
                     raise RuntimeError("收到停止信号，终止渲染")
                 recorded.append(self.record_clip(clip, spectator_index, i, len(clips)))
             master_clips = self.persist_master(master_dir, clips, recorded, meta, tick_rate)
-            self.compose(master_clips, labels, final, meta)
+            _run_compose(master_clips)
             total = probe_duration(final)
             self.progress("compositing", 99, "成片 %.2fs（%d 段，tick_rate=%d）" % (total, len(clips), tick_rate))
             return final

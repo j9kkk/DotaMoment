@@ -23,13 +23,17 @@ class ShippedTemplateTests(unittest.TestCase):
         self.root = shipped_dir()
         self.t16 = load_template("esports-clean-16x9", self.root)
         self.t916 = load_template("vertical-hype-9x16", self.root)
+        self.tdouyin = load_template("douyin-headline-9x16", self.root)
 
-    def test_load_templates_lists_both_shipped_packages(self):
+    def test_load_templates_lists_all_shipped_packages(self):
         loaded = {t.id: t for t in load_templates(self.root)}
         self.assertIn("esports-clean-16x9", loaded)
         self.assertIn("vertical-hype-9x16", loaded)
+        self.assertIn("douyin-headline-9x16", loaded)
+        self.assertNotIn("_assets", loaded)
         self.assertTrue(loaded["esports-clean-16x9"].is_default)
         self.assertFalse(loaded["vertical-hype-9x16"].is_default)
+        self.assertFalse(loaded["douyin-headline-9x16"].is_default)
 
     def test_esports_clean_16x9_contract(self):
         t = self.t16
@@ -70,11 +74,29 @@ class ShippedTemplateTests(unittest.TestCase):
         self.assertTrue(t.badge.enabled)
         self.assertEqual(t.badge.position, "bottom_center")
         self.assertEqual(t.badge.accent_color, "#ff3b5c")
+        self.assertFalse(t.watermark.enabled)
+        self.assertFalse(t.headline.enabled)
+        self.assertIn("{hero_cn}", t.intro.title_template)
+        self.assertIn("{kda}", t.intro.subtitle_template)
+
+    def test_douyin_headline_9x16_contract(self):
+        t = self.tdouyin
+        self.assertEqual(t.id, "douyin-headline-9x16")
+        self.assertEqual(t.aspect, "9:16")
+        self.assertEqual((t.width, t.height, t.fps), (1080, 1920, 60))
+        self.assertFalse(t.is_default)
+        self.assertEqual(t.layout.mode, "blur_pad")
+        self.assertTrue(t.headline.enabled)
+        self.assertIn("{hero_cn}", t.headline.top_title_template)
+        self.assertIn("{kda}", t.headline.bottom_stats_template)
+        self.assertEqual(t.headline.accent_color, "#ffbe0b")
+        self.assertFalse(t.watermark.enabled)
 
     def test_directory_and_bgm_resolution(self):
         self.assertTrue(self.t16.directory.endswith(os.path.join("esports-clean-16x9")))
         self.assertIsNone(self.t16.bgm_path())
-        data = yaml.safe_load(open(os.path.join(self.t16.directory, "template.yaml")))
+        with open(os.path.join(self.t16.directory, "template.yaml"), encoding="utf-8") as fh:
+            data = yaml.safe_load(fh)
         data["audio"]["bgm_file"] = "assets/hype.wav"
         t = templates.validate_template(data, expected_id="esports-clean-16x9",
                                         directory="/templates/esports-clean-16x9")
@@ -203,6 +225,92 @@ class TemplateValidationTests(unittest.TestCase):
         t = load_template("esports-clean-16x9", self.tmp)
         self.assertEqual(t.audio.bgm_file, "")
         self.assertAlmostEqual(t.audio.bgm_volume, 0.25)
+
+    def test_watermark_and_headline_are_optional_with_defaults(self):
+        data = copy.deepcopy(self.base)
+        data.pop("watermark", None)
+        data.pop("headline", None)
+        self._write("esports-clean-16x9", data)
+        t = load_template("esports-clean-16x9", self.tmp)
+        self.assertFalse(t.watermark.enabled)
+        self.assertEqual(t.watermark.text, "DotaMoment")
+        self.assertEqual(t.watermark.position, "bottom_right")
+        self.assertEqual((t.watermark.margin_x, t.watermark.margin_y), (36, 28))
+        self.assertAlmostEqual(t.watermark.opacity, 0.65)
+        self.assertFalse(t.headline.enabled)
+        self.assertEqual(t.headline.top_title_template, "")
+        self.assertEqual(t.headline.accent_color, t.badge.accent_color)
+
+    def test_watermark_validation(self):
+        self._bad(lambda d: d.__setitem__("watermark", "bad"))
+        self._bad(lambda d: d.__setitem__("watermark", {"position": "top_center"}))
+        self._bad(lambda d: d.__setitem__("watermark", {"opacity": 1.5}))
+        self._bad(lambda d: d.__setitem__("watermark", {"opacity": -0.1}))
+        self._bad(lambda d: d.__setitem__("watermark", {"margin_x": -5}))
+        self._bad(lambda d: d.__setitem__("watermark", {"enabled": "yes"}))
+
+    def test_headline_validation(self):
+        self._bad(lambda d: d.__setitem__("headline", ["bad"]))
+        self._bad(lambda d: d.__setitem__("headline", {"enabled": 1}))
+        self._bad(lambda d: d.__setitem__("headline", {"accent_color": "gold"}))
+        self._bad(lambda d: d.__setitem__("headline", {"top_title_template": 123}))
+        # accent_color omitted inherits badge.accent_color
+        data = copy.deepcopy(self.base)
+        data["headline"] = {"enabled": True, "top_title_template": "{hero_cn}"}
+        self._write("esports-clean-16x9", data)
+        t = load_template("esports-clean-16x9", self.tmp)
+        self.assertTrue(t.headline.enabled)
+        self.assertEqual(t.headline.accent_color, t.badge.accent_color)
+
+
+class TextFormattingTests(unittest.TestCase):
+    def test_placeholders_and_separator_cleanup(self):
+        meta = {
+            "hero_name": "npc_dota_hero_antimage",
+            "match_id": 9115058345,
+            "kills": 18,
+            "deaths": 2,
+            "assists": 11,
+            "win": True,
+        }
+        ctx = templates.build_text_context(meta, 3, render_options={"custom_tag": "抖音@老陈"})
+        self.assertEqual(ctx["hero_cn"], "敌法师")
+        self.assertEqual(ctx["kda"], "18 / 2 / 11")
+        self.assertEqual(ctx["result_cn"], "胜利")
+        self.assertEqual(ctx["custom_tag"], "抖音@老陈")
+        self.assertEqual(
+            templates.format_template_text("{hero_cn} · {kda} · {result_cn} · {custom_tag}", ctx),
+            "敌法师 · 18 / 2 / 11 · 胜利 · 抖音@老陈",
+        )
+
+    def test_explicit_hero_cn_takes_precedence(self):
+        ctx = templates.build_text_context(
+            {"hero_name": "npc_dota_hero_monkey_king", "hero_cn": "大圣"}, 1)
+        self.assertEqual(ctx["hero_cn"], "大圣")
+
+    def test_empty_optional_fields_never_leave_orphan_separators(self):
+        ctx = templates.build_text_context(
+            {"hero_name": "npc_dota_hero_antimage", "match_id": 9115058345}, 2)
+        self.assertEqual(ctx["kda"], "")
+        self.assertEqual(ctx["result_cn"], "")
+        self.assertEqual(ctx["custom_tag"], "")
+        self.assertEqual(
+            templates.format_template_text("{kda} · {result_cn} · MATCH {match_id}", ctx),
+            "MATCH 9115058345",
+        )
+        self.assertEqual(
+            templates.format_template_text("{hero_cn} · {kda} · {result_cn} · {custom_tag}", ctx),
+            "敌法师",
+        )
+        self.assertEqual(
+            templates.format_template_text("{kda} · {result_cn}", ctx),
+            "",
+        )
+        # Non-separator lines keep original spacing
+        self.assertEqual(
+            templates.format_template_text("unknown {nope} placeholder", ctx),
+            "unknown  placeholder",
+        )
 
 
 if __name__ == "__main__":

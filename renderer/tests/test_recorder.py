@@ -178,6 +178,18 @@ class MatchMetaTests(unittest.TestCase):
         self.assertEqual(meta.steam32_id, 123456789)
         self.assertEqual(meta.player_slot, 128)
         self.assertEqual(meta.hero_name, "npc_dota_hero_magnataur")
+        self.assertEqual(meta.hero_cn, "")
+        self.assertIsNone(meta.kills)
+        self.assertIsNone(meta.win)
+
+    def test_parses_optional_v02_stats_fields(self):
+        payload = dict(HIGHLIGHTS, hero_cn="马格纳斯", kills=14, deaths=3,
+                       assists=22, win=True, match_duration_sec=2450.5)
+        meta = recorder.parse_match_meta(payload)
+        self.assertEqual(meta.hero_cn, "马格纳斯")
+        self.assertEqual((meta.kills, meta.deaths, meta.assists), (14, 3, 22))
+        self.assertIs(meta.win, True)
+        self.assertAlmostEqual(meta.match_duration_sec, 2450.5)
 
     def test_requires_match_identity(self):
         for drop in ("match_id", "steam32_id"):
@@ -546,6 +558,48 @@ class MasterTapeTests(unittest.TestCase):
                                          os.path.join(self.dir, "clip-02.mp4")])
         self.assertTrue(os.path.isfile(out))
         self.assertTrue(os.path.isfile(os.path.join(self.dir, "timeline.json")))
+
+    def test_master_hit_unaffected_by_render_options_and_forwards_to_compositor(self):
+        self._publish()
+        r = ReplayRenderer(
+            outputs_dir=os.path.join(self.tmp, "out"),
+            work_dir=os.path.join(self.tmp, "work"),
+            clips_dir=os.path.join(self.tmp, "clips"), hud_mode="clean",
+            template_id="douyin-headline-9x16")
+        r._launch_dota = lambda *a, **k: self.fail("换模板/画质/BGM/水印/角标必须复用干净母带")
+        r.record_clip = lambda *a, **k: self.fail("不得重录")
+
+        captured = {}
+
+        def fake_compose_template(template, clip_paths, labels, out_path, **kw):
+            captured["template_id"] = template.id
+            captured["clip_paths"] = list(clip_paths)
+            captured["quality"] = kw.get("quality")
+            captured["render_options"] = kw.get("render_options")
+            captured["meta"] = kw.get("meta")
+            with open(out_path, "wb") as fh:
+                fh.write(b"mp4")
+            return out_path
+
+        opts = {
+            "quality": "high",
+            "bgm": "epic",
+            "watermark": True,
+            "custom_tag": "抖音@老陈",
+        }
+        payload = dict(HIGHLIGHTS, hero_cn="马格纳斯", kills=18, deaths=2, assists=11, win=True)
+        with mock.patch.object(recorder.compositor, "compose_template", fake_compose_template), \
+                mock.patch.object(recorder, "probe_duration", return_value=40.0):
+            out = r.render(payload, "/tmp/x.dem", "jobopts", render_options=opts)
+
+        self.assertTrue(os.path.isfile(out))
+        self.assertEqual(captured["template_id"], "douyin-headline-9x16")
+        self.assertEqual(captured["clip_paths"], [os.path.join(self.dir, "clip-01.mp4"),
+                                                  os.path.join(self.dir, "clip-02.mp4")])
+        self.assertEqual(captured["quality"], "high")
+        self.assertEqual(captured["render_options"], opts)
+        self.assertEqual(captured["meta"].hero_cn, "马格纳斯")
+        self.assertEqual(captured["meta"].kills, 18)
 
 
 if __name__ == "__main__":

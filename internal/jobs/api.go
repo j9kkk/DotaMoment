@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -60,6 +61,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /", s.handleIndex)
 	mux.HandleFunc("GET /share/{id}", s.handleShare)
 	mux.HandleFunc("GET /api/templates", s.handleListTemplates)
+	mux.HandleFunc("GET /api/templates/{id}/sample", s.handleTemplateSample)
+	mux.HandleFunc("GET /api/templates/{id}/poster", s.handleTemplatePoster)
 	mux.HandleFunc("GET /api/players/{steam32_id}/recent-matches", s.handleRecentMatches)
 	mux.HandleFunc("POST /api/players/{steam32_id}/refresh", s.handleRefreshPlayer)
 	mux.HandleFunc("POST /api/jobs", s.handleCreateJob)
@@ -150,6 +153,31 @@ func (s *Server) handleListTemplates(w http.ResponseWriter, r *http.Request) {
 		"default_template_id": defaultID,
 		"templates":           templates,
 	})
+}
+
+func (s *Server) handleTemplateSample(w http.ResponseWriter, r *http.Request) {
+	s.serveTemplateSampleAsset(w, r, ".mp4", "video/mp4")
+}
+
+func (s *Server) handleTemplatePoster(w http.ResponseWriter, r *http.Request) {
+	s.serveTemplateSampleAsset(w, r, ".jpg", "image/jpeg")
+}
+
+func (s *Server) serveTemplateSampleAsset(w http.ResponseWriter, r *http.Request, ext, contentType string) {
+	id := strings.TrimSpace(r.PathValue("id"))
+	if !templateIDRe.MatchString(id) {
+		writeErr(w, http.StatusBadRequest, "非法的模板 ID")
+		return
+	}
+	path := filepath.Join(s.Store.DataDir, "samples", id+ext)
+	info, err := os.Stat(path)
+	if err != nil || info.IsDir() || info.Size() == 0 {
+		writeErr(w, http.StatusNotFound, "该模板暂无样片")
+		return
+	}
+	w.Header().Set("Content-Type", contentType)
+	w.Header().Set("Cache-Control", "public, max-age=300")
+	http.ServeFile(w, r, path)
 }
 
 type createJobReq struct {

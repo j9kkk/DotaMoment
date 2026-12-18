@@ -474,3 +474,88 @@ func TestTemplateJSONFieldNames(t *testing.T) {
 		}
 	}
 }
+
+func TestTemplateSampleAndPosterEndpoints(t *testing.T) {
+	store := newTestStore(t)
+	tplDir := t.TempDir()
+	writeTemplateYAML(t, tplDir, "esports-clean-16x9", `
+id: esports-clean-16x9
+name: 电竞简洁风 (16:9)
+aspect: "16:9"
+width: 1920
+height: 1080
+fps: 60
+is_default: true
+`)
+	samplesDir := filepath.Join(store.DataDir, "samples")
+	if err := os.MkdirAll(samplesDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(samplesDir, "esports-clean-16x9.mp4"), []byte("fake-mp4-data"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(samplesDir, "esports-clean-16x9.jpg"), []byte("fake-jpg-data"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	srv := NewServer(store, web.IndexHTML)
+	srv.TemplatesDir = tplDir
+	ts := httptest.NewServer(srv.Handler())
+	t.Cleanup(ts.Close)
+
+	// /api/templates 应自动探测并附带 has_sample / sample_url / poster_url。
+	resp, err := ts.Client().Get(ts.URL + "/api/templates")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	var listResp struct {
+		Templates []Template `json:"templates"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&listResp); err != nil {
+		t.Fatal(err)
+	}
+	if len(listResp.Templates) != 1 || !listResp.Templates[0].HasSample ||
+		listResp.Templates[0].SampleURL != "/api/templates/esports-clean-16x9/sample" ||
+		listResp.Templates[0].PosterURL != "/api/templates/esports-clean-16x9/poster" {
+		t.Fatalf("样片元数据不符: %+v", listResp.Templates)
+	}
+
+	// /sample 与 /poster 应返回 200 与正确 Content-Type。
+	for _, tc := range []struct {
+		path string
+		ct   string
+		body string
+	}{
+		{"/api/templates/esports-clean-16x9/sample", "video/mp4", "fake-mp4-data"},
+		{"/api/templates/esports-clean-16x9/poster", "image/jpeg", "fake-jpg-data"},
+	} {
+		r, err := ts.Client().Get(ts.URL + tc.path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, _ := io.ReadAll(r.Body)
+		r.Body.Close()
+		if r.StatusCode != http.StatusOK || !strings.HasPrefix(r.Header.Get("Content-Type"), tc.ct) || string(raw) != tc.body {
+			t.Fatalf("%s 响应不符: status=%d ct=%q body=%q", tc.path, r.StatusCode, r.Header.Get("Content-Type"), string(raw))
+		}
+	}
+
+	// 非法 ID 返回 400，缺失样片返回 404。
+	bad, err := ts.Client().Get(ts.URL + "/api/templates/INVALID_ID/sample")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bad.Body.Close()
+	if bad.StatusCode != http.StatusBadRequest {
+		t.Fatalf("非法模板 ID 应返回 400，实际 %d", bad.StatusCode)
+	}
+	miss, err := ts.Client().Get(ts.URL + "/api/templates/no-such-tpl/sample")
+	if err != nil {
+		t.Fatal(err)
+	}
+	miss.Body.Close()
+	if miss.StatusCode != http.StatusNotFound {
+		t.Fatalf("缺失样片应返回 404，实际 %d", miss.StatusCode)
+	}
+}

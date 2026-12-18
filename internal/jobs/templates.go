@@ -25,6 +25,9 @@ type Template struct {
 	Height      int    `json:"height"`
 	FPS         int    `json:"fps"`
 	IsDefault   bool   `json:"is_default"`
+	HasSample   bool   `json:"has_sample,omitempty"`
+	SampleURL   string `json:"sample_url,omitempty"`
+	PosterURL   string `json:"poster_url,omitempty"`
 }
 
 type templateFile struct {
@@ -128,11 +131,25 @@ func hasTemplate(templates []Template, id string) bool {
 	return false
 }
 
-// templates 返回当前请求应看到的模板清单（每次调用实时扫描磁盘）。
+// templates 返回当前请求应看到的模板清单（每次调用实时扫描磁盘，并探测 /data/samples 样片）。
 func (s *Server) templates() ([]Template, string, bool) {
 	dir := s.TemplatesDir
 	if dir == "" {
 		dir = TemplatesDirFromEnv()
 	}
-	return LoadTemplates(dir)
+	list, defaultID, loaded := LoadTemplates(dir)
+	if s.Store != nil && s.Store.DataDir != "" {
+		samplesDir := filepath.Join(s.Store.DataDir, "samples")
+		for i := range list {
+			id := list[i].ID
+			if info, err := os.Stat(filepath.Join(samplesDir, id+".mp4")); err == nil && !info.IsDir() && info.Size() > 0 {
+				list[i].HasSample = true
+				list[i].SampleURL = "/api/templates/" + id + "/sample"
+				if pInfo, pErr := os.Stat(filepath.Join(samplesDir, id+".jpg")); pErr == nil && !pInfo.IsDir() && pInfo.Size() > 0 {
+					list[i].PosterURL = "/api/templates/" + id + "/poster"
+				}
+			}
+		}
+	}
+	return list, defaultID, loaded
 }

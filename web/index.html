@@ -136,6 +136,104 @@
   .tpl-desc {
     margin-top: 8px; font-size: 12px; color: var(--muted);
   }
+
+  /* 模板样片速览卡片区 */
+  .samples-grid {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 12px;
+  }
+  .sample-card {
+    background: var(--bg);
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+    transition: border-color .15s, transform .15s;
+  }
+  .sample-card:hover { border-color: #474e57; }
+  .sample-card.active {
+    border-color: var(--accent);
+    box-shadow: 0 0 0 1px rgba(68, 147, 248, .28);
+  }
+  .sample-thumb {
+    position: relative;
+    width: 100%;
+    aspect-ratio: 16 / 9;
+    background: #05070b;
+    cursor: pointer;
+    overflow: hidden;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .sample-thumb img {
+    width: 100%;
+    height: 100%;
+    object-fit: contain;
+    display: block;
+  }
+  .sample-aspect-pill {
+    position: absolute;
+    top: 8px;
+    left: 8px;
+    background: rgba(13, 17, 23, .84);
+    border: 1px solid rgba(255, 255, 255, .14);
+    color: var(--text);
+    font-size: 11px;
+    font-weight: 600;
+    padding: 2px 7px;
+    border-radius: 999px;
+  }
+  .sample-play-badge {
+    position: absolute;
+    width: 40px;
+    height: 40px;
+    border-radius: 999px;
+    background: rgba(13, 17, 23, .76);
+    border: 1px solid rgba(255, 255, 255, .35);
+    color: #fff;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 15px;
+    padding-left: 3px;
+    pointer-events: none;
+  }
+  .sample-body {
+    padding: 10px 12px 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    flex: 1;
+  }
+  .sample-title { font-size: 13px; font-weight: 600; color: var(--text); }
+  .sample-desc {
+    font-size: 12px; color: var(--muted); line-height: 1.45;
+    display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
+    flex: 1;
+  }
+  .sample-actions { display: flex; gap: 6px; margin-top: 4px; }
+  .sample-actions button { flex: 1; padding: 6px 8px; font-size: 12px; }
+  .sample-player-wrap {
+    margin-top: 14px;
+    padding-top: 14px;
+    border-top: 1px solid var(--line);
+  }
+  .sample-player-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+    margin-bottom: 8px;
+  }
+  .sample-player-title { font-size: 13px; font-weight: 600; color: var(--text); }
+  .sample-player-actions { display: flex; gap: 8px; }
+  @media (max-width: 720px) {
+    .samples-grid { grid-template-columns: 1fr; }
+  }
   @media (max-width: 780px) {
     .settings-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   }
@@ -495,6 +593,25 @@
       </div>
     </div>
     <div class="tpl-desc" id="tpl-desc" hidden></div>
+  </section>
+
+  <!-- 1.5 模板样片速览（自动探测各模板真实样片） -->
+  <section class="card" id="samples-section" aria-label="模板样片速览" hidden>
+    <div class="card-title">
+      <span>模板样片速览</span>
+      <span class="hint">真实对局成片 · 同一母带多模板实拍效果</span>
+    </div>
+    <div class="samples-grid" id="samples-grid"></div>
+    <div class="sample-player-wrap" id="sample-player-wrap" hidden>
+      <div class="sample-player-head">
+        <span class="sample-player-title" id="sample-player-title"></span>
+        <div class="sample-player-actions">
+          <button id="sample-use-btn" type="button" class="sm">使用此模板</button>
+          <button id="sample-close-btn" type="button" class="secondary sm">收起预览</button>
+        </div>
+      </div>
+      <video id="sample-video" controls playsinline preload="metadata"></video>
+    </div>
   </section>
 
   <!-- 2. 主入口：零输入查战绩 -->
@@ -993,6 +1110,13 @@ function initShareMode(rawJobID) {
 function initWorkspaceMode() {
   const templateEl = document.getElementById('template');
   const tplDescEl = document.getElementById('tpl-desc');
+  const samplesSectionEl = document.getElementById('samples-section');
+  const samplesGridEl = document.getElementById('samples-grid');
+  const samplePlayerWrapEl = document.getElementById('sample-player-wrap');
+  const samplePlayerTitleEl = document.getElementById('sample-player-title');
+  const sampleVideoEl = document.getElementById('sample-video');
+  const sampleUseBtn = document.getElementById('sample-use-btn');
+  const sampleCloseBtn = document.getElementById('sample-close-btn');
   const qualityEl = document.getElementById('quality');
   const bgmEl = document.getElementById('bgm');
   const customTagEl = document.getElementById('custom-tag');
@@ -1672,7 +1796,115 @@ function initWorkspaceMode() {
     }
   } catch (_) {}
 
-  loadTemplates(templateEl, tplDescEl).then(refresh);
+  let currentSampleTemplateID = '';
+
+  function syncSampleSelectionUI() {
+    const selected = templateEl.value || defaultTemplateID;
+    samplesGridEl.querySelectorAll('.sample-card').forEach(node => {
+      const tid = node.dataset.templateId || '';
+      const isSelected = tid === selected;
+      node.classList.toggle('active', isSelected);
+      const useBtn = node.querySelector('.sample-select-btn');
+      if (useBtn) {
+        useBtn.textContent = isSelected ? '当前已选 ✓' : '选用此模板';
+        useBtn.className = isSelected ? 'sm sample-select-btn' : 'secondary sm sample-select-btn';
+      }
+    });
+    if (currentSampleTemplateID) {
+      const active = currentSampleTemplateID === selected;
+      sampleUseBtn.textContent = active ? '当前已选 ✓' : '使用此模板';
+    }
+  }
+
+  function selectTemplateByID(tid) {
+    if (!tid) return;
+    templateEl.value = tid;
+    templateEl.dispatchEvent(new Event('change'));
+    syncSampleSelectionUI();
+  }
+
+  function openSamplePlayer(tpl) {
+    if (!tpl || !tpl.sample_url || !isSafeURL(tpl.sample_url)) return;
+    currentSampleTemplateID = tpl.id;
+    setText(samplePlayerTitleEl, '样片预览：' + tpl.name + '（' + tpl.aspect + ' · 敌法师 18/2/11 胜）');
+    if (tpl.poster_url && isSafeURL(tpl.poster_url)) {
+      sampleVideoEl.poster = tpl.poster_url;
+    } else {
+      sampleVideoEl.removeAttribute('poster');
+    }
+    if (sampleVideoEl.dataset.src !== tpl.sample_url) {
+      sampleVideoEl.dataset.src = tpl.sample_url;
+      sampleVideoEl.src = tpl.sample_url;
+    }
+    setHidden(samplePlayerWrapEl, false);
+    syncSampleSelectionUI();
+    sampleVideoEl.play().catch(() => {});
+    samplePlayerWrapEl.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  }
+
+  function renderSampleGallery() {
+    samplesGridEl.replaceChildren();
+    const withSamples = templates.filter(t => t && t.has_sample && isSafeURL(t.sample_url));
+    if (!withSamples.length) {
+      setHidden(samplesSectionEl, true);
+      return;
+    }
+    withSamples.forEach(t => {
+      const card = el('div', 'sample-card');
+      card.dataset.templateId = t.id;
+
+      const thumb = el('div', 'sample-thumb');
+      if (t.poster_url && isSafeURL(t.poster_url)) {
+        const img = document.createElement('img');
+        img.src = t.poster_url;
+        img.alt = t.name + ' 样片封面';
+        img.loading = 'lazy';
+        thumb.appendChild(img);
+      }
+      thumb.appendChild(el('span', 'sample-aspect-pill', t.aspect || ''));
+      thumb.appendChild(el('span', 'sample-play-badge', '▶'));
+      thumb.addEventListener('click', () => openSamplePlayer(t));
+
+      const body = el('div', 'sample-body');
+      body.appendChild(el('div', 'sample-title', t.name || t.id));
+      body.appendChild(el('div', 'sample-desc', t.description || (t.width + '×' + t.height + ' @ ' + t.fps + 'fps')));
+
+      const acts = el('div', 'sample-actions');
+      const playBtn = el('button', 'sm', '播放样片');
+      playBtn.type = 'button';
+      playBtn.addEventListener('click', () => openSamplePlayer(t));
+
+      const useBtn = el('button', 'secondary sm sample-select-btn', '选用此模板');
+      useBtn.type = 'button';
+      useBtn.addEventListener('click', () => {
+        selectTemplateByID(t.id);
+        showNotice('已切换默认模板为：' + t.name, 'ok');
+      });
+
+      acts.append(playBtn, useBtn);
+      body.appendChild(acts);
+      card.append(thumb, body);
+      samplesGridEl.appendChild(card);
+    });
+    setHidden(samplesSectionEl, false);
+    syncSampleSelectionUI();
+  }
+
+  templateEl.addEventListener('change', syncSampleSelectionUI);
+  sampleUseBtn.addEventListener('click', () => {
+    if (!currentSampleTemplateID) return;
+    selectTemplateByID(currentSampleTemplateID);
+    showNotice('已切换默认模板为：' + templateName(currentSampleTemplateID), 'ok');
+  });
+  sampleCloseBtn.addEventListener('click', () => {
+    sampleVideoEl.pause();
+    setHidden(samplePlayerWrapEl, true);
+  });
+
+  loadTemplates(templateEl, tplDescEl).then(() => {
+    renderSampleGallery();
+    return refresh();
+  });
 }
 
 /* ==================== 入口路由分发 ==================== */

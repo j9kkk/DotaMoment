@@ -169,7 +169,7 @@ func (s *Server) serveTemplateSampleAsset(w http.ResponseWriter, r *http.Request
 		writeErr(w, http.StatusBadRequest, "非法的模板 ID")
 		return
 	}
-	path := filepath.Join(s.Store.DataDir, "samples", id+ext)
+	path := filepath.Join(s.Store.DataDir(), "samples", id+ext)
 	info, err := os.Stat(path)
 	if err != nil || info.IsDir() || info.Size() == 0 {
 		writeErr(w, http.StatusNotFound, "该模板暂无样片")

@@ -487,7 +487,7 @@ height: 1080
 fps: 60
 is_default: true
 `)
-	samplesDir := filepath.Join(store.DataDir, "samples")
+	samplesDir := filepath.Join(store.DataDir(), "samples")
 	if err := os.MkdirAll(samplesDir, 0o755); err != nil {
 		t.Fatal(err)
 	}

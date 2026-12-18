@@ -138,8 +138,8 @@ func (s *Server) templates() ([]Template, string, bool) {
 		dir = TemplatesDirFromEnv()
 	}
 	list, defaultID, loaded := LoadTemplates(dir)
-	if s.Store != nil && s.Store.DataDir != "" {
-		samplesDir := filepath.Join(s.Store.DataDir, "samples")
+	if s.Store != nil && s.Store.DataDir() != "" {
+		samplesDir := filepath.Join(s.Store.DataDir(), "samples")
 		for i := range list {
 			id := list[i].ID
 			if info, err := os.Stat(filepath.Join(samplesDir, id+".mp4")); err == nil && !info.IsDir() && info.Size() > 0 {

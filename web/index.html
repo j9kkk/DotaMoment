@@ -3,69 +3,116 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>DotaMoment</title>
+<title>DotaMoment · Dota 2 高光视频生成器</title>
 <link rel="icon" href="data:,">
 <style>
   :root {
     --bg: #0d1117;
     --panel: #161b22;
+    --panel-2: #1c222b;
     --line: #30363d;
+    --line-strong: #484f58;
     --text: #e6edf3;
     --muted: #8b949e;
     --accent: #4493f8;
+    --accent-hover: #58a6ff;
+    --accent-soft: rgba(68, 147, 248, 0.14);
     --ok: #3fb950;
+    --ok-soft: rgba(63, 185, 80, 0.14);
     --warn: #d29922;
+    --warn-soft: rgba(210, 153, 34, 0.14);
     --bad: #f85149;
+    --bad-soft: rgba(248, 81, 73, 0.14);
+    --purple: #bc8cff;
     --radius: 8px;
+    --radius-sm: 7px;
     --focus: #4493f8;
   }
   * { box-sizing: border-box; }
   [hidden] { display: none !important; }
 
-  /* 全局交互规则：焦点环与圆角只在这里定义，组件不再各自覆盖。 */
   :focus-visible {
     outline: 2px solid var(--focus);
     outline-offset: 2px;
   }
   a, button, input, select, video { border-radius: var(--radius); }
+  summary { border-radius: var(--radius-sm); }
 
   html, body {
     margin: 0;
     background: var(--bg);
     color: var(--text);
-    font: 14px/1.55 -apple-system, "Segoe UI", "Noto Sans SC", Roboto, sans-serif;
+    font: 14px/1.55 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Noto Sans SC", "Microsoft YaHei", Roboto, sans-serif;
+    -webkit-font-smoothing: antialiased;
   }
-  main { max-width: 880px; margin: 0 auto; padding: 40px 20px 80px; }
-  h1 { font-size: 20px; font-weight: 600; margin: 0 0 4px; letter-spacing: .2px; }
-  .sub { color: var(--muted); margin: 0 0 28px; font-size: 13px; }
 
-  form {
-    display: flex; gap: 10px; flex-wrap: wrap; align-items: flex-end;
-    background: var(--panel); border: 1px solid var(--line);
-    border-radius: var(--radius); padding: 16px;
+  main { max-width: 980px; margin: 0 auto; padding: 28px 20px 80px; }
+
+  /* 顶部品牌栏 */
+  .brand-header {
+    display: flex; align-items: baseline; justify-content: space-between;
+    gap: 12px; flex-wrap: wrap; margin-bottom: 20px;
   }
-  label { display: block; font-size: 12px; color: var(--muted); margin-bottom: 6px; }
+  .brand-title-row { display: flex; align-items: center; gap: 10px; }
+  h1 {
+    font-size: 22px; font-weight: 700; margin: 0; letter-spacing: .3px;
+    background: linear-gradient(90deg, #f0f6fc 0%, #79c0ff 100%);
+    -webkit-background-clip: text; -webkit-text-fill-color: transparent;
+  }
+  .ver-badge {
+    font-size: 11px; font-weight: 600; color: #79c0ff;
+    background: var(--accent-soft); border: 1px solid rgba(68, 147, 248, 0.35);
+    padding: 1px 7px; border-radius: 999px;
+  }
+  .sub { color: var(--muted); margin: 4px 0 0; font-size: 13px; }
+
+  /* 通用面板卡片 */
+  .card {
+    background: var(--panel); border: 1px solid var(--line);
+    border-radius: var(--radius); padding: 16px 18px; margin-bottom: 16px;
+  }
+  .card-title {
+    font-size: 13px; font-weight: 600; color: var(--text);
+    margin: 0 0 12px; display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  }
+  .card-title .hint { font-size: 12px; font-weight: 400; color: var(--muted); }
+
+  /* 表单控件 */
+  label { display: block; font-size: 12px; color: var(--muted); margin-bottom: 5px; }
   input, select {
     background: #0d1117; color: var(--text);
-    border: 1px solid var(--line); padding: 9px 11px;
-    font: inherit; width: 220px;
+    border: 1px solid var(--line); padding: 8px 11px;
+    font: inherit; width: 100%; min-width: 0;
+    transition: border-color .15s;
   }
-  input:hover, select:hover { border-color: #474e57; }
+  input:hover, select:hover { border-color: var(--line-strong); }
+  input::placeholder { color: #6e7681; }
   input[type="checkbox"] {
     width: 16px; height: 16px; padding: 0; margin: 0;
-    background: transparent; border: 0;
+    background: transparent; border: 0; flex: none;
     accent-color: var(--accent); color-scheme: dark; cursor: pointer;
   }
   .check {
-    display: flex; align-items: center; gap: 6px;
-    color: var(--text); font-size: 13px; margin-bottom: 9px; cursor: pointer;
+    display: inline-flex; align-items: center; gap: 7px;
+    color: var(--text); font-size: 13px; cursor: pointer; margin: 0;
   }
-  button {
+
+  button, .btn {
+    display: inline-flex; align-items: center; justify-content: center; gap: 6px;
     background: var(--accent); color: #fff; border: 1px solid transparent;
-    padding: 9px 18px; font: inherit; font-weight: 600; cursor: pointer;
+    padding: 8px 16px; font: inherit; font-weight: 600; cursor: pointer;
+    text-decoration: none; white-space: nowrap; transition: background .15s, border-color .15s, opacity .15s;
   }
-  button:hover { background: #58a6ff; }
-  button:disabled { background: #21262d; color: var(--muted); cursor: not-allowed; }
+  button:hover, .btn:hover { background: var(--accent-hover); }
+  button:disabled, .btn.disabled {
+    background: #21262d; color: var(--muted); border-color: var(--line); cursor: not-allowed;
+  }
+  button.secondary, .btn.secondary {
+    background: var(--panel-2); color: var(--text); border: 1px solid var(--line);
+    font-weight: 500;
+  }
+  button.secondary:hover, .btn.secondary:hover { background: #262d38; border-color: var(--line-strong); }
+  button.sm, .btn.sm { padding: 5px 11px; font-size: 12px; }
   button.del {
     background: transparent; color: var(--bad); border: 1px solid var(--line);
     padding: 2px 10px; font-size: 12px; font-weight: 500; flex: none;
@@ -73,112 +120,487 @@
   button.del:hover { background: #2d1517; border-color: #5b1f1e; }
   button.del:disabled { background: #21262d; color: var(--muted); border-color: var(--line); }
 
-  .list { margin-top: 20px; display: flex; flex-direction: column; gap: 10px; }
+  /* 查战绩主入口 */
+  .lookup-row {
+    display: flex; gap: 10px; align-items: flex-end; flex-wrap: wrap;
+  }
+  .lookup-field { flex: 1 1 260px; min-width: 0; }
+  .field-help { font-size: 12px; color: var(--muted); margin-top: 5px; }
+
+  /* 全局渲染设置栏 */
+  .settings-grid {
+    display: grid;
+    grid-template-columns: 1.15fr 1.4fr 0.85fr 1.1fr;
+    gap: 12px;
+  }
+  .tpl-desc {
+    margin-top: 8px; font-size: 12px; color: var(--muted);
+  }
+  @media (max-width: 780px) {
+    .settings-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  }
+  @media (max-width: 480px) {
+    .settings-grid { grid-template-columns: 1fr; }
+  }
+
+  /* 近期战绩列表 */
+  .matches-msg { font-size: 13px; color: var(--muted); margin-top: 10px; }
+  .matches-msg.error { color: var(--bad); }
+  .matches-wrap {
+    margin-top: 14px;
+    border: 1px solid var(--line);
+    border-radius: var(--radius-sm);
+    overflow: hidden;
+    background: #0d1117;
+  }
+  .matches-scroll {
+    max-height: 440px;
+    overflow-y: auto;
+  }
+  .match-row {
+    display: grid;
+    grid-template-columns: minmax(140px, 1.4fr) 54px 108px 72px minmax(92px, 1fr) auto;
+    align-items: center;
+    gap: 10px;
+    padding: 10px 12px;
+    border-bottom: 1px solid var(--line);
+    font-size: 13px;
+  }
+  .match-row:last-child { border-bottom: 0; }
+  .match-row:hover { background: rgba(255, 255, 255, 0.025); }
+  .match-hero { min-width: 0; }
+  .match-hero-name {
+    font-weight: 600; color: var(--text);
+    display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
+  }
+  .match-sub {
+    font-size: 11px; color: var(--muted);
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    margin-top: 2px;
+  }
+  .pill {
+    display: inline-flex; align-items: center; justify-content: center;
+    font-size: 11px; font-weight: 600; padding: 2px 7px;
+    border-radius: 999px; border: 1px solid var(--line); white-space: nowrap;
+  }
+  .pill.win { color: var(--ok); background: var(--ok-soft); border-color: rgba(63, 185, 80, 0.35); }
+  .pill.loss { color: var(--bad); background: var(--bad-soft); border-color: rgba(248, 81, 73, 0.35); }
+  .pill.warn { color: var(--warn); background: var(--warn-soft); border-color: rgba(210, 153, 34, 0.35); }
+  .pill.info { color: #79c0ff; background: var(--accent-soft); border-color: rgba(68, 147, 248, 0.35); }
+  .pill.neutral { color: var(--muted); background: rgba(139, 148, 158, 0.1); }
+  .kda {
+    font-variant-numeric: tabular-nums; font-weight: 600; white-space: nowrap;
+  }
+  .kda .k { color: var(--ok); }
+  .kda .d { color: #ff7b72; }
+  .kda .a { color: #79c0ff; }
+  .kda .sep { color: var(--muted); font-weight: 400; margin: 0 2px; }
+  .match-dur, .match-time {
+    font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap;
+  }
+  .match-action { display: flex; justify-content: flex-end; }
+
+  @media (max-width: 720px) {
+    .match-row {
+      grid-template-columns: 1fr auto;
+      gap: 6px 10px;
+      padding: 11px 12px;
+    }
+    .match-hero { grid-column: 1 / 2; }
+    .match-result { grid-column: 2 / 3; justify-self: end; }
+    .match-kda { grid-column: 1 / 2; }
+    .match-dur { grid-column: 2 / 3; justify-self: end; }
+    .match-time { grid-column: 1 / 2; }
+    .match-action { grid-column: 2 / 3; }
+  }
+
+  /* 折叠高级区 */
+  details.advanced {
+    background: var(--panel); border: 1px solid var(--line);
+    border-radius: var(--radius); margin-bottom: 18px;
+  }
+  details.advanced > summary {
+    padding: 13px 18px; cursor: pointer; list-style: none;
+    display: flex; align-items: center; justify-content: space-between;
+    font-size: 13px; font-weight: 600; color: var(--muted); user-select: none;
+  }
+  details.advanced > summary::-webkit-details-marker { display: none; }
+  details.advanced > summary::after {
+    content: '展开 ▾'; font-size: 12px; font-weight: 500; color: var(--accent);
+  }
+  details.advanced[open] > summary {
+    color: var(--text); border-bottom: 1px solid var(--line);
+  }
+  details.advanced[open] > summary::after { content: '收起 ▴'; }
+  .advanced-body { padding: 16px 18px; }
+  .manual-grid {
+    display: grid; grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 12px; margin-bottom: 14px;
+  }
+  @media (max-width: 600px) {
+    .manual-grid { grid-template-columns: 1fr; }
+  }
+  .clips-builder {
+    border: 1px solid var(--line); border-radius: var(--radius-sm);
+    padding: 12px; background: #0d1117; margin-bottom: 14px;
+  }
+  .clips-builder-head {
+    display: flex; align-items: center; justify-content: space-between;
+    gap: 10px; flex-wrap: wrap; margin-bottom: 8px;
+  }
+  .clips-builder-head span { font-size: 12px; color: var(--muted); }
+  .clip-rows { display: flex; flex-direction: column; gap: 8px; }
+  .clip-row {
+    display: grid; grid-template-columns: 110px 16px 110px 1fr auto;
+    gap: 8px; align-items: center;
+  }
+  .clip-row .tilde { text-align: center; color: var(--muted); }
+  .clip-row input { padding: 6px 9px; font-size: 13px; }
+  @media (max-width: 640px) {
+    .clip-row { grid-template-columns: 1fr 16px 1fr; }
+    .clip-row .clip-label-input { grid-column: 1 / 3; }
+    .clip-row .clip-rm-btn { grid-column: 3 / 4; justify-self: end; }
+  }
+  .advanced-foot {
+    display: flex; align-items: center; justify-content: space-between;
+    gap: 12px; flex-wrap: wrap;
+  }
+
+  /* 提示条 & 任务列表 */
+  .section-bar {
+    display: flex; align-items: center; justify-content: space-between;
+    gap: 10px; margin: 22px 0 10px;
+  }
+  .section-bar h2 { font-size: 15px; font-weight: 600; margin: 0; }
+  .section-bar .count { font-size: 12px; color: var(--muted); }
+
+  .notice {
+    background: var(--panel-2); border: 1px solid var(--line);
+    border-left: 3px solid var(--accent);
+    border-radius: var(--radius-sm); padding: 10px 13px;
+    font-size: 13px; color: var(--text); margin-bottom: 12px;
+  }
+  .notice.error { border-left-color: var(--bad); color: #ffa198; }
+  .notice.ok { border-left-color: var(--ok); }
+
+  .list { display: flex; flex-direction: column; gap: 12px; }
   .list:empty { display: none; }
+  .empty { color: var(--muted); font-size: 13px; padding: 18px 0; }
+
   .job {
     background: var(--panel); border: 1px solid var(--line);
     border-radius: var(--radius); padding: 14px 16px;
   }
-  /* 元数据允许换行：窄屏下不再把 hero/slot 截断成省略号。
-     桌面端与 job-id/status 同行，窄屏（<=720px）元数据整行折到下一行占满宽度。 */
-  .job-head { display: flex; align-items: flex-start; flex-wrap: nowrap; gap: 4px 10px; }
-  .job-id { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 13px; flex: none; }
+  .job-head { display: flex; align-items: flex-start; flex-wrap: nowrap; gap: 6px 10px; }
+  .job-id {
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 12px; color: var(--muted); flex: none; padding-top: 2px;
+  }
   .job-meta {
-    display: flex; flex-wrap: wrap; gap: 2px 6px;
+    display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px;
     color: var(--muted); font-size: 12px; flex: 1 1 0; min-width: 0;
   }
-  /* 元数据按「match … / steam32 … / slot … / 英雄 / N 段高光」分段：
-     段间可换行，段内超长也可安全折行，任何视口下都不越过卡片边界。 */
   .job-meta .meta-part {
     min-width: 0; max-width: 100%;
     white-space: normal; overflow-wrap: anywhere;
   }
+  .job-meta .meta-part.hero-highlight {
+    color: var(--text); font-weight: 600; font-size: 13px;
+  }
   .job-meta .meta-part + .meta-part::before {
-    content: '·'; margin-right: 6px; color: var(--muted);
+    content: '·'; margin-right: 6px; color: var(--muted); font-weight: 400;
   }
   .job-head .status { flex: none; margin-left: auto; }
-  /* 窄屏：job-id/status/del 占第一行，元数据独占第二行，避免被挤压后越界或与徽章重叠。 */
   @media (max-width: 720px) {
     .job-head { flex-wrap: wrap; }
     .job-head .job-meta { order: 2; flex: 1 1 100%; }
   }
+
   .status {
     font-size: 12px; font-weight: 600; padding: 2px 9px;
-    border-radius: var(--radius); border: 1px solid var(--line); color: var(--muted);
+    border-radius: 999px; border: 1px solid var(--line); color: var(--muted);
   }
-  .status.analyzing, .status.rendering { color: var(--warn); border-color: #513c11; }
-  .status.ready_to_render { color: var(--accent); border-color: #1f3d68; }
-  .status.done { color: var(--ok); border-color: #1c3b23; }
-  .status.failed { color: var(--bad); border-color: #5b1f1e; }
+  .status.analyzing, .status.rendering { color: var(--warn); background: var(--warn-soft); border-color: rgba(210, 153, 34, 0.35); }
+  .status.ready_to_render { color: #79c0ff; background: var(--accent-soft); border-color: rgba(68, 147, 248, 0.35); }
+  .status.done { color: var(--ok); background: var(--ok-soft); border-color: rgba(63, 185, 80, 0.35); }
+  .status.failed { color: var(--bad); background: var(--bad-soft); border-color: rgba(248, 81, 73, 0.35); }
 
-  .stage { color: var(--muted); font-size: 12px; margin-top: 8px; }
-  .bar { height: 4px; background: #21262d; border-radius: var(--radius); margin-top: 8px; overflow: hidden; }
+  .stage-row {
+    display: flex; align-items: center; justify-content: space-between;
+    gap: 8px; flex-wrap: wrap; margin-top: 8px; font-size: 12px; color: var(--muted);
+  }
+  .queue-badge {
+    color: var(--warn); background: var(--warn-soft);
+    border: 1px solid rgba(210, 153, 34, 0.35);
+    border-radius: 999px; padding: 1px 8px; font-size: 11px; font-weight: 600;
+  }
+  .bar { height: 5px; background: #21262d; border-radius: 999px; margin-top: 7px; overflow: hidden; }
   .bar > i { display: block; height: 100%; background: var(--accent); width: 0; transition: width .3s; }
 
-  table { width: 100%; border-collapse: collapse; margin-top: 12px; font-size: 13px; }
-  th, td { text-align: left; padding: 7px 8px; border-bottom: 1px solid var(--line); }
-  th { color: var(--muted); font-weight: 500; font-size: 12px; }
-  td.num { font-variant-numeric: tabular-nums; color: var(--muted); }
+  .table-wrap { overflow-x: auto; margin-top: 10px; }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--line); }
+  th { color: var(--muted); font-weight: 500; font-size: 12px; white-space: nowrap; }
+  td.num { font-variant-numeric: tabular-nums; color: var(--muted); white-space: nowrap; }
   .tag { font-weight: 600; font-size: 12px; letter-spacing: .3px; }
   .tag.rampage { color: #ff7b72; }
-  .tag.ultra_kill { color: #d29922; }
+  .tag.ultra_kill { color: #e3b341; }
   .tag.triple_kill { color: #79c0ff; }
   .tag.aegis_snatch { color: #a5d6ff; }
+  .tag.teamfight { color: #56d364; }
+  .tag.godlike { color: #ffa657; }
+  .tag.double_kill { color: #8b949e; }
+  .tag.custom { color: var(--purple); }
 
   .err { color: var(--bad); font-size: 12px; margin-top: 10px; white-space: pre-wrap; }
-  .rerender { margin-top: 8px; display: flex; align-items: center; gap: 8px; }
-  .rerender select { width: auto; padding: 3px 8px; font-size: 12px; }
+
+  /* 视频播放器：严格限制高度，避免 9:16 竖屏溢出首屏 */
   .video-wrap:empty { display: none; }
-  video { width: 100%; margin-top: 12px; background: #000; border: 1px solid var(--line); }
-  .video-links { margin-top: 8px; font-size: 12px; }
-  .video-links a { color: var(--accent); text-decoration: none; }
-  .video-links a:hover { text-decoration: underline; }
-  .empty { color: var(--muted); font-size: 13px; padding: 18px 0; }
+  video {
+    max-height: 70vh;
+    width: 100%;
+    object-fit: contain;
+    background: #000;
+    border: 1px solid var(--line);
+    margin-top: 12px;
+    display: block;
+  }
+  .video-actions {
+    margin-top: 10px;
+    display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+  }
+  .rerender {
+    display: inline-flex; align-items: center; gap: 6px; margin-left: auto;
+  }
+  .rerender select { width: auto; padding: 5px 10px; font-size: 12px; }
+  @media (max-width: 600px) {
+    .rerender { margin-left: 0; width: 100%; }
+    .rerender select { width: 100%; }
+  }
+
+  /* ==================== 独立移动端 H5 分享页模式 (/share/{job_id}) ==================== */
+  .share-main {
+    max-width: 540px;
+    margin: 0 auto;
+    padding: 18px 16px 48px;
+  }
+  .share-topbar {
+    display: flex; align-items: center; justify-content: space-between;
+    margin-bottom: 14px;
+  }
+  .share-brand {
+    display: flex; align-items: center; gap: 8px; text-decoration: none;
+  }
+  .share-brand strong {
+    font-size: 17px; font-weight: 700;
+    background: linear-gradient(90deg, #f0f6fc 0%, #79c0ff 100%);
+    -webkit-background-clip: text; -webkit-text-fill-color: transparent;
+  }
+  .share-card {
+    background: var(--panel); border: 1px solid var(--line);
+    border-radius: 14px; padding: 16px; margin-bottom: 16px;
+  }
+  .share-hero-row {
+    display: flex; align-items: center; justify-content: space-between;
+    gap: 10px; flex-wrap: wrap;
+  }
+  .share-hero-title {
+    font-size: 20px; font-weight: 700; color: var(--text); margin: 0;
+    display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+  }
+  .share-kda {
+    font-size: 15px; font-weight: 700; font-variant-numeric: tabular-nums;
+    background: #0d1117; border: 1px solid var(--line);
+    padding: 4px 10px; border-radius: 999px;
+  }
+  .share-meta-line {
+    font-size: 12px; color: var(--muted); margin-top: 6px;
+    display: flex; gap: 8px; flex-wrap: wrap;
+  }
+  .share-tags {
+    display: flex; gap: 6px; flex-wrap: wrap; margin-top: 10px;
+  }
+  .share-tag-chip {
+    font-size: 11px; font-weight: 600; padding: 3px 9px;
+    border-radius: 999px; background: #0d1117; border: 1px solid var(--line);
+  }
+  .share-cta-stack {
+    display: flex; flex-direction: column; gap: 10px; margin-top: 14px;
+  }
+  .share-download-btn {
+    width: 100%; padding: 12px 16px; font-size: 15px; font-weight: 700;
+    background: linear-gradient(135deg, #2f81f7 0%, #4493f8 100%);
+    box-shadow: 0 6px 20px rgba(47, 129, 247, 0.25);
+  }
+  .share-download-btn:hover {
+    background: linear-gradient(135deg, #388bfd 0%, #58a6ff 100%);
+  }
+  .share-conv-card {
+    background: linear-gradient(145deg, rgba(68, 147, 248, 0.14) 0%, rgba(22, 27, 34, 0.96) 65%);
+    border: 1px solid rgba(68, 147, 248, 0.4);
+    border-radius: 14px; padding: 18px 16px; text-align: center;
+  }
+  .share-conv-card h2 { font-size: 16px; margin: 0 0 6px; color: var(--text); }
+  .share-conv-card p { font-size: 13px; color: var(--muted); margin: 0 0 14px; }
+  .share-conv-btn {
+    width: 100%; padding: 11px 16px; font-size: 14px; font-weight: 600;
+  }
 </style>
 </head>
 <body>
-<main>
-  <h1>DotaMoment</h1>
-  <p class="sub">提交比赛与玩家，自动拉取 Valve 回放并识别三杀 / 四杀 / 暴走 / 抢盾高光。</p>
 
-  <form id="f">
+<!-- ==================== 完整工作台视图 (/) ==================== -->
+<main id="app-main">
+  <header class="brand-header">
     <div>
-      <label for="match">match_id</label>
-      <input id="match" name="match_id" inputmode="numeric" placeholder="8000000000" required>
+      <div class="brand-title-row">
+        <h1>DotaMoment</h1>
+        <span class="ver-badge">v0.2</span>
+      </div>
+      <p class="sub">输入 Dota 2 好友代码查近期战绩，一键自动录制并合成 16:9 / 9:16 电竞高光视频。</p>
     </div>
-    <div>
-      <label for="steam">steam32_id</label>
-      <input id="steam" name="steam32_id" inputmode="numeric" placeholder="123456789" required>
-    </div>
-    <div>
-      <label for="template">模板</label>
-      <select id="template" name="template_id"></select>
-    </div>
-    <label class="check" for="force">
-      <input id="force" name="force" type="checkbox">
-      强制重录
-    </label>
-    <button id="submit" type="submit">提交任务</button>
-  </form>
+  </header>
 
-  <div class="empty" id="empty">暂无任务</div>
+  <!-- 1. 全局渲染设置栏（一键生成与手动提交共用） -->
+  <section class="card" aria-label="全局渲染设置">
+    <div class="card-title">
+      <span>渲染参数设置</span>
+      <span class="hint">一键生成与手动提交共用 · 换参数秒级复用母带</span>
+    </div>
+    <div class="settings-grid">
+      <div>
+        <label for="template">视频模板</label>
+        <select id="template" name="template_id"></select>
+      </div>
+      <div>
+        <label for="quality">画质档位</label>
+        <select id="quality" name="quality">
+          <option value="social" selected>社交分享版（推荐，微信友好）</option>
+          <option value="high">1080p60 原画版</option>
+        </select>
+      </div>
+      <div>
+        <label for="bgm">背景音乐（BGM）</label>
+        <select id="bgm" name="bgm">
+          <option value="" selected>跟随模板</option>
+          <option value="none">纯游戏原声</option>
+          <option value="epic">史诗电竞</option>
+          <option value="edm">电音高燃</option>
+          <option value="hype">节奏卡点</option>
+        </select>
+      </div>
+      <div>
+        <label for="custom-tag">主播自定义角标（可选）</label>
+        <input id="custom-tag" name="custom_tag" maxlength="32" placeholder="如：抖音@刀塔老哥（限32字）">
+      </div>
+    </div>
+    <div class="tpl-desc" id="tpl-desc" hidden></div>
+  </section>
+
+  <!-- 2. 主入口：零输入查战绩 -->
+  <section class="card" aria-label="查近期战绩">
+    <div class="card-title">
+      <span>近期战绩一键出片</span>
+      <span class="hint">自动记忆好友代码，免查 match_id</span>
+    </div>
+    <form id="lookup-form" class="lookup-row" novalidate>
+      <div class="lookup-field">
+        <label for="steam-query">Dota 2 好友代码（Steam32）</label>
+        <input id="steam-query" inputmode="numeric" placeholder="例如 123456789" autocomplete="off">
+      </div>
+      <button id="lookup-btn" type="submit">查近期战绩</button>
+    </form>
+    <div class="field-help">提示：好友代码即「游戏内个人资料右上角数字」（需在 Dota 2 设置中开启“公开比赛数据”）。</div>
+    <div class="matches-msg" id="matches-msg" hidden></div>
+    <div class="matches-wrap" id="matches-wrap" hidden>
+      <div class="matches-scroll" id="matches-list"></div>
+    </div>
+  </section>
+
+  <!-- 3. 折叠高级区：手动提交 + 自定义片段 + 强制重录 -->
+  <details class="advanced" id="advanced-panel">
+    <summary>高级选项：手动输入 match_id / 自定义片段时间段 / 强制重录</summary>
+    <div class="advanced-body">
+      <form id="manual-form" novalidate>
+        <div class="manual-grid">
+          <div>
+            <label for="manual-match">比赛 ID（match_id）</label>
+            <input id="manual-match" name="match_id" inputmode="numeric" placeholder="例如 8000000000" required>
+          </div>
+          <div>
+            <label for="manual-steam">玩家好友代码（steam32_id）</label>
+            <input id="manual-steam" name="steam32_id" inputmode="numeric" placeholder="例如 123456789" required>
+          </div>
+        </div>
+
+        <div class="clips-builder">
+          <div class="clips-builder-head">
+            <span>自定义片段时间段（可选，1–4 条，单段 ≤ 120 秒；留空则自动识别高光）</span>
+            <button id="add-clip-btn" type="button" class="secondary sm">+ 添加时间段</button>
+          </div>
+          <div class="clip-rows" id="clip-rows"></div>
+        </div>
+
+        <div class="advanced-foot">
+          <label class="check" for="force">
+            <input id="force" name="force" type="checkbox">
+            强制重录（忽略已缓存的同参数任务与母带）
+          </label>
+          <button id="manual-submit" type="submit">提交手动任务</button>
+        </div>
+      </form>
+    </div>
+  </details>
+
+  <!-- 4. 任务列表 -->
+  <div class="section-bar">
+    <h2>生成任务列表</h2>
+    <span class="count" id="jobs-count"></span>
+  </div>
+  <div class="notice" id="notice-bar" hidden></div>
+  <div class="empty" id="empty">暂无任务，输入上方好友代码查询战绩即可一键生成高光。</div>
   <div class="list" id="list"></div>
 </main>
 
+<!-- ==================== 独立移动端 H5 分享页 (/share/{job_id}) ==================== -->
+<main id="app-share" class="share-main" hidden>
+  <header class="share-topbar">
+    <a class="share-brand" href="/">
+      <strong>DotaMoment</strong>
+      <span class="ver-badge">高光时刻</span>
+    </a>
+    <a class="btn secondary sm" href="/">返回工作台</a>
+  </header>
+
+  <section class="share-card" id="share-content">
+    <div class="empty" id="share-loading">正在加载高光视频…</div>
+  </section>
+
+  <section class="share-conv-card">
+    <h2>想要同款高光视频？</h2>
+    <p>输入你的 Dota 2 好友代码，自动识别暴走 / 四杀 / 三杀 / 团战 / 抢盾，一键生成个人集锦。</p>
+    <a class="btn share-conv-btn" href="/">输入你的 Dota 2 好友代码一键生成</a>
+  </section>
+</main>
+
 <script>
-const listEl = document.getElementById('list');
-const emptyEl = document.getElementById('empty');
-const formEl = document.getElementById('f');
-const btnEl = document.getElementById('submit');
-const forceEl = document.getElementById('force');
-const templateEl = document.getElementById('template');
-const FALLBACK_TEMPLATE = { id: 'esports-clean-16x9', name: '电竞干净 16:9', aspect: '16:9', is_default: true };
-let templates = [FALLBACK_TEMPLATE];
-let defaultTemplateID = FALLBACK_TEMPLATE.id;
-function templateName(id) {
-  const t = templates.find(x => x.id === id);
-  return t ? t.name : (id || '');
-}
+const STORAGE_STEAM_KEY = 'dotamoment.steam32_id';
+const FALLBACK_TEMPLATE = {
+  id: 'esports-clean-16x9',
+  name: '电竞简洁风 (16:9)',
+  description: '16:9 横屏电竞简洁风',
+  aspect: '16:9',
+  is_default: true,
+};
+
+const STATUS_TEXT = {
+  analyzing: '分析中',
+  ready_to_render: '等待渲染',
+  rendering: '渲染中',
+  done: '已完成',
+  failed: '失败',
+};
+
 const STAGE_TEXT = {
   queued: '排队中',
   fetching_replay: '拉取回放',
@@ -187,31 +609,111 @@ const STAGE_TEXT = {
   detecting_highlights: '识别高光',
   highlights_ready: '高光已就绪',
   requeued_after_restart: '重启后重新排队',
-  claimed: '渲染 Worker 已领取',
+  claimed: '渲染节点已领取',
   rendered: '渲染完成',
 };
-const ACTIVE = new Set(['analyzing', 'ready_to_render', 'rendering']);
-// job_id -> { root, ...节点引用, clipsSig, videoURL }
-const cards = new Map();
-let timer = null;
 
-function esc(s) {
-  return String(s == null ? '' : s).replace(/[&<>"']/g, c => (
-    { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]
-  ));
+const BGM_TEXT = {
+  '': '跟随模板',
+  none: '纯游戏原声',
+  epic: '史诗电竞',
+  edm: '电音高燃',
+  hype: '节奏卡点',
+};
+
+const QUALITY_TEXT = {
+  social: '社交版',
+  high: '1080p60 原画',
+};
+
+const GAME_MODE_TEXT = {
+  1: '全阵营选择',
+  2: '队长模式',
+  3: '随机征召',
+  4: '单一征召',
+  5: '全随机',
+  18: '技能征召',
+  22: '天梯/全选',
+  23: '加速模式',
+};
+
+const ACTIVE = new Set(['analyzing', 'ready_to_render', 'rendering']);
+
+let templates = [FALLBACK_TEMPLATE];
+let defaultTemplateID = FALLBACK_TEMPLATE.id;
+
+function templateOptionLabel(t) {
+  if (!t) return '';
+  const name = String(t.name || t.id || '');
+  const aspect = String(t.aspect || '');
+  if (!aspect || name.includes(aspect)) return name;
+  return name + ' · ' + aspect;
 }
+function templateByID(id) {
+  return templates.find(x => x.id === id) || null;
+}
+function templateName(id) {
+  const t = templateByID(id);
+  return t ? t.name : (id || '');
+}
+function statusText(st) { return STATUS_TEXT[st] || STAGE_TEXT[st] || st || ''; }
+function stageText(st) { return STAGE_TEXT[st] || STATUS_TEXT[st] || st || ''; }
+
 function fmtSec(v) {
-  const s = Math.max(0, Math.round(v));
-  const m = Math.floor(s / 60);
-  return m + ':' + String(s % 60).padStart(2, '0');
+  const s = Math.max(0, Math.round(Number(v) || 0));
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const r = s % 60;
+  if (h > 0) return h + ':' + String(m).padStart(2, '0') + ':' + String(r).padStart(2, '0');
+  return m + ':' + String(r).padStart(2, '0');
 }
-function statusText(st) { return STAGE_TEXT[st] || st; }
+
+function fmtRelativeTime(unixSec) {
+  const ts = Number(unixSec);
+  if (!Number.isFinite(ts) || ts <= 0) return '时间未知';
+  const diff = Math.max(0, Math.floor(Date.now() / 1000) - ts);
+  if (diff < 60) return '刚刚';
+  if (diff < 3600) return Math.floor(diff / 60) + ' 分钟前';
+  if (diff < 86400) return Math.floor(diff / 3600) + ' 小时前';
+  if (diff < 86400 * 30) return Math.floor(diff / 86400) + ' 天前';
+  const d = new Date(ts * 1000);
+  return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+}
+
+function fmtExactTime(unixSec) {
+  const ts = Number(unixSec);
+  if (!Number.isFinite(ts) || ts <= 0) return '';
+  return new Date(ts * 1000).toLocaleString('zh-CN', { hour12: false });
+}
+
 function heroShort(name) {
   return String(name || '').replace(/^npc_dota_hero_/, '').replace(/_/g, ' ');
 }
-function el(tag, cls) {
+
+function heroDisplay(h) {
+  if (!h) return '';
+  if (h.hero_cn && String(h.hero_cn).trim()) return String(h.hero_cn).trim();
+  return heroShort(h.hero_name);
+}
+
+function hasKDA(h) {
+  return Boolean(h && (typeof h.kills === 'number' || typeof h.deaths === 'number' || typeof h.assists === 'number'));
+}
+
+function formatKDA(h) {
+  if (!hasKDA(h)) return '';
+  return (h.kills || 0) + '/' + (h.deaths || 0) + '/' + (h.assists || 0);
+}
+
+function isSafeURL(url) {
+  if (typeof url !== 'string' || !url) return false;
+  return (url.startsWith('/') && !url.startsWith('//')) || url.startsWith('http://') || url.startsWith('https://');
+}
+
+function el(tag, cls, text) {
   const n = document.createElement(tag);
   if (cls) n.className = cls;
+  if (text !== undefined) n.textContent = text;
   return n;
 }
 function setText(node, text) {
@@ -222,304 +724,898 @@ function setHidden(node, hidden) {
   if (node.hidden !== hidden) node.hidden = hidden;
 }
 
+async function copyText(text) {
+  if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch (_) {
+      // 回退到 execCommand
+    }
+  }
+  const ta = document.createElement('textarea');
+  ta.value = text;
+  ta.setAttribute('readonly', '');
+  ta.style.position = 'fixed';
+  ta.style.left = '-9999px';
+  document.body.appendChild(ta);
+  ta.select();
+  let ok = false;
+  try { ok = document.execCommand('copy'); } catch (_) { ok = false; }
+  ta.remove();
+  return ok;
+}
+
+function makeShareURL(jobID) {
+  return location.origin + '/share/' + encodeURIComponent(jobID);
+}
+
+function parseTimeSec(raw) {
+  const s = String(raw || '').trim();
+  if (!s) return null;
+  if (/^\d+(\.\d+)?$/.test(s)) return Number(s);
+  const parts = s.split(':').map(x => x.trim());
+  if (parts.length !== 2 && parts.length !== 3) return NaN;
+  const nums = parts.map(p => (/^\d+$/.test(p) ? Number(p) : NaN));
+  if (nums.some(n => !Number.isFinite(n))) return NaN;
+  if (parts.length === 2) {
+    if (nums[1] >= 60) return NaN;
+    return nums[0] * 60 + nums[1];
+  }
+  if (nums[1] >= 60 || nums[2] >= 60) return NaN;
+  return nums[0] * 3600 + nums[1] * 60 + nums[2];
+}
+
+function buildKDANode(kills, deaths, assists) {
+  const wrap = el('span', 'kda');
+  wrap.append(
+    el('span', 'k', String(kills || 0)),
+    el('span', 'sep', '/'),
+    el('span', 'd', String(deaths || 0)),
+    el('span', 'sep', '/'),
+    el('span', 'a', String(assists || 0)),
+  );
+  return wrap;
+}
+
 function clipsTable(h) {
-  const t = el('table');
-  t.innerHTML = '<thead><tr><th>#</th><th>高光</th><th>时间</th><th>tick</th><th>score</th></tr></thead><tbody>'
-    + h.clips.map(c => `<tr>
-      <td class="num">${esc(c.id)}</td>
-      <td class="tag ${esc(c.type)}">${esc(c.label)}</td>
-      <td class="num">${fmtSec(c.start_sec)} – ${fmtSec(c.end_sec)}</td>
-      <td class="num">${c.start_tick} – ${c.end_tick}</td>
-      <td class="num">${c.score}</td>
-    </tr>`).join('')
-    + '</tbody>';
-  return t;
-}
+  const wrap = el('div', 'table-wrap');
+  const table = el('table');
+  const thead = el('thead');
+  const hr = el('tr');
+  ['#', '高光事件', '时间段', 'tick', '评分'].forEach(txt => hr.appendChild(el('th', '', txt)));
+  thead.appendChild(hr);
 
-function createCard() {
-  const root = el('div', 'job');
-  const head = el('div', 'job-head');
-  const idEl = el('span', 'job-id');
-  const metaEl = el('span', 'job-meta');
-  const statusEl = el('span', 'status');
-  const delBtn = el('button', 'del');
-  delBtn.type = 'button';
-  delBtn.textContent = '删除';
-  head.append(idEl, metaEl, statusEl, delBtn);
-
-  const stageEl = el('div', 'stage');
-  const barEl = el('div', 'bar');
-  const fillEl = el('i');
-  barEl.appendChild(fillEl);
-
-  const errEl = el('div', 'err');
-  const clipsEl = el('div', 'clips');
-  const videoEl = el('div', 'video-wrap');
-  const rerenderEl = el('div', 'rerender');
-  const retemplateEl = document.createElement('select');
-  retemplateEl.className = 'retemplate';
-  retemplateEl.setAttribute('aria-label', '换模板重剪');
-  retemplateEl.title = '选择其他模板，按该模板重剪';
-  rerenderEl.appendChild(retemplateEl);
-
-  root.append(head, stageEl, barEl, errEl, clipsEl, videoEl, rerenderEl);
-  const card = {
-    root, idEl, metaEl, statusEl, delBtn, stageEl, barEl, fillEl, errEl, clipsEl, videoEl,
-    rerenderEl, retemplateEl, retemplateSig: '', clipsSig: '', videoURL: '', metaSig: '', jobID: '', job: null,
-  };
-  delBtn.addEventListener('click', () => deleteJob(card));
-  retemplateEl.addEventListener('change', () => {
-    const target = retemplateEl.value;
-    if (target) reRenderJob(card, target);
+  const tbody = el('tbody');
+  (h.clips || []).forEach(c => {
+    const tr = el('tr');
+    tr.appendChild(el('td', 'num', c.id || ''));
+    const safeType = String(c.type || '').replace(/[^a-z0-9_-]/gi, '');
+    tr.appendChild(el('td', 'tag ' + safeType, c.label || c.type || ''));
+    tr.appendChild(el('td', 'num', fmtSec(c.start_sec) + ' – ' + fmtSec(c.end_sec)));
+    const tickText = (c.start_tick != null && c.end_tick != null) ? (c.start_tick + ' – ' + c.end_tick) : '—';
+    tr.appendChild(el('td', 'num', tickText));
+    tr.appendChild(el('td', 'num', c.score != null ? String(c.score) : '—'));
+    tbody.appendChild(tr);
   });
-  return card;
+
+  table.append(thead, tbody);
+  wrap.appendChild(table);
+  return wrap;
 }
 
-// 只更新变化的节点：正在播放的 <video> 绝不能因为一次轮询被销毁重建。
-function renderJob(j, card) {
-  card.jobID = j.job_id;
-  card.job = j;
-  setText(card.idEl, j.job_id);
-
-  const h = j.highlights;
-  const parts = ['match ' + j.match_id, 'steam32 ' + j.steam32_id];
-  const tid = j.template_id || '';
-  const tname = templateName(tid);
-  parts.push('模板 ' + (tname && tname !== tid ? tname + ' (' + tid + ')' : tid));
-  if (h) {
-    parts.push('slot ' + h.player_slot);
-    if (h.hero_name) parts.push(heroShort(h.hero_name));
-    parts.push((h.clips || []).length + ' 段高光');
-  }
-  // 分隔符由 CSS ::before 渲染：窄屏折行时段首不会孤立出现「·」。
-  const metaKey = parts.join('\u0001');
-  if (card.metaSig !== metaKey) {
-    card.metaSig = metaKey;
-    card.metaEl.replaceChildren(...parts.map(p => {
-      const s = el('span', 'meta-part');
-      s.textContent = p;
-      return s;
-    }));
-  }
-
-  setText(card.statusEl, statusText(j.status));
-  const cls = 'status ' + j.status;
-  if (card.statusEl.className !== cls) card.statusEl.className = cls;
-
-  // 分析/渲染中的任务服务端会拒绝删除，这里同步禁用按钮。
-  const undeletable = j.status === 'analyzing' || j.status === 'rendering';
-  if (card.delBtn.disabled !== undeletable) card.delBtn.disabled = undeletable;
-  const delTitle = undeletable ? '任务进行中，暂不能删除' : '删除该任务及其成片';
-  if (card.delBtn.title !== delTitle) card.delBtn.title = delTitle;
-
-  // 已完成任务提供紧凑「换模板重剪」：只列出其他模板，选择即提交新任务。
-  const showRerender = j.status === 'done';
-  setHidden(card.rerenderEl, !showRerender);
-  if (showRerender) {
-    const others = templates.filter(t => t.id !== tid);
-    const sig = tid + '|' + others.map(t => t.id + ':' + t.name + ':' + t.aspect).join(',');
-    if (card.retemplateSig !== sig) {
-      card.retemplateSig = sig;
-      const opts = [new Option('换模板重剪…', '')];
-      others.forEach(t => opts.push(new Option(t.name + ' · ' + t.aspect, t.id)));
-      card.retemplateEl.replaceChildren(...opts);
-      card.retemplateEl.value = '';
-    }
-    card.retemplateEl.disabled = others.length === 0;
-    const rTitle = others.length === 0 ? '没有其他可用模板' : '选择其他模板，按该模板重剪';
-    if (card.retemplateEl.title !== rTitle) card.retemplateEl.title = rTitle;
-  }
-
-  const active = ACTIVE.has(j.status);
-  setHidden(card.stageEl, !active);
-  setHidden(card.barEl, !active);
-  if (active) {
-    const pct = Math.max(0, Math.min(100, Number(j.progress) || 0));
-    setText(card.stageEl, statusText(j.stage) + ' · ' + pct + '%');
-    card.fillEl.style.width = pct + '%';
-  }
-
-  setHidden(card.errEl, !j.error);
-  setText(card.errEl, j.error || '');
-
-  const sig = h ? JSON.stringify(h.clips || []) : '';
-  if (sig !== card.clipsSig) {
-    card.clipsSig = sig;
-    card.clipsEl.replaceChildren(h && h.clips && h.clips.length ? clipsTable(h) : document.createTextNode(''));
-  }
-
-  const vurl = (j.status === 'done' && j.video_url) ? j.video_url : '';
-  if (vurl !== card.videoURL) {
-    card.videoURL = vurl;
-    if (!vurl) {
-      card.videoEl.replaceChildren();
-    } else {
-      const v = document.createElement('video');
-      v.controls = true;
-      v.preload = 'metadata';
-      v.src = vurl;
-      const links = el('div', 'video-links');
-      const a = document.createElement('a');
-      a.href = vurl;
-      a.download = j.job_id + '.mp4';
-      a.textContent = '下载成片 MP4';
-      links.appendChild(a);
-      card.videoEl.replaceChildren(v, links);
-    }
-  }
-}
-
-// notice 只存用户操作提示（复用/提交失败/删除失败），跨轮询保留；
-// loadError 存轮询瞬时拉取失败，refresh() 成功即清空，不污染 notice。
-let notice = '';
-let loadError = '';
-
-function paintNotice() {
-  const msg = loadError || notice;
-  if (msg) {
-    setText(emptyEl, msg);
-    setHidden(emptyEl, false);
-    return;
-  }
-  setText(emptyEl, '暂无任务');
-  setHidden(emptyEl, listEl.children.length > 0);
-}
-
-function showNotice(msg) {
-  notice = msg || '';
-  paintNotice();
-}
-
-function schedule(active) {
-  if (active && !timer) timer = setInterval(refresh, 2000);
-  else if (!active && timer) { clearInterval(timer); timer = null; }
-}
-
-async function refresh() {
-  try {
-    const r = await fetch('/api/jobs?limit=20', { cache: 'no-store' });
-    if (!r.ok) throw new Error('HTTP ' + r.status);
-    const jobs = await r.json();
-
-    const seen = new Set();
-    jobs.forEach((j, i) => {
-      seen.add(j.job_id);
-      let card = cards.get(j.job_id);
-      if (!card) {
-        card = createCard();
-        cards.set(j.job_id, card);
-      }
-      // 顺序变化时才移动节点；同位置时完全不动 DOM，避免打断播放/动画。
-      if (listEl.children[i] !== card.root) listEl.insertBefore(card.root, listEl.children[i] || null);
-      renderJob(j, card);
-    });
-    for (const [id, card] of cards) {
-      if (!seen.has(id)) {
-        card.root.remove();
-        cards.delete(id);
-      }
-    }
-
-    loadError = '';
-    paintNotice();
-    schedule(jobs.some(j => ACTIVE.has(j.status)));
-  } catch (e) {
-    // 瞬时拉取失败只写 loadError，不写入 notice，恢复 200 后自动消失。
-    loadError = '读取任务列表失败：' + e.message;
-    paintNotice();
-    schedule(true);
-  }
-}
-
-async function deleteJob(card) {
-  if (!card.jobID || card.delBtn.disabled) return;
-  card.delBtn.disabled = true;
-  try {
-    const r = await fetch('/api/jobs/' + encodeURIComponent(card.jobID), { method: 'DELETE' });
-    const body = await r.json().catch(() => ({}));
-    if (!r.ok) throw new Error(body.error || ('HTTP ' + r.status));
-    notice = '';
-    await refresh();
-  } catch (e) {
-    showNotice('删除失败：' + e.message);
-    await refresh();
-  }
-}
-
-async function reRenderJob(card, templateID) {
-  const j = card.job;
-  if (!j || !templateID) return;
-  card.retemplateEl.disabled = true;
-  try {
-    const r = await fetch('/api/jobs', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ match_id: j.match_id, steam32_id: j.steam32_id, template_id: templateID }),
-    });
-    const body = await r.json().catch(() => ({}));
-    if (!r.ok) throw new Error(body.error || ('HTTP ' + r.status));
-    notice = body.reused
-      ? '已复用该模板任务 ' + body.job_id + '（' + statusText(body.status) + '）'
-      : '已提交换模板重剪：' + templateName(templateID);
-    await refresh();
-  } catch (e) {
-    showNotice('换模板重剪失败：' + e.message);
-    await refresh();
-  } finally {
-    card.retemplateEl.value = '';
-    card.retemplateEl.disabled = card.retemplateEl.options.length <= 1;
-  }
-}
-
-async function loadTemplates() {
+async function loadTemplates(selectEl, descEl) {
   try {
     const r = await fetch('/api/templates', { cache: 'no-store' });
     if (!r.ok) throw new Error('HTTP ' + r.status);
     const data = await r.json();
     if (Array.isArray(data.templates) && data.templates.length) templates = data.templates;
     defaultTemplateID = data.default_template_id || (templates[0] && templates[0].id) || FALLBACK_TEMPLATE.id;
-  } catch (e) {
+  } catch (_) {
     templates = [FALLBACK_TEMPLATE];
     defaultTemplateID = FALLBACK_TEMPLATE.id;
   }
-  const prev = templateEl.value;
-  templateEl.replaceChildren(...templates.map(t => new Option(t.name + ' · ' + t.aspect, t.id)));
-  if (prev && templates.some(t => t.id === prev)) templateEl.value = prev;
-  else if (templates.some(t => t.id === defaultTemplateID)) templateEl.value = defaultTemplateID;
-  else if (templates.length) templateEl.value = templates[0].id;
+  if (!selectEl) return;
+  const prev = selectEl.value;
+  selectEl.replaceChildren(...templates.map(t => new Option(templateOptionLabel(t), t.id)));
+  if (prev && templates.some(t => t.id === prev)) selectEl.value = prev;
+  else if (templates.some(t => t.id === defaultTemplateID)) selectEl.value = defaultTemplateID;
+  else if (templates.length) selectEl.value = templates[0].id;
+
+  const paintDesc = () => {
+    if (!descEl) return;
+    const t = templateByID(selectEl.value);
+    const desc = t && t.description ? (t.description + (t.width && t.height ? `（${t.width}×${t.height} @ ${t.fps || 60}fps）` : '')) : '';
+    setText(descEl, desc);
+    setHidden(descEl, !desc);
+  };
+  paintDesc();
+  selectEl.addEventListener('change', paintDesc);
 }
 
-formEl.addEventListener('submit', async ev => {
-  ev.preventDefault();
-  const matchID = Number(document.getElementById('match').value.trim());
-  const steam32 = Number(document.getElementById('steam').value.trim());
-  if (!Number.isFinite(matchID) || !Number.isFinite(steam32) || matchID <= 0 || steam32 <= 0) return;
-  btnEl.disabled = true;
-  try {
+/* ==================== 分享页模式 (/share/{job_id}) ==================== */
+function initShareMode(rawJobID) {
+  const mainApp = document.getElementById('app-main');
+  const shareApp = document.getElementById('app-share');
+  const container = document.getElementById('share-content');
+  setHidden(mainApp, true);
+  setHidden(shareApp, false);
+
+  let jobID = rawJobID;
+  try { jobID = decodeURIComponent(rawJobID); } catch (_) {}
+
+  let pollTimer = null;
+  let renderedVideoURL = '';
+  let lastStateSig = '';
+
+  function renderShareError(msg) {
+    container.replaceChildren();
+    const box = el('div', 'err', msg);
+    box.style.marginTop = '0';
+    const back = el('a', 'btn secondary sm', '返回 DotaMoment 首页');
+    back.href = '/';
+    back.style.marginTop = '12px';
+    container.append(box, back);
+  }
+
+  function renderShareJob(j) {
+    const h = j.highlights || null;
+    const hero = heroDisplay(h) || 'Dota 2 高光集锦';
+    const kdaStr = formatKDA(h);
+    document.title = (hero + (kdaStr ? ' ' + kdaStr : '') + ' · DotaMoment');
+
+    const vurl = (j.status === 'done' && isSafeURL(j.video_url)) ? j.video_url : '';
+    const stateSig = JSON.stringify({
+      status: j.status,
+      stage: j.stage,
+      progress: j.progress,
+      queue_position: j.queue_position,
+      error: j.error,
+      vurl,
+      hero,
+      kdaStr,
+      win: h ? h.win : null,
+      clips: h ? (h.clips || []).map(c => c.label + ':' + c.start_sec) : [],
+    });
+    // 若成片已在播放且状态未变，不重建 DOM 避免打断播放
+    if (stateSig === lastStateSig && renderedVideoURL === vurl && vurl) return;
+    lastStateSig = stateSig;
+
+    // 已经渲染了相同视频时，只保留播放节点不重建
+    if (vurl && renderedVideoURL === vurl && container.querySelector('video')) return;
+    renderedVideoURL = vurl;
+
+    container.replaceChildren();
+
+    const heroRow = el('div', 'share-hero-row');
+    const title = el('h1', 'share-hero-title');
+    title.style.background = 'none';
+    title.style.webkitTextFillColor = 'initial';
+    title.appendChild(document.createTextNode(hero));
+    if (h && typeof h.win === 'boolean') {
+      title.appendChild(el('span', 'pill ' + (h.win ? 'win' : 'loss'), h.win ? '胜利' : '惜败'));
+    }
+    heroRow.appendChild(title);
+    if (hasKDA(h)) {
+      const kdaBox = el('div', 'share-kda');
+      kdaBox.appendChild(buildKDANode(h.kills, h.deaths, h.assists));
+      heroRow.appendChild(kdaBox);
+    }
+    container.appendChild(heroRow);
+
+    const metaLine = el('div', 'share-meta-line');
+    metaLine.appendChild(el('span', '', '比赛 #' + j.match_id));
+    if (j.template_id) metaLine.appendChild(el('span', '', '· ' + templateName(j.template_id)));
+    if (j.render_options && j.render_options.custom_tag) {
+      metaLine.appendChild(el('span', '', '· ' + j.render_options.custom_tag));
+    }
+    container.appendChild(metaLine);
+
+    if (h && Array.isArray(h.clips) && h.clips.length) {
+      const tags = el('div', 'share-tags');
+      h.clips.forEach(c => {
+        const safeType = String(c.type || '').replace(/[^a-z0-9_-]/gi, '');
+        const chip = el('span', 'share-tag-chip tag ' + safeType, (c.label || c.type || 'HIGHLIGHT') + ' · ' + fmtSec(c.start_sec));
+        tags.appendChild(chip);
+      });
+      container.appendChild(tags);
+    }
+
+    if (ACTIVE.has(j.status)) {
+      const stageRow = el('div', 'stage-row');
+      const pct = Math.max(0, Math.min(100, Number(j.progress) || 0));
+      stageRow.appendChild(el('span', '', '视频生成中：' + stageText(j.stage) + ' · ' + pct + '%'));
+      if (Number(j.queue_position) > 0) {
+        stageRow.appendChild(el('span', 'queue-badge', '前方还有 ' + j.queue_position + ' 个任务排队'));
+      }
+      const bar = el('div', 'bar');
+      const fill = el('i');
+      fill.style.width = pct + '%';
+      bar.appendChild(fill);
+      container.append(stageRow, bar);
+    } else if (j.status === 'failed') {
+      container.appendChild(el('div', 'err', '该高光任务生成失败：' + (j.error || '未知错误')));
+    } else if (vurl) {
+      const v = document.createElement('video');
+      v.controls = true;
+      v.playsInline = true;
+      v.preload = 'metadata';
+      v.src = vurl;
+      container.appendChild(v);
+
+      const ctaStack = el('div', 'share-cta-stack');
+      const dl = el('a', 'btn share-download-btn', '下载保存视频');
+      dl.href = vurl;
+      dl.download = (j.job_id || 'dotamoment') + '.mp4';
+
+      const copyBtn = el('button', 'secondary', '复制分享链接');
+      copyBtn.type = 'button';
+      copyBtn.addEventListener('click', async () => {
+        const ok = await copyText(makeShareURL(j.job_id));
+        copyBtn.textContent = ok ? '已复制分享链接 ✓' : '复制失败，请手动复制地址栏';
+        setTimeout(() => { copyBtn.textContent = '复制分享链接'; }, 2200);
+      });
+
+      ctaStack.append(dl, copyBtn);
+      container.appendChild(ctaStack);
+    } else {
+      container.appendChild(el('div', 'empty', '视频暂不可用，请稍后刷新查看。'));
+    }
+  }
+
+  async function fetchShareJob() {
+    try {
+      const r = await fetch('/api/jobs/' + encodeURIComponent(jobID), { cache: 'no-store' });
+      if (r.status === 404) {
+        if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
+        renderShareError('未找到该高光视频，可能已被删除或已过期。');
+        return;
+      }
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      const j = await r.json();
+      renderShareJob(j);
+      const active = ACTIVE.has(j.status);
+      if (active && !pollTimer) pollTimer = setInterval(fetchShareJob, 2000);
+      else if (!active && pollTimer) { clearInterval(pollTimer); pollTimer = null; }
+    } catch (e) {
+      renderShareError('加载分享视频失败：' + e.message);
+    }
+  }
+
+  loadTemplates(null, null).then(fetchShareJob);
+}
+
+/* ==================== 工作台主界面 (/) ==================== */
+function initWorkspaceMode() {
+  const templateEl = document.getElementById('template');
+  const tplDescEl = document.getElementById('tpl-desc');
+  const qualityEl = document.getElementById('quality');
+  const bgmEl = document.getElementById('bgm');
+  const customTagEl = document.getElementById('custom-tag');
+
+  const lookupForm = document.getElementById('lookup-form');
+  const steamQueryEl = document.getElementById('steam-query');
+  const lookupBtn = document.getElementById('lookup-btn');
+  const matchesMsgEl = document.getElementById('matches-msg');
+  const matchesWrapEl = document.getElementById('matches-wrap');
+  const matchesListEl = document.getElementById('matches-list');
+
+  const manualForm = document.getElementById('manual-form');
+  const manualMatchEl = document.getElementById('manual-match');
+  const manualSteamEl = document.getElementById('manual-steam');
+  const forceEl = document.getElementById('force');
+  const manualSubmitBtn = document.getElementById('manual-submit');
+  const addClipBtn = document.getElementById('add-clip-btn');
+  const clipRowsEl = document.getElementById('clip-rows');
+
+  const listEl = document.getElementById('list');
+  const emptyEl = document.getElementById('empty');
+  const noticeBarEl = document.getElementById('notice-bar');
+  const jobsCountEl = document.getElementById('jobs-count');
+
+  const cards = new Map();
+  let timer = null;
+  let notice = '';
+  let noticeKind = '';
+  let loadError = '';
+  let currentQueriedSteam = '';
+
+  function paintNotice() {
+    const msg = loadError || notice;
+    if (msg) {
+      setText(noticeBarEl, msg);
+      noticeBarEl.className = loadError ? 'notice error' : ('notice' + (noticeKind ? ' ' + noticeKind : ''));
+      setHidden(noticeBarEl, false);
+    } else {
+      setHidden(noticeBarEl, true);
+    }
+    setHidden(emptyEl, listEl.children.length > 0);
+  }
+
+  function showNotice(msg, kind) {
+    notice = msg || '';
+    noticeKind = kind || '';
+    paintNotice();
+  }
+
+  function saveSteamID(val) {
+    const clean = String(val || '').trim();
+    if (!clean) return;
+    try { localStorage.setItem(STORAGE_STEAM_KEY, clean); } catch (_) {}
+  }
+
+  function readGlobalOptions() {
+    const opts = {
+      template_id: templateEl.value || defaultTemplateID,
+      quality: qualityEl.value || 'social',
+      bgm: bgmEl.value || '',
+    };
+    const tag = customTagEl.value.trim();
+    if (tag) opts.custom_tag = Array.from(tag).slice(0, 32).join('');
+    return opts;
+  }
+
+  // ---- 自定义片段行（1-4 条） ----
+  function updateAddClipState() {
+    const count = clipRowsEl.children.length;
+    addClipBtn.disabled = count >= 4;
+    addClipBtn.textContent = count >= 4 ? '已达上限 (4/4)' : '+ 添加时间段';
+  }
+
+  function addClipRow(startVal, endVal, labelVal) {
+    if (clipRowsEl.children.length >= 4) return;
+    const row = el('div', 'clip-row');
+    const startIn = el('input');
+    startIn.placeholder = '开始 28:30';
+    startIn.value = startVal || '';
+    startIn.setAttribute('aria-label', '开始时间（分:秒）');
+
+    const tilde = el('span', 'tilde', '~');
+
+    const endIn = el('input');
+    endIn.placeholder = '结束 28:55';
+    endIn.value = endVal || '';
+    endIn.setAttribute('aria-label', '结束时间（分:秒）');
+
+    const labelIn = el('input', 'clip-label-input');
+    labelIn.placeholder = '标签（如：极限反杀）';
+    labelIn.maxLength = 32;
+    labelIn.value = labelVal || '';
+    labelIn.setAttribute('aria-label', '片段标签');
+
+    const rmBtn = el('button', 'secondary sm clip-rm-btn', '×');
+    rmBtn.type = 'button';
+    rmBtn.title = '移除该时间段';
+    rmBtn.addEventListener('click', () => {
+      row.remove();
+      updateAddClipState();
+    });
+
+    row.append(startIn, tilde, endIn, labelIn, rmBtn);
+    clipRowsEl.appendChild(row);
+    updateAddClipState();
+  }
+
+  function collectCustomClips() {
+    const clips = [];
+    const rows = Array.from(clipRowsEl.children);
+    for (let i = 0; i < rows.length; i++) {
+      const inputs = rows[i].querySelectorAll('input');
+      const sRaw = inputs[0].value.trim();
+      const eRaw = inputs[1].value.trim();
+      const label = inputs[2].value.trim();
+      if (!sRaw && !eRaw && !label) continue;
+      const startSec = parseTimeSec(sRaw);
+      const endSec = parseTimeSec(eRaw);
+      if (!Number.isFinite(startSec) || !Number.isFinite(endSec)) {
+        throw new Error('第 ' + (i + 1) + ' 条自定义时间格式无效，请按「分:秒」填写（如 28:30）');
+      }
+      if (startSec < 0 || endSec <= startSec) {
+        throw new Error('第 ' + (i + 1) + ' 条结束时间必须大于开始时间');
+      }
+      if (endSec - startSec > 120) {
+        throw new Error('第 ' + (i + 1) + ' 条单段时长不能超过 120 秒');
+      }
+      clips.push({
+        start_sec: startSec,
+        end_sec: endSec,
+        label: label || ('自定义高光 #' + (clips.length + 1)),
+      });
+    }
+    return clips;
+  }
+
+  addClipBtn.addEventListener('click', () => addClipRow('', '', ''));
+  updateAddClipState();
+
+  // ---- 查近期战绩 ----
+  function renderMatches(steam32, matches) {
+    matchesListEl.replaceChildren();
+    if (!Array.isArray(matches) || matches.length === 0) {
+      setHidden(matchesWrapEl, true);
+      setText(matchesMsgEl, '未查到近期对局：请确认好友代码正确，且已在 Dota 2 设置中开启「公开比赛数据」。');
+      matchesMsgEl.className = 'matches-msg';
+      setHidden(matchesMsgEl, false);
+      return;
+    }
+
+    setText(matchesMsgEl, '已加载最近 ' + matches.length + ' 场对局（点击「一键生成高光」将使用上方渲染参数）');
+    matchesMsgEl.className = 'matches-msg';
+    setHidden(matchesMsgEl, false);
+    setHidden(matchesWrapEl, false);
+
+    matches.slice(0, 20).forEach(m => {
+      const row = el('div', 'match-row');
+
+      const heroCell = el('div', 'match-hero');
+      const heroTitle = el('div', 'match-hero-name');
+      const hName = (m.hero_cn && String(m.hero_cn).trim()) ? String(m.hero_cn).trim() : ('英雄 #' + m.hero_id);
+      heroTitle.appendChild(el('span', '', hName));
+      if (m.replay_expired) {
+        const exp = el('span', 'pill warn', '回放可能过期');
+        exp.title = '超过 10 天的对局 Valve CDN 回放可能已清理';
+        heroTitle.appendChild(exp);
+      }
+      const modeName = GAME_MODE_TEXT[m.game_mode] || '';
+      const subText = '#' + m.match_id + (modeName ? ' · ' + modeName : '');
+      heroCell.append(heroTitle, el('div', 'match-sub', subText));
+
+      const resCell = el('div', 'match-result');
+      resCell.appendChild(el('span', 'pill ' + (m.win ? 'win' : 'loss'), m.win ? '胜' : '负'));
+
+      const kdaCell = el('div', 'match-kda');
+      kdaCell.appendChild(buildKDANode(m.kills, m.deaths, m.assists));
+
+      const durCell = el('div', 'match-dur', fmtSec(m.duration));
+      const timeCell = el('div', 'match-time', fmtRelativeTime(m.start_time));
+      const exact = fmtExactTime(m.start_time);
+      if (exact) timeCell.title = exact;
+
+      const actCell = el('div', 'match-action');
+      const genBtn = el('button', 'sm', '一键生成高光');
+      genBtn.type = 'button';
+      if (m.replay_expired) {
+        genBtn.className = 'secondary sm';
+        genBtn.title = '该对局较久远，回放可能已过期，仍可尝试拉取';
+      }
+      genBtn.addEventListener('click', () => submitOneClickMatch(m.match_id, steam32, genBtn));
+      actCell.appendChild(genBtn);
+
+      row.append(heroCell, resCell, kdaCell, durCell, timeCell, actCell);
+      matchesListEl.appendChild(row);
+    });
+  }
+
+  async function fetchRecentMatches(steamRaw) {
+    const clean = String(steamRaw || '').trim();
+    const steam32 = Number(clean);
+    if (!clean || !Number.isInteger(steam32) || steam32 <= 0) {
+      setText(matchesMsgEl, '请输入有效的数字好友代码（Steam32 ID），例如 123456789。');
+      matchesMsgEl.className = 'matches-msg error';
+      setHidden(matchesMsgEl, false);
+      return;
+    }
+    saveSteamID(clean);
+    currentQueriedSteam = clean;
+    if (!manualSteamEl.value.trim()) manualSteamEl.value = clean;
+
+    lookupBtn.disabled = true;
+    lookupBtn.textContent = '查询中…';
+    setText(matchesMsgEl, '正在拉取近期 20 场战绩…');
+    matchesMsgEl.className = 'matches-msg';
+    setHidden(matchesMsgEl, false);
+
+    try {
+      const r = await fetch('/api/players/' + encodeURIComponent(String(steam32)) + '/recent-matches', { cache: 'no-store' });
+      const body = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(body.error || ('HTTP ' + r.status));
+      renderMatches(steam32, body);
+    } catch (e) {
+      setHidden(matchesWrapEl, true);
+      setText(matchesMsgEl, '查询战绩失败：' + e.message);
+      matchesMsgEl.className = 'matches-msg error';
+      setHidden(matchesMsgEl, false);
+    } finally {
+      lookupBtn.disabled = false;
+      lookupBtn.textContent = '查近期战绩';
+    }
+  }
+
+  lookupForm.addEventListener('submit', ev => {
+    ev.preventDefault();
+    fetchRecentMatches(steamQueryEl.value);
+  });
+
+  async function submitJob(payload) {
     const r = await fetch('/api/jobs', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        match_id: matchID,
-        steam32_id: steam32,
-        template_id: templateEl.value || defaultTemplateID,
-        force: forceEl.checked,
-      }),
+      body: JSON.stringify(payload),
     });
     const body = await r.json().catch(() => ({}));
     if (!r.ok) throw new Error(body.error || ('HTTP ' + r.status));
-    notice = body.reused
-      ? '已复用相同任务 ' + body.job_id + '（' + statusText(body.status) + '），勾选「强制重录」可重新生成'
-      : '';
-    await refresh();
-  } catch (e) {
-    showNotice('提交失败：' + e.message);
-  } finally {
-    btnEl.disabled = false;
+    return body;
   }
-});
 
-loadTemplates().then(refresh);
+  async function submitOneClickMatch(matchID, steam32, btn) {
+    const prevText = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = '提交中…';
+    try {
+      const opts = readGlobalOptions();
+      const payload = {
+        match_id: Number(matchID),
+        steam32_id: Number(steam32),
+        template_id: opts.template_id,
+        force: forceEl.checked,
+        quality: opts.quality,
+        bgm: opts.bgm,
+      };
+      if (opts.custom_tag) payload.custom_tag = opts.custom_tag;
+      const body = await submitJob(payload);
+      if (body.reused) {
+        showNotice('已复用同参数任务 ' + body.job_id + '（' + statusText(body.status) + '），如需重录可在高级选项勾选「强制重录」', '');
+      } else {
+        showNotice('已提交高光任务 ' + body.job_id + '（比赛 #' + matchID + '）', 'ok');
+      }
+      await refresh();
+    } catch (e) {
+      showNotice('一键生成提交失败：' + e.message, 'error');
+    } finally {
+      btn.disabled = false;
+      btn.textContent = prevText;
+    }
+  }
+
+  manualForm.addEventListener('submit', async ev => {
+    ev.preventDefault();
+    const matchID = Number(manualMatchEl.value.trim());
+    const steamStr = manualSteamEl.value.trim() || steamQueryEl.value.trim();
+    const steam32 = Number(steamStr);
+    if (!Number.isInteger(matchID) || matchID <= 0) {
+      showNotice('请填写有效的比赛 ID（match_id）', 'error');
+      return;
+    }
+    if (!Number.isInteger(steam32) || steam32 <= 0) {
+      showNotice('请填写有效的玩家好友代码（steam32_id）', 'error');
+      return;
+    }
+
+    let customClips = [];
+    try {
+      customClips = collectCustomClips();
+    } catch (e) {
+      showNotice(e.message, 'error');
+      return;
+    }
+
+    saveSteamID(steamStr);
+    if (!steamQueryEl.value.trim()) steamQueryEl.value = steamStr;
+
+    manualSubmitBtn.disabled = true;
+    try {
+      const opts = readGlobalOptions();
+      const payload = {
+        match_id: matchID,
+        steam32_id: steam32,
+        template_id: opts.template_id,
+        force: forceEl.checked,
+        quality: opts.quality,
+        bgm: opts.bgm,
+      };
+      if (opts.custom_tag) payload.custom_tag = opts.custom_tag;
+      if (customClips.length > 0) payload.custom_clips = customClips;
+
+      const body = await submitJob(payload);
+      if (body.reused) {
+        showNotice('已复用相同任务 ' + body.job_id + '（' + statusText(body.status) + '），勾选「强制重录」可重新生成', '');
+      } else {
+        showNotice('已提交任务 ' + body.job_id + (customClips.length ? '（含 ' + customClips.length + ' 条自定义片段）' : ''), 'ok');
+      }
+      await refresh();
+    } catch (e) {
+      showNotice('提交失败：' + e.message, 'error');
+    } finally {
+      manualSubmitBtn.disabled = false;
+    }
+  });
+
+  // ---- 任务卡片 ----
+  function createCard() {
+    const root = el('div', 'job');
+    const head = el('div', 'job-head');
+    const idEl = el('span', 'job-id');
+    const metaEl = el('span', 'job-meta');
+    const statusEl = el('span', 'status');
+    const delBtn = el('button', 'del', '删除');
+    delBtn.type = 'button';
+    head.append(idEl, metaEl, statusEl, delBtn);
+
+    const stageRow = el('div', 'stage-row');
+    const stageEl = el('span', 'stage-text');
+    const queueEl = el('span', 'queue-badge');
+    stageRow.append(stageEl, queueEl);
+
+    const barEl = el('div', 'bar');
+    const fillEl = el('i');
+    barEl.appendChild(fillEl);
+
+    const errEl = el('div', 'err');
+    const clipsEl = el('div', 'clips');
+    const videoEl = el('div', 'video-wrap');
+
+    const actionsEl = el('div', 'video-actions');
+    const downloadLink = el('a', 'btn sm', '下载成片 MP4');
+    const copyShareBtn = el('button', 'secondary sm', '复制分享链接');
+    copyShareBtn.type = 'button';
+    const openShareLink = el('a', 'btn secondary sm', '分享页预览');
+    openShareLink.target = '_blank';
+    openShareLink.rel = 'noopener';
+
+    const rerenderEl = el('div', 'rerender');
+    const retemplateEl = document.createElement('select');
+    retemplateEl.className = 'retemplate';
+    retemplateEl.setAttribute('aria-label', '换模板重剪');
+    retemplateEl.title = '选择其他模板，复用母带秒级重剪';
+    rerenderEl.appendChild(retemplateEl);
+
+    actionsEl.append(downloadLink, copyShareBtn, openShareLink, rerenderEl);
+
+    root.append(head, stageRow, barEl, errEl, clipsEl, videoEl, actionsEl);
+
+    const card = {
+      root, idEl, metaEl, statusEl, delBtn,
+      stageRow, stageEl, queueEl, barEl, fillEl,
+      errEl, clipsEl, videoEl, actionsEl,
+      downloadLink, copyShareBtn, openShareLink, rerenderEl, retemplateEl,
+      retemplateSig: '', clipsSig: '', videoURL: '', metaSig: '', jobID: '', job: null,
+    };
+
+    delBtn.addEventListener('click', () => deleteJob(card));
+    copyShareBtn.addEventListener('click', async () => {
+      if (!card.jobID) return;
+      const url = makeShareURL(card.jobID);
+      const ok = await copyText(url);
+      if (ok) {
+        copyShareBtn.textContent = '已复制链接 ✓';
+        showNotice('已复制分享链接：' + url, 'ok');
+        setTimeout(() => { copyShareBtn.textContent = '复制分享链接'; }, 2000);
+      } else {
+        showNotice('复制失败，分享链接为：' + url, 'error');
+      }
+    });
+    retemplateEl.addEventListener('change', () => {
+      const target = retemplateEl.value;
+      if (target) reRenderJob(card, target);
+    });
+    return card;
+  }
+
+  function renderJob(j, card) {
+    card.jobID = j.job_id;
+    card.job = j;
+    setText(card.idEl, j.job_id);
+
+    const h = j.highlights;
+    const parts = [];
+    if (h) {
+      const hero = heroDisplay(h);
+      const kda = formatKDA(h);
+      const res = typeof h.win === 'boolean' ? (h.win ? '胜' : '负') : '';
+      const heroLead = [hero, res, kda].filter(Boolean).join(' · ');
+      if (heroLead) parts.push({ text: heroLead, highlight: true });
+    }
+    parts.push({ text: 'match ' + j.match_id });
+    parts.push({ text: 'steam32 ' + j.steam32_id });
+    const tid = j.template_id || '';
+    const tname = templateName(tid);
+    parts.push({ text: '模板 ' + (tname || tid) });
+
+    const ro = j.render_options;
+    if (ro && typeof ro === 'object') {
+      if (ro.quality && QUALITY_TEXT[ro.quality]) parts.push({ text: QUALITY_TEXT[ro.quality] });
+      if (ro.bgm && BGM_TEXT[ro.bgm]) parts.push({ text: 'BGM ' + BGM_TEXT[ro.bgm] });
+      if (ro.custom_tag) parts.push({ text: '角标 ' + ro.custom_tag });
+    }
+    if (h) {
+      parts.push({ text: (h.clips || []).length + ' 段高光' });
+    }
+
+    const metaKey = parts.map(p => (p.highlight ? '!' : '') + p.text).join('\u0001');
+    if (card.metaSig !== metaKey) {
+      card.metaSig = metaKey;
+      card.metaEl.replaceChildren(...parts.map(p => el('span', 'meta-part' + (p.highlight ? ' hero-highlight' : ''), p.text)));
+    }
+
+    setText(card.statusEl, statusText(j.status));
+    const cls = 'status ' + String(j.status || '').replace(/[^a-z0-9_-]/gi, '');
+    if (card.statusEl.className !== cls) card.statusEl.className = cls;
+
+    const undeletable = j.status === 'analyzing' || j.status === 'rendering';
+    if (card.delBtn.disabled !== undeletable) card.delBtn.disabled = undeletable;
+    const delTitle = undeletable ? '任务进行中，暂不能删除' : '删除该任务及其成片';
+    if (card.delBtn.title !== delTitle) card.delBtn.title = delTitle;
+
+    const active = ACTIVE.has(j.status);
+    setHidden(card.stageRow, !active);
+    setHidden(card.barEl, !active);
+    if (active) {
+      const pct = Math.max(0, Math.min(100, Number(j.progress) || 0));
+      setText(card.stageEl, stageText(j.stage) + ' · ' + pct + '%');
+      const qpos = Number(j.queue_position) || 0;
+      setHidden(card.queueEl, qpos <= 0);
+      if (qpos > 0) setText(card.queueEl, '前方还有 ' + qpos + ' 个任务排队');
+      card.fillEl.style.width = pct + '%';
+    }
+
+    setHidden(card.errEl, !j.error);
+    setText(card.errEl, j.error || '');
+
+    const sig = h ? JSON.stringify(h.clips || []) : '';
+    if (sig !== card.clipsSig) {
+      card.clipsSig = sig;
+      if (h && Array.isArray(h.clips) && h.clips.length) {
+        card.clipsEl.replaceChildren(clipsTable(h));
+      } else {
+        card.clipsEl.replaceChildren();
+      }
+    }
+
+    const vurl = (j.status === 'done' && isSafeURL(j.video_url)) ? j.video_url : '';
+    if (vurl !== card.videoURL) {
+      card.videoURL = vurl;
+      if (!vurl) {
+        card.videoEl.replaceChildren();
+      } else {
+        const v = document.createElement('video');
+        v.controls = true;
+        v.playsInline = true;
+        v.preload = 'metadata';
+        v.src = vurl;
+        card.videoEl.replaceChildren(v);
+      }
+    }
+
+    const isDone = j.status === 'done';
+    setHidden(card.actionsEl, !isDone);
+    if (isDone) {
+      setHidden(card.downloadLink, !vurl);
+      if (vurl) {
+        card.downloadLink.href = vurl;
+        card.downloadLink.download = j.job_id + '.mp4';
+      }
+      card.openShareLink.href = '/share/' + encodeURIComponent(j.job_id);
+
+      const others = templates.filter(t => t.id !== tid);
+      const rSig = tid + '|' + others.map(t => t.id + ':' + t.name + ':' + t.aspect).join(',');
+      if (card.retemplateSig !== rSig) {
+        card.retemplateSig = rSig;
+        const opts = [new Option('换模板重剪…', '')];
+        others.forEach(t => opts.push(new Option(templateOptionLabel(t), t.id)));
+        card.retemplateEl.replaceChildren(...opts);
+        card.retemplateEl.value = '';
+      }
+      card.retemplateEl.disabled = others.length === 0;
+      const rTitle = others.length === 0 ? '没有其他可用模板' : '选择其他模板，按该模板秒级重剪';
+      if (card.retemplateEl.title !== rTitle) card.retemplateEl.title = rTitle;
+    }
+  }
+
+  function schedule(active) {
+    if (active && !timer) timer = setInterval(refresh, 2000);
+    else if (!active && timer) { clearInterval(timer); timer = null; }
+  }
+
+  async function refresh() {
+    try {
+      const r = await fetch('/api/jobs?limit=20', { cache: 'no-store' });
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      const jobs = await r.json();
+
+      const seen = new Set();
+      jobs.forEach((j, i) => {
+        seen.add(j.job_id);
+        let card = cards.get(j.job_id);
+        if (!card) {
+          card = createCard();
+          cards.set(j.job_id, card);
+        }
+        if (listEl.children[i] !== card.root) listEl.insertBefore(card.root, listEl.children[i] || null);
+        renderJob(j, card);
+      });
+      for (const [id, card] of cards) {
+        if (!seen.has(id)) {
+          card.root.remove();
+          cards.delete(id);
+        }
+      }
+
+      setText(jobsCountEl, jobs.length ? ('共 ' + jobs.length + ' 条任务') : '');
+      loadError = '';
+      paintNotice();
+      schedule(jobs.some(j => ACTIVE.has(j.status)));
+    } catch (e) {
+      loadError = '读取任务列表失败：' + e.message;
+      paintNotice();
+      schedule(true);
+    }
+  }
+
+  async function deleteJob(card) {
+    if (!card.jobID || card.delBtn.disabled) return;
+    card.delBtn.disabled = true;
+    try {
+      const r = await fetch('/api/jobs/' + encodeURIComponent(card.jobID), { method: 'DELETE' });
+      const body = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(body.error || ('HTTP ' + r.status));
+      notice = '';
+      noticeKind = '';
+      await refresh();
+    } catch (e) {
+      showNotice('删除失败：' + e.message, 'error');
+      await refresh();
+    }
+  }
+
+  async function reRenderJob(card, templateID) {
+    const j = card.job;
+    if (!j || !templateID) return;
+    card.retemplateEl.disabled = true;
+    try {
+      const ro = (j.render_options && typeof j.render_options === 'object') ? j.render_options : {};
+      const globalOpts = readGlobalOptions();
+      const payload = {
+        match_id: j.match_id,
+        steam32_id: j.steam32_id,
+        template_id: templateID,
+        quality: ro.quality || globalOpts.quality,
+        bgm: typeof ro.bgm === 'string' ? ro.bgm : globalOpts.bgm,
+      };
+      const tag = ro.custom_tag || globalOpts.custom_tag || '';
+      if (tag) payload.custom_tag = Array.from(tag).slice(0, 32).join('');
+      if (typeof ro.watermark === 'boolean') {
+        payload.watermark = ro.watermark;
+      }
+      if (Array.isArray(ro.custom_clips) && ro.custom_clips.length) {
+        payload.custom_clips = ro.custom_clips;
+      }
+
+      const body = await submitJob(payload);
+      if (body.reused) {
+        showNotice('已复用该模板任务 ' + body.job_id + '（' + statusText(body.status) + '）', '');
+      } else {
+        showNotice('已提交换模板重剪：' + templateName(templateID), 'ok');
+      }
+      await refresh();
+    } catch (e) {
+      showNotice('换模板重剪失败：' + e.message, 'error');
+      await refresh();
+    } finally {
+      card.retemplateEl.value = '';
+      card.retemplateEl.disabled = card.retemplateEl.options.length <= 1;
+    }
+  }
+
+  // 从 localStorage 恢复上次输入的好友代码
+  try {
+    const saved = localStorage.getItem(STORAGE_STEAM_KEY);
+    if (saved) {
+      steamQueryEl.value = saved;
+      manualSteamEl.value = saved;
+      currentQueriedSteam = saved;
+    }
+  } catch (_) {}
+
+  loadTemplates(templateEl, tplDescEl).then(refresh);
+}
+
+/* ==================== 入口路由分发 ==================== */
+const shareMatch = location.pathname.match(/^\/share\/([^/]+)$/);
+if (shareMatch) {
+  initShareMode(shareMatch[1]);
+} else {
+  initWorkspaceMode();
+}
 </script>
 </body>
 </html>

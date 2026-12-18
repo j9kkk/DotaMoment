@@ -1265,8 +1265,11 @@ func TestCreateJobCustomClipsSucceedsWithoutAutoHighlights(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// 注入 parseFile：自动高光返回空片段，但有基础对局信息。
+	// 注入 parseFile：捕获 Options.CustomClips 透传，并按真实 gameStartTick=24000 调用 analyzer.BuildCustomClips。
+	const gameStartTick = uint32(24000)
+	optsCh := make(chan analyzer.Options, 1)
 	srv.parseFile = func(path string, opts analyzer.Options) (*analyzer.Highlights, error) {
+		optsCh <- opts
 		return &analyzer.Highlights{
 			MatchID:    opts.MatchID,
 			Steam32ID:  opts.Steam32ID,
@@ -1274,7 +1277,7 @@ func TestCreateJobCustomClipsSucceedsWithoutAutoHighlights(t *testing.T) {
 			HeroName:   "npc_dota_hero_pudge",
 			TickRate:   30,
 			ReplayURL:  opts.ReplayURL,
-			Clips:      nil,
+			Clips:      analyzer.BuildCustomClips(opts.CustomClips, 30, gameStartTick),
 		}, nil
 	}
 
@@ -1291,6 +1294,18 @@ func TestCreateJobCustomClipsSucceedsWithoutAutoHighlights(t *testing.T) {
 	}
 	id, _ := body["job_id"].(string)
 
+	var gotOpts analyzer.Options
+	select {
+	case gotOpts = <-optsCh:
+	case <-time.After(10 * time.Second):
+		t.Fatal("未观察到 parseFile 调用")
+	}
+	if len(gotOpts.CustomClips) != 2 ||
+		gotOpts.CustomClips[0] != (analyzer.CustomClipInput{StartSec: 1200, EndSec: 1225, Label: "高地盲钩"}) ||
+		gotOpts.CustomClips[1] != (analyzer.CustomClipInput{StartSec: 600, EndSec: 620, Label: ""}) {
+		t.Fatalf("Options.CustomClips 透传不符: %+v", gotOpts.CustomClips)
+	}
+
 	deadline := time.Now().Add(10 * time.Second)
 	for time.Now().Before(deadline) {
 		job, err := store.Get(id)
@@ -1301,12 +1316,16 @@ func TestCreateJobCustomClipsSucceedsWithoutAutoHighlights(t *testing.T) {
 			if job.Highlights == nil || len(job.Highlights.Clips) != 2 {
 				t.Fatalf("应生成 2 段自定义高光: %+v", job.Highlights)
 			}
-			// 应按 start_sec 升序排列并重新编号。
+			// 应按真实 gameStartTick=24000 精确映射 tick，并按 StartTick 升序排列重新编号。
 			c0, c1 := job.Highlights.Clips[0], job.Highlights.Clips[1]
-			if c0.ID != "clip-1" || c0.StartSec != 600 || c0.EndSec != 620 || c0.Label != "HIGHLIGHT" || c0.Type != "custom" {
+			if c0.ID != "clip-1" || c0.StartSec != 600 || c0.EndSec != 620 ||
+				c0.StartTick != 42000 || c0.EndTick != 42600 ||
+				c0.Label != analyzer.LabelCustom || c0.Type != analyzer.TypeCustom {
 				t.Fatalf("第 1 段自定义 clip 不符: %+v", c0)
 			}
-			if c1.ID != "clip-2" || c1.StartSec != 1200 || c1.EndSec != 1225 || c1.Label != "高地盲钩" || c1.EndTick <= c1.StartTick {
+			if c1.ID != "clip-2" || c1.StartSec != 1200 || c1.EndSec != 1225 ||
+				c1.StartTick != 60000 || c1.EndTick != 60750 ||
+				c1.Label != "高地盲钩" || c1.Type != analyzer.TypeCustom {
 				t.Fatalf("第 2 段自定义 clip 不符: %+v", c1)
 			}
 			return
@@ -1316,21 +1335,23 @@ func TestCreateJobCustomClipsSucceedsWithoutAutoHighlights(t *testing.T) {
 	t.Fatal("自定义片段任务未在预期时间内完成分析")
 }
 
-func TestApplyCustomClipsRecoversGameStartTick(t *testing.T) {
-	// 假设 gameStartTick = 24000, tickRate = 30，自动高光 clip 在 100s -> tick 27000。
-	h := &analyzer.Highlights{
-		TickRate: 30,
-		Clips: []analyzer.Clip{
-			{ID: "clip-1", StartTick: 27000, EndTick: 27300, StartSec: 100, EndSec: 110},
-		},
+func TestToAnalyzerCustomClipsMapping(t *testing.T) {
+	if got := toAnalyzerCustomClips(nil); got != nil {
+		t.Fatalf("空输入应返回 nil，实际 %+v", got)
 	}
-	applyCustomClips(h, []CustomClipReq{{StartSec: 500, EndSec: 520, Label: "反杀"}})
-	if len(h.Clips) != 1 {
-		t.Fatalf("期望 1 段，实际 %d", len(h.Clips))
+	got := toAnalyzerCustomClips([]CustomClipReq{
+		{StartSec: 500, EndSec: 520, Label: "反杀"},
+		{StartSec: 900, EndSec: 930, Label: ""},
+	})
+	if len(got) != 2 ||
+		got[0] != (analyzer.CustomClipInput{StartSec: 500, EndSec: 520, Label: "反杀"}) ||
+		got[1] != (analyzer.CustomClipInput{StartSec: 900, EndSec: 930, Label: ""}) {
+		t.Fatalf("自定义片段映射不符: %+v", got)
 	}
-	// 24000 + 500*30 = 39000, 24000 + 520*30 = 39600
-	if h.Clips[0].StartTick != 39000 || h.Clips[0].EndTick != 39600 {
-		t.Fatalf("应精确反推 gameStartTick，实际 ticks=%d..%d", h.Clips[0].StartTick, h.Clips[0].EndTick)
+	// 确认与 analyzer.BuildCustomClips 衔接时精确按 gameStartTick=24000 换算 tick。
+	clips := analyzer.BuildCustomClips(got, 30, 24000)
+	if len(clips) != 2 || clips[0].StartTick != 39000 || clips[0].EndTick != 39600 || clips[1].Label != analyzer.LabelCustom {
+		t.Fatalf("BuildCustomClips 映射结果不符: %+v", clips)
 	}
 }
 

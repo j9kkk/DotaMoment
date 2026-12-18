@@ -13,7 +13,6 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -635,10 +634,15 @@ func (s *Server) analyze(jobID string, matchID, steam32ID int64, opts *RenderOpt
 	if parseFn == nil {
 		parseFn = analyzer.ParseFile
 	}
+	var customClips []analyzer.CustomClipInput
+	if opts != nil && len(opts.CustomClips) > 0 {
+		customClips = toAnalyzerCustomClips(opts.CustomClips)
+	}
 	h, err := parseFn(demPath, analyzer.Options{
-		MatchID:   matchID,
-		Steam32ID: steam32ID,
-		ReplayURL: replayURL,
+		MatchID:     matchID,
+		Steam32ID:   steam32ID,
+		ReplayURL:   replayURL,
+		CustomClips: customClips,
 		Progress: func(stage string, pct int) {
 			_ = s.Store.SetStage(jobID, stage, 40+pct*55/100)
 		},
@@ -651,11 +655,12 @@ func (s *Server) analyze(jobID string, matchID, steam32ID int64, opts *RenderOpt
 		fail("解析回放失败: 解析结果为空")
 		return
 	}
-	if opts != nil && len(opts.CustomClips) > 0 {
-		applyCustomClips(h, opts.CustomClips)
-	}
 	if len(h.Clips) == 0 {
-		fail(fmt.Sprintf("玩家 %d 在比赛 %d 中没有识别到三杀/四杀/暴走/抢盾高光", steam32ID, matchID))
+		if len(customClips) > 0 {
+			fail(fmt.Sprintf("比赛 %d 的自定义片段均无效，未生成可渲染片段", matchID))
+		} else {
+			fail(fmt.Sprintf("玩家 %d 在比赛 %d 中没有识别到三杀/四杀/暴走/抢盾高光", steam32ID, matchID))
+		}
 		return
 	}
 	if err := s.Store.SetReadyToRender(jobID, h, demPath); err != nil {
@@ -665,64 +670,21 @@ func (s *Server) analyze(jobID string, matchID, steam32ID int64, opts *RenderOpt
 	log.Printf("job[%s] ready_to_render: %d clips (hero=%s slot=%d)", jobID, len(h.Clips), h.HeroName, h.PlayerSlot)
 }
 
-// applyCustomClips 用用户指定的自定义时间段替换高光片段列表。
-// 当自动解析已识别出至少一段 clip 时，可无损反推出精确的 gameStartTick；
-// 否则按 tick_rate 从 0 基准估算（合并 analyzer v0.2 后可由 analyzer 直接映射精确回放时钟）。
-func applyCustomClips(h *analyzer.Highlights, customClips []CustomClipReq) {
-	if h == nil || len(customClips) == 0 {
-		return
+// toAnalyzerCustomClips 将任务选项中的自定义时间段映射为 analyzer.CustomClipInput，
+// 由 analyzer.ParseFile 直接基于回放真实 gameStartTick 精确换算 StartTick/EndTick。
+func toAnalyzerCustomClips(customClips []CustomClipReq) []analyzer.CustomClipInput {
+	if len(customClips) == 0 {
+		return nil
 	}
-	tickRate := float64(h.TickRate)
-	if tickRate <= 0 {
-		tickRate = 30
-		h.TickRate = 30
-	}
-	var gameStartTick uint32
-	if len(h.Clips) > 0 {
-		est := math.Round(float64(h.Clips[0].StartTick) - h.Clips[0].StartSec*tickRate)
-		if est > 0 {
-			gameStartTick = uint32(est)
+	out := make([]analyzer.CustomClipInput, len(customClips))
+	for i, cc := range customClips {
+		out[i] = analyzer.CustomClipInput{
+			StartSec: cc.StartSec,
+			EndSec:   cc.EndSec,
+			Label:    cc.Label,
 		}
 	}
-
-	sorted := make([]CustomClipReq, len(customClips))
-	copy(sorted, customClips)
-	sort.SliceStable(sorted, func(i, j int) bool {
-		if sorted[i].StartSec != sorted[j].StartSec {
-			return sorted[i].StartSec < sorted[j].StartSec
-		}
-		return sorted[i].EndSec < sorted[j].EndSec
-	})
-
-	clips := make([]analyzer.Clip, 0, len(sorted))
-	for i, cc := range sorted {
-		startTick := analyzer.SecToTick(cc.StartSec, tickRate, gameStartTick)
-		endTick := analyzer.SecToTick(cc.EndSec, tickRate, gameStartTick)
-		if endTick <= startTick {
-			endTick = startTick + 1
-		}
-		startSec := math.Round(cc.StartSec*100) / 100
-		endSec := math.Round(cc.EndSec*100) / 100
-		if endSec <= startSec {
-			startSec = cc.StartSec
-			endSec = cc.EndSec
-		}
-		label := strings.TrimSpace(cc.Label)
-		if label == "" {
-			label = "HIGHLIGHT"
-		}
-		clips = append(clips, analyzer.Clip{
-			ID:        fmt.Sprintf("clip-%d", i+1),
-			Type:      "custom",
-			Label:     label,
-			StartTick: startTick,
-			EndTick:   endTick,
-			StartSec:  startSec,
-			EndSec:    endSec,
-			Score:     100,
-		})
-	}
-	h.Clips = clips
+	return out
 }
 
 func newJobID() (string, error) {

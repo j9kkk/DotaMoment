@@ -1,0 +1,282 @@
+package jobs
+
+import (
+	"bytes"
+	"context"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/j9kkk/dotamoment/internal/analyzer"
+)
+
+func TestCleanupConfigFromEnv(t *testing.T) {
+	t.Setenv("REPLAY_TTL_HOURS", "")
+	t.Setenv("CLIPS_TTL_DAYS", "")
+	t.Setenv("OUTPUTS_TTL_DAYS", "")
+	t.Setenv("DISK_MIN_FREE_GIB", "")
+	t.Setenv("CLEANUP_INTERVAL_MIN", "")
+
+	def := CleanupConfigFromEnv()
+	if def.ReplayTTL != 48*time.Hour || def.ClipsTTL != 7*24*time.Hour || def.OutputsTTL != 14*24*time.Hour {
+		t.Fatalf("默认 TTL 不符: %+v", def)
+	}
+	if def.MinFreeGiB != 15 || def.Interval != 60*time.Minute {
+		t.Fatalf("默认水位/周期不符: %+v", def)
+	}
+
+	t.Setenv("REPLAY_TTL_HOURS", "24")
+	t.Setenv("CLIPS_TTL_DAYS", "3")
+	t.Setenv("OUTPUTS_TTL_DAYS", "10")
+	t.Setenv("DISK_MIN_FREE_GIB", "20")
+	t.Setenv("CLEANUP_INTERVAL_MIN", "15")
+
+	custom := CleanupConfigFromEnv()
+	if custom.ReplayTTL != 24*time.Hour || custom.ClipsTTL != 3*24*time.Hour || custom.OutputsTTL != 10*24*time.Hour {
+		t.Fatalf("自定义 TTL 不符: %+v", custom)
+	}
+	if custom.MinFreeGiB != 20 || custom.Interval != 15*time.Minute {
+		t.Fatalf("自定义水位/周期不符: %+v", custom)
+	}
+
+	// 非法值或 interval=0 应回退默认值，不能触发 panic。
+	t.Setenv("REPLAY_TTL_HOURS", "-5")
+	t.Setenv("CLEANUP_INTERVAL_MIN", "0")
+	bad := CleanupConfigFromEnv()
+	if bad.ReplayTTL != 48*time.Hour || bad.Interval != 60*time.Minute {
+		t.Fatalf("非法配置应回退默认值: %+v", bad)
+	}
+}
+
+func writeDatedFile(t *testing.T, path string, size int, modTime time.Time) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, bytes.Repeat([]byte("x"), size), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(path, modTime, modTime); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestCleanerTTLRemovesExpiredOnly(t *testing.T) {
+	s := newTestStore(t)
+	now := time.Date(2026, 6, 15, 12, 0, 0, 0, time.UTC)
+
+	// 回放：过期（50h）+ 未过期（10h）
+	oldDem := s.DemPath(1001)
+	oldDemURL := oldDem + ".url"
+	freshDem := s.DemPath(1002)
+	writeDatedFile(t, oldDem, 1024, now.Add(-50*time.Hour))
+	writeDatedFile(t, oldDemURL, 32, now.Add(-50*time.Hour))
+	writeDatedFile(t, freshDem, 1024, now.Add(-10*time.Hour))
+
+	// 母带目录：过期（9d）+ 目录旧但内部文件新（1d，不应删）
+	oldClipDir := filepath.Join(s.ClipsDir(), "1001_10")
+	writeDatedFile(t, filepath.Join(oldClipDir, "clip-01.mp4"), 2048, now.Add(-9*24*time.Hour))
+	_ = os.Chtimes(oldClipDir, now.Add(-9*24*time.Hour), now.Add(-9*24*time.Hour))
+
+	freshClipDir := filepath.Join(s.ClipsDir(), "1002_20")
+	writeDatedFile(t, filepath.Join(freshClipDir, "clip-01.mp4"), 2048, now.Add(-1*24*time.Hour))
+	_ = os.Chtimes(freshClipDir, now.Add(-9*24*time.Hour), now.Add(-9*24*time.Hour))
+
+	// 成片：过期（20d）+ 未过期（5d）
+	oldOut := s.VideoPath("oldjob")
+	freshOut := s.VideoPath("freshjob")
+	writeDatedFile(t, oldOut, 4096, now.Add(-20*24*time.Hour))
+	writeDatedFile(t, freshOut, 4096, now.Add(-5*24*time.Hour))
+
+	cleaner := NewCleaner(s, DefaultCleanupConfig())
+	cleaner.nowFunc = func() time.Time { return now }
+	cleaner.freeSpaceFunc = func(string) (uint64, error) { return 100 << 30, nil }
+
+	rep, err := cleaner.RunOnce(context.Background())
+	if err != nil {
+		t.Fatalf("RunOnce 失败: %v", err)
+	}
+	if rep.ReplaysRemoved != 1 || rep.ClipsRemoved != 1 || rep.OutputsRemoved != 1 || rep.LRURemoved != 0 {
+		t.Fatalf("清理计数不符: %+v", rep)
+	}
+
+	// 验证过期的已删（含 sidecar），未过期的保留。
+	for _, gone := range []string{oldDem, oldDemURL, oldClipDir, oldOut} {
+		if _, err := os.Stat(gone); !os.IsNotExist(err) {
+			t.Fatalf("过期路径 %s 应已删除，实际 err=%v", gone, err)
+		}
+	}
+	for _, kept := range []string{freshDem, freshClipDir, freshOut} {
+		if _, err := os.Stat(kept); err != nil {
+			t.Fatalf("未过期路径 %s 不应被删除: %v", kept, err)
+		}
+	}
+}
+
+func TestCleanerProtectsActiveJobs(t *testing.T) {
+	s := newTestStore(t)
+	now := time.Date(2026, 6, 15, 12, 0, 0, 0, time.UTC)
+	ancient := now.Add(-30 * 24 * time.Hour)
+
+	// 1) analyzing 任务
+	if _, err := s.Create("job_an", 2001, 11, ""); err != nil {
+		t.Fatal(err)
+	}
+	// 2) ready_to_render 任务
+	if _, err := s.Create("job_rdy", 2002, 22, ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetReadyToRender("job_rdy", &analyzer.Highlights{MatchID: 2002}, s.DemPath(2002)); err != nil {
+		t.Fatal(err)
+	}
+	// 3) rendering 任务
+	if _, err := s.Create("job_rd", 2003, 33, ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetReadyToRender("job_rd", &analyzer.Highlights{MatchID: 2003}, s.DemPath(2003)); err != nil {
+		t.Fatal(err)
+	}
+	// 先领取 job_rdy 再领取 job_rd：都处于活跃态（rendering / ready_to_render）。
+	if _, err := s.ClaimNext(); err != nil {
+		t.Fatal(err)
+	}
+
+	// 4) done 任务（非活跃，应被清理）
+	if _, err := s.Create("job_done", 2004, 44, ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetReadyToRender("job_done", &analyzer.Highlights{MatchID: 2004}, s.DemPath(2004)); err != nil {
+		t.Fatal(err)
+	}
+	// 把 job_done 推到 done
+	if err := s.SetPriority("job_done", 10); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.ClaimNext(); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Finish("job_done", StatusDone, "", s.VideoPath("job_done")); err != nil {
+		t.Fatal(err)
+	}
+
+	// 给所有 4 个任务都造 30 天前的回放、母带、成片文件。
+	protectedPaths := []string{
+		s.DemPath(2001),
+		s.DemPath(2001) + ".part",
+		s.DemPath(2002),
+		s.DemPath(2002) + ".url",
+		s.DemPath(2003),
+		filepath.Join(s.ClipsDir(), "2001_11", "clip-01.mp4"),
+		filepath.Join(s.ClipsDir(), "2002_22", "clip-01.mp4"),
+		filepath.Join(s.ClipsDir(), "2003_33", "clip-01.mp4"),
+		s.VideoPath("job_an"),
+		s.VideoPath("job_rdy"),
+		s.VideoPath("job_rd"),
+		filepath.Join(s.OutputDir(), "job_rd.tmp123.part"),
+	}
+	for _, p := range protectedPaths {
+		writeDatedFile(t, p, 4096, ancient)
+	}
+	for _, d := range []string{"2001_11", "2002_22", "2003_33"} {
+		_ = os.Chtimes(filepath.Join(s.ClipsDir(), d), ancient, ancient)
+	}
+
+	inactivePaths := []string{
+		s.DemPath(2004),
+		filepath.Join(s.ClipsDir(), "2004_44", "clip-01.mp4"),
+		s.VideoPath("job_done"),
+	}
+	for _, p := range inactivePaths {
+		writeDatedFile(t, p, 4096, ancient)
+	}
+	_ = os.Chtimes(filepath.Join(s.ClipsDir(), "2004_44"), ancient, ancient)
+
+	cleaner := NewCleaner(s, DefaultCleanupConfig())
+	cleaner.nowFunc = func() time.Time { return now }
+	// 即使磁盘严重告急（剩余仅 1 GiB < 15 GiB），在途任务资源也绝不可删！
+	cleaner.freeSpaceFunc = func(string) (uint64, error) { return 1 << 30, nil }
+
+	rep, err := cleaner.RunOnce(context.Background())
+	if err != nil {
+		t.Fatalf("RunOnce 失败: %v", err)
+	}
+	if rep.ReplaysRemoved != 1 || rep.ClipsRemoved != 1 || rep.OutputsRemoved != 1 {
+		t.Fatalf("仅非活跃任务资源应被清理，实际 %+v", rep)
+	}
+
+	for _, p := range protectedPaths {
+		if _, err := os.Stat(p); err != nil {
+			t.Fatalf("在途任务资源 %s 被误删: %v", p, err)
+		}
+	}
+	for _, p := range inactivePaths {
+		if _, err := os.Stat(p); !os.IsNotExist(err) {
+			t.Fatalf("非活跃过期资源 %s 应被清理，实际 err=%v", p, err)
+		}
+	}
+}
+
+func TestCleanerLowDiskLRUEviction(t *testing.T) {
+	s := newTestStore(t)
+	now := time.Date(2026, 6, 15, 12, 0, 0, 0, time.UTC)
+
+	// 全部在 TTL 内，不会触发 TTL 清理。
+	oldestReplay := s.DemPath(3001)
+	middleClipDir := filepath.Join(s.ClipsDir(), "3002_1")
+	newestReplay := s.DemPath(3003)
+
+	writeDatedFile(t, oldestReplay, 2000, now.Add(-6*time.Hour))
+	writeDatedFile(t, filepath.Join(middleClipDir, "clip-01.mp4"), 2000, now.Add(-4*time.Hour))
+	_ = os.Chtimes(middleClipDir, now.Add(-4*time.Hour), now.Add(-4*time.Hour))
+	writeDatedFile(t, newestReplay, 2000, now.Add(-1*time.Hour))
+
+	cfg := DefaultCleanupConfig()
+	cfg.MinFreeGiB = 15
+	cleaner := NewCleaner(s, cfg)
+	cleaner.nowFunc = func() time.Time { return now }
+	// 距离 15 GiB 水位还差 3000 字节：应按 LRU 删最老回放（2000B）+ 次老母带（2000B），保留最新回放。
+	minBytes := uint64(15) << 30
+	cleaner.freeSpaceFunc = func(string) (uint64, error) { return minBytes - 3000, nil }
+
+	rep, err := cleaner.RunOnce(context.Background())
+	if err != nil {
+		t.Fatalf("RunOnce 失败: %v", err)
+	}
+	if rep.LRURemoved != 2 || rep.ReplaysRemoved != 1 || rep.ClipsRemoved != 1 {
+		t.Fatalf("LRU 清理结果不符: %+v", rep)
+	}
+	if _, err := os.Stat(oldestReplay); !os.IsNotExist(err) {
+		t.Fatalf("最老回放应被 LRU 淘汰: %v", err)
+	}
+	if _, err := os.Stat(middleClipDir); !os.IsNotExist(err) {
+		t.Fatalf("次老母带应被 LRU 淘汰: %v", err)
+	}
+	if _, err := os.Stat(newestReplay); err != nil {
+		t.Fatalf("达到水位后最新回放应保留: %v", err)
+	}
+}
+
+func TestCleanerRunStopsOnContextCancel(t *testing.T) {
+	s := newTestStore(t)
+	cfg := DefaultCleanupConfig()
+	cfg.Interval = time.Hour
+	cleaner := NewCleaner(s, cfg)
+	cleaner.freeSpaceFunc = func(string) (uint64, error) { return 100 << 30, nil }
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		cleaner.Run(ctx)
+	}()
+
+	time.Sleep(30 * time.Millisecond)
+	cancel()
+
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("Cleaner.Run 未在 context 取消后及时退出")
+	}
+}

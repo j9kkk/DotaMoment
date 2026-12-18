@@ -6,9 +6,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
+	"regexp"
+	"strings"
 	"time"
+	"unicode/utf8"
 
 	_ "modernc.org/sqlite"
 
@@ -24,6 +28,18 @@ const (
 	StatusFailed        = "failed"
 )
 
+// 画质档位与自定义选项约束。
+const (
+	QualitySocial = "social"
+	QualityHigh   = "high"
+
+	maxCustomTagRunes   = 32
+	maxCustomClips      = 6
+	maxCustomClipDurSec = 120.0
+)
+
+var bgmIDRe = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,64}$`)
+
 // ErrNotFound 表示任务不存在。
 var ErrNotFound = errors.New("job not found")
 
@@ -34,21 +50,158 @@ var ErrNotRendering = errors.New("job is not rendering")
 // ErrJobActive 表示任务仍在 analyzing/rendering 中，不允许删除。
 var ErrJobActive = errors.New("job is in flight")
 
+// CustomClipReq 是用户手动指定的回放时间段（游戏内秒数）。
+type CustomClipReq struct {
+	StartSec float64 `json:"start_sec"`
+	EndSec   float64 `json:"end_sec"`
+	Label    string  `json:"label,omitempty"`
+}
+
+// RenderOptions 是任务级渲染选项，持久化到 jobs.options_json。
+type RenderOptions struct {
+	Quality     string          `json:"quality,omitempty"`
+	BGM         string          `json:"bgm,omitempty"`
+	Watermark   *bool           `json:"watermark,omitempty"`
+	CustomTag   string          `json:"custom_tag,omitempty"`
+	CustomClips []CustomClipReq `json:"custom_clips,omitempty"`
+}
+
+// WorkerRenderOptions 是 POST /api/worker/claim 透传给渲染 worker 的精简选项视图。
+type WorkerRenderOptions struct {
+	Quality   string `json:"quality"`
+	BGM       string `json:"bgm"`
+	Watermark *bool  `json:"watermark"`
+	CustomTag string `json:"custom_tag"`
+}
+
+// Normalize 返回规范化后的副本（绝不返回 nil；quality 默认落到 "social"）。
+func (o *RenderOptions) Normalize() *RenderOptions {
+	out := &RenderOptions{
+		Quality: QualitySocial,
+	}
+	if o == nil {
+		return out
+	}
+	if q := strings.TrimSpace(o.Quality); q != "" {
+		out.Quality = q
+	}
+	out.BGM = strings.TrimSpace(o.BGM)
+	if o.Watermark != nil {
+		v := *o.Watermark
+		out.Watermark = &v
+	}
+	out.CustomTag = strings.TrimSpace(o.CustomTag)
+	if len(o.CustomClips) > 0 {
+		out.CustomClips = make([]CustomClipReq, len(o.CustomClips))
+		for i, c := range o.CustomClips {
+			out.CustomClips[i] = CustomClipReq{
+				StartSec: c.StartSec,
+				EndSec:   c.EndSec,
+				Label:    strings.TrimSpace(c.Label),
+			}
+		}
+	}
+	return out
+}
+
+// Validate 校验渲染选项是否合法；建议先调用 Normalize。
+func (o *RenderOptions) Validate() error {
+	n := o.Normalize()
+	if n.Quality != QualitySocial && n.Quality != QualityHigh {
+		return fmt.Errorf("quality 仅支持 %q 或 %q", QualitySocial, QualityHigh)
+	}
+	if n.BGM != "" && !bgmIDRe.MatchString(n.BGM) {
+		return errors.New("bgm 仅允许字母、数字、下划线或短横线")
+	}
+	if utf8.RuneCountInString(n.CustomTag) > maxCustomTagRunes {
+		return fmt.Errorf("custom_tag 不能超过 %d 个字符", maxCustomTagRunes)
+	}
+	if len(n.CustomClips) > maxCustomClips {
+		return fmt.Errorf("custom_clips 最多支持 %d 段", maxCustomClips)
+	}
+	for i, c := range n.CustomClips {
+		if math.IsNaN(c.StartSec) || math.IsInf(c.StartSec, 0) || math.IsNaN(c.EndSec) || math.IsInf(c.EndSec, 0) {
+			return fmt.Errorf("custom_clips[%d] 时间必须为有限数字", i)
+		}
+		if c.StartSec < 0 || c.StartSec >= c.EndSec {
+			return fmt.Errorf("custom_clips[%d] 需满足 0 <= start_sec < end_sec", i)
+		}
+		if c.EndSec-c.StartSec > maxCustomClipDurSec {
+			return fmt.Errorf("custom_clips[%d] 单段时长不能超过 %.0f 秒", i, maxCustomClipDurSec)
+		}
+	}
+	return nil
+}
+
+// Equal 按规范化语义比较两份渲染选项是否等价（用于任务去重）。
+func (o *RenderOptions) Equal(other *RenderOptions) bool {
+	a := o.Normalize()
+	b := other.Normalize()
+	if a.Quality != b.Quality || a.BGM != b.BGM || a.CustomTag != b.CustomTag {
+		return false
+	}
+	if (a.Watermark == nil) != (b.Watermark == nil) {
+		return false
+	}
+	if a.Watermark != nil && *a.Watermark != *b.Watermark {
+		return false
+	}
+	if len(a.CustomClips) != len(b.CustomClips) {
+		return false
+	}
+	for i := range a.CustomClips {
+		if a.CustomClips[i] != b.CustomClips[i] {
+			return false
+		}
+	}
+	return true
+}
+
+// WorkerOptions 返回透传给渲染 worker 的选项子集（quality/bgm/watermark/custom_tag）。
+func (o *RenderOptions) WorkerOptions() WorkerRenderOptions {
+	n := o.Normalize()
+	return WorkerRenderOptions{
+		Quality:   n.Quality,
+		BGM:       n.BGM,
+		Watermark: n.Watermark,
+		CustomTag: n.CustomTag,
+	}
+}
+
 // Job 是一条任务记录的完整视图。
 type Job struct {
-	ID         string               `json:"job_id"`
-	MatchID    int64                `json:"match_id"`
-	Steam32ID  int64                `json:"steam32_id"`
-	TemplateID string               `json:"template_id"`
-	Status     string               `json:"status"`
-	Stage      string               `json:"stage"`
-	Progress   int                  `json:"progress"`
-	Error      string               `json:"error,omitempty"`
-	Highlights *analyzer.Highlights `json:"highlights,omitempty"`
-	VideoURL   string               `json:"video_url,omitempty"`
-	ReplayPath string               `json:"-"`
-	CreatedAt  time.Time            `json:"created_at"`
-	UpdatedAt  time.Time            `json:"updated_at"`
+	ID            string               `json:"job_id"`
+	MatchID       int64                `json:"match_id"`
+	Steam32ID     int64                `json:"steam32_id"`
+	TemplateID    string               `json:"template_id"`
+	Priority      int                  `json:"priority"`
+	RenderOptions *RenderOptions       `json:"render_options,omitempty"`
+	QueuePosition int                  `json:"queue_position"`
+	Status        string               `json:"status"`
+	Stage         string               `json:"stage"`
+	Progress      int                  `json:"progress"`
+	Error         string               `json:"error,omitempty"`
+	Highlights    *analyzer.Highlights `json:"highlights,omitempty"`
+	VideoURL      string               `json:"video_url,omitempty"`
+	ReplayPath    string               `json:"-"`
+	CreatedAt     time.Time            `json:"created_at"`
+	UpdatedAt     time.Time            `json:"updated_at"`
+}
+
+// WorkerRenderOptions 返回任务对应的 worker 渲染选项。
+func (j *Job) WorkerRenderOptions() WorkerRenderOptions {
+	if j == nil {
+		return (&RenderOptions{}).WorkerOptions()
+	}
+	return j.RenderOptions.WorkerOptions()
+}
+
+// ActiveResources 描述当前在途任务（analyzing/ready_to_render/rendering）引用的磁盘资源集合。
+type ActiveResources struct {
+	JobIDs     map[string]struct{}
+	MatchIDs   map[int64]struct{}
+	ReplayBase map[string]struct{}
+	ClipDirs   map[string]struct{}
 }
 
 // Store 是 SQLite 支撑的任务仓库，同时管理 data 目录下的产物摆放。
@@ -88,6 +241,9 @@ func (s *Store) DataDir() string { return s.dataDir }
 // ReplayDir 返回回放目录。
 func (s *Store) ReplayDir() string { return filepath.Join(s.dataDir, "replays") }
 
+// ClipsDir 返回母带目录。
+func (s *Store) ClipsDir() string { return filepath.Join(s.dataDir, "clips") }
+
 // OutputDir 返回成片目录。
 func (s *Store) OutputDir() string { return filepath.Join(s.dataDir, "outputs") }
 
@@ -108,6 +264,8 @@ CREATE TABLE IF NOT EXISTS jobs (
 	match_id INTEGER NOT NULL,
 	steam32_id INTEGER NOT NULL,
 	template_id TEXT NOT NULL DEFAULT 'esports-clean-16x9',
+	priority INTEGER NOT NULL DEFAULT 0,
+	options_json TEXT NOT NULL DEFAULT '',
 	status TEXT NOT NULL,
 	stage TEXT NOT NULL DEFAULT '',
 	progress INTEGER NOT NULL DEFAULT 0,
@@ -123,15 +281,30 @@ CREATE INDEX IF NOT EXISTS idx_jobs_created ON jobs(created_at DESC);
 	if _, err := s.db.Exec(schema); err != nil {
 		return fmt.Errorf("初始化数据库失败: %w", err)
 	}
-	// 旧库兼容：幂等补 template_id 列。
-	hasTemplateID, err := s.hasColumn("jobs", "template_id")
-	if err != nil {
-		return fmt.Errorf("检查 jobs 表结构失败: %w", err)
+
+	// 旧库兼容：幂等补缺列，绝不破坏已有 jobs.db。
+	migrations := []struct {
+		column string
+		ddl    string
+	}{
+		{"template_id", `ALTER TABLE jobs ADD COLUMN template_id TEXT NOT NULL DEFAULT 'esports-clean-16x9'`},
+		{"priority", `ALTER TABLE jobs ADD COLUMN priority INTEGER NOT NULL DEFAULT 0`},
+		{"options_json", `ALTER TABLE jobs ADD COLUMN options_json TEXT NOT NULL DEFAULT ''`},
 	}
-	if !hasTemplateID {
-		if _, err := s.db.Exec(`ALTER TABLE jobs ADD COLUMN template_id TEXT NOT NULL DEFAULT 'esports-clean-16x9'`); err != nil {
-			return fmt.Errorf("迁移 jobs.template_id 失败: %w", err)
+	for _, m := range migrations {
+		has, err := s.hasColumn("jobs", m.column)
+		if err != nil {
+			return fmt.Errorf("检查 jobs.%s 表结构失败: %w", m.column, err)
 		}
+		if !has {
+			if _, err := s.db.Exec(m.ddl); err != nil {
+				return fmt.Errorf("迁移 jobs.%s 失败: %w", m.column, err)
+			}
+		}
+	}
+
+	if _, err := s.db.Exec(`CREATE INDEX IF NOT EXISTS idx_jobs_queue ON jobs(status, priority DESC, created_at ASC)`); err != nil {
+		return fmt.Errorf("创建队列索引失败: %w", err)
 	}
 	return nil
 }
@@ -161,36 +334,68 @@ func (s *Store) hasColumn(table, column string) (bool, error) {
 	return false, rows.Err()
 }
 
-// Create 新建一条 analyzing 任务；templateID 为空时落到默认模板。
+// Create 新建一条 analyzing 任务（默认优先级 0、默认渲染选项）；templateID 为空时落到默认模板。
 func (s *Store) Create(id string, matchID, steam32ID int64, templateID string) (*Job, error) {
+	return s.CreateWithOptions(id, matchID, steam32ID, templateID, 0, nil)
+}
+
+// CreateWithOptions 新建一条带优先级和渲染选项的 analyzing 任务。
+func (s *Store) CreateWithOptions(id string, matchID, steam32ID int64, templateID string, priority int, opts *RenderOptions) (*Job, error) {
 	if templateID == "" {
 		templateID = DefaultTemplateID
 	}
+	norm := opts.Normalize()
+	optRaw, err := json.Marshal(norm)
+	if err != nil {
+		return nil, fmt.Errorf("序列化渲染选项失败: %w", err)
+	}
 	now := time.Now().Unix()
 	if _, err := s.db.Exec(
-		`INSERT INTO jobs (id, match_id, steam32_id, template_id, status, stage, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-		id, matchID, steam32ID, templateID, StatusAnalyzing, "queued", now, now,
+		`INSERT INTO jobs (id, match_id, steam32_id, template_id, priority, options_json, status, stage, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		id, matchID, steam32ID, templateID, priority, string(optRaw), StatusAnalyzing, "queued", now, now,
 	); err != nil {
 		return nil, err
 	}
 	return s.Get(id)
 }
 
-const jobColumns = `id, match_id, steam32_id, template_id, status, stage, progress, error, highlights, replay_path, created_at, updated_at`
+// SetPriority 更新指定任务的队列优先级。
+func (s *Store) SetPriority(id string, priority int) error {
+	res, err := s.db.Exec(`UPDATE jobs SET priority = ?, updated_at = ? WHERE id = ?`, priority, time.Now().Unix(), id)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+const jobColumns = `id, match_id, steam32_id, template_id, priority, options_json, status, stage, progress, error, highlights, replay_path, created_at, updated_at`
 
 func scanJob(sc interface{ Scan(...any) error }) (*Job, error) {
 	var (
-		j          Job
-		highlights string
-		created    int64
-		updated    int64
+		j           Job
+		optionsJSON string
+		highlights  string
+		created     int64
+		updated     int64
 	)
-	if err := sc.Scan(&j.ID, &j.MatchID, &j.Steam32ID, &j.TemplateID, &j.Status, &j.Stage, &j.Progress,
-		&j.Error, &highlights, &j.ReplayPath, &created, &updated); err != nil {
+	if err := sc.Scan(&j.ID, &j.MatchID, &j.Steam32ID, &j.TemplateID, &j.Priority, &optionsJSON,
+		&j.Status, &j.Stage, &j.Progress, &j.Error, &highlights, &j.ReplayPath, &created, &updated); err != nil {
 		return nil, err
 	}
 	j.CreatedAt = time.Unix(created, 0)
 	j.UpdatedAt = time.Unix(updated, 0)
+	if optionsJSON != "" {
+		var opt RenderOptions
+		if err := json.Unmarshal([]byte(optionsJSON), &opt); err == nil {
+			j.RenderOptions = opt.Normalize()
+		}
+	}
+	if j.RenderOptions == nil {
+		j.RenderOptions = (&RenderOptions{}).Normalize()
+	}
 	if highlights != "" {
 		var h analyzer.Highlights
 		if err := json.Unmarshal([]byte(highlights), &h); err == nil {
@@ -203,6 +408,58 @@ func scanJob(sc interface{ Scan(...any) error }) (*Job, error) {
 	return &j, nil
 }
 
+func isQueuedStatus(status string) bool {
+	return status == StatusAnalyzing || status == StatusReadyToRender
+}
+
+// populateQueuePositions 为处于 analyzing/ready_to_render 的任务填充前方排队任务数。
+// 排序规则与 ClaimNext 严格一致：priority DESC, created_at ASC, rowid ASC。
+// 注意：调用前必须确保没有未关闭的 sql.Rows（modernc/sqlite MaxOpenConns=1）。
+func (s *Store) populateQueuePositions(list []*Job) error {
+	need := false
+	for _, j := range list {
+		if j != nil && isQueuedStatus(j.Status) {
+			need = true
+			break
+		}
+	}
+	if !need {
+		return nil
+	}
+	rows, err := s.db.Query(
+		`SELECT id FROM jobs WHERE status IN (?, ?) ORDER BY priority DESC, created_at ASC, rowid ASC`,
+		StatusAnalyzing, StatusReadyToRender,
+	)
+	if err != nil {
+		return err
+	}
+	posByID := make(map[string]int)
+	idx := 0
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			return err
+		}
+		posByID[id] = idx
+		idx++
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return err
+	}
+	rows.Close()
+
+	for _, j := range list {
+		if j != nil && isQueuedStatus(j.Status) {
+			if pos, ok := posByID[j.ID]; ok {
+				j.QueuePosition = pos
+			}
+		}
+	}
+	return nil
+}
+
 // Get 读取单条任务。
 func (s *Store) Get(id string) (*Job, error) {
 	row := s.db.QueryRow(`SELECT `+jobColumns+` FROM jobs WHERE id = ?`, id)
@@ -210,26 +467,96 @@ func (s *Store) Get(id string) (*Job, error) {
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
-	return j, err
-}
-
-// FindReusable 返回同 (match_id, steam32_id, template_id) 且状态不是 failed 的最新任务。
-// 没有可复用的任务时返回 (nil, nil)。
-func (s *Store) FindReusable(matchID, steam32ID int64, templateID string) (*Job, error) {
-	if templateID == "" {
-		templateID = DefaultTemplateID
-	}
-	row := s.db.QueryRow(`SELECT `+jobColumns+` FROM jobs
-		WHERE match_id = ? AND steam32_id = ? AND template_id = ? AND status != ?
-		ORDER BY created_at DESC, rowid DESC LIMIT 1`, matchID, steam32ID, templateID, StatusFailed)
-	j, err := scanJob(row)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, nil
-	}
 	if err != nil {
 		return nil, err
 	}
+	if err := s.populateQueuePositions([]*Job{j}); err != nil {
+		return nil, err
+	}
 	return j, nil
+}
+
+// FindReusable 返回同 (match_id, steam32_id, template_id) 默认渲染选项且状态不是 failed 的最新任务。
+// 没有可复用的任务时返回 (nil, nil)。
+func (s *Store) FindReusable(matchID, steam32ID int64, templateID string) (*Job, error) {
+	return s.FindReusableWithOptions(matchID, steam32ID, templateID, nil)
+}
+
+// FindReusableWithOptions 返回同 (match_id, steam32_id, template_id, render_options)
+// 且状态不是 failed 的最新任务；没有可复用任务时返回 (nil, nil)。
+func (s *Store) FindReusableWithOptions(matchID, steam32ID int64, templateID string, opts *RenderOptions) (*Job, error) {
+	if templateID == "" {
+		templateID = DefaultTemplateID
+	}
+	rows, err := s.db.Query(`SELECT `+jobColumns+` FROM jobs
+		WHERE match_id = ? AND steam32_id = ? AND template_id = ? AND status != ?
+		ORDER BY created_at DESC, rowid DESC`, matchID, steam32ID, templateID, StatusFailed)
+	if err != nil {
+		return nil, err
+	}
+	var matched *Job
+	for rows.Next() {
+		j, err := scanJob(rows)
+		if err != nil {
+			rows.Close()
+			return nil, err
+		}
+		if j.RenderOptions.Equal(opts) {
+			matched = j
+			break
+		}
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return nil, err
+	}
+	rows.Close()
+	if matched != nil {
+		if err := s.populateQueuePositions([]*Job{matched}); err != nil {
+			return nil, err
+		}
+	}
+	return matched, nil
+}
+
+// ActiveResources 返回所有在途任务（analyzing/ready_to_render/rendering）引用的资源集合，
+// 供磁盘清理器做保护校验。
+func (s *Store) ActiveResources() (*ActiveResources, error) {
+	res := &ActiveResources{
+		JobIDs:     make(map[string]struct{}),
+		MatchIDs:   make(map[int64]struct{}),
+		ReplayBase: make(map[string]struct{}),
+		ClipDirs:   make(map[string]struct{}),
+	}
+	rows, err := s.db.Query(
+		`SELECT id, match_id, steam32_id, replay_path FROM jobs WHERE status IN (?, ?, ?)`,
+		StatusAnalyzing, StatusReadyToRender, StatusRendering,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var (
+			id         string
+			matchID    int64
+			steam32ID  int64
+			replayPath string
+		)
+		if err := rows.Scan(&id, &matchID, &steam32ID, &replayPath); err != nil {
+			return nil, err
+		}
+		res.JobIDs[id] = struct{}{}
+		res.MatchIDs[matchID] = struct{}{}
+		res.ClipDirs[fmt.Sprintf("%d_%d", matchID, steam32ID)] = struct{}{}
+		if replayPath != "" {
+			res.ReplayBase[filepath.Base(replayPath)] = struct{}{}
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return res, nil
 }
 
 // Delete 删除一条任务记录并清理对应成片文件。
@@ -313,16 +640,24 @@ func (s *Store) List(limit int) ([]*Job, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
 	out := make([]*Job, 0, limit)
 	for rows.Next() {
 		j, err := scanJob(rows)
 		if err != nil {
+			rows.Close()
 			return nil, err
 		}
 		out = append(out, j)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return nil, err
+	}
+	rows.Close()
+	if err := s.populateQueuePositions(out); err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 // SetStage 更新阶段/进度（不改变状态）。
@@ -402,7 +737,7 @@ func (s *Store) Finish(id, status, reason, videoPath string) error {
 }
 
 // ClaimNext 原子领取一个 ready_to_render 任务并置为 rendering。
-// 无任务时返回 (nil, nil)。
+// 按 priority DESC, created_at ASC, rowid ASC 排序；无任务时返回 (nil, nil)。
 func (s *Store) ClaimNext() (*Job, error) {
 	tx, err := s.db.Begin()
 	if err != nil {
@@ -410,7 +745,7 @@ func (s *Store) ClaimNext() (*Job, error) {
 	}
 	defer tx.Rollback()
 
-	row := tx.QueryRow(`SELECT ` + jobColumns + ` FROM jobs WHERE status = '` + StatusReadyToRender + `' ORDER BY created_at ASC, rowid ASC LIMIT 1`)
+	row := tx.QueryRow(`SELECT `+jobColumns+` FROM jobs WHERE status = ? ORDER BY priority DESC, created_at ASC, rowid ASC LIMIT 1`, StatusReadyToRender)
 	j, err := scanJob(row)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
@@ -432,6 +767,7 @@ func (s *Store) ClaimNext() (*Job, error) {
 	j.Status = StatusRendering
 	j.Stage = "claimed"
 	j.Progress = 0
+	j.QueuePosition = 0
 	return j, nil
 }
 

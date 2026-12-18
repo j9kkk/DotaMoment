@@ -1098,3 +1098,277 @@ func TestIndexPollErrorDoesNotPolluteNotice(t *testing.T) {
 		t.Fatal("读取失败提示不得写入持久化 notice")
 	}
 }
+
+func TestSharePageServesHTML(t *testing.T) {
+	_, ts, _ := newTestServer(t)
+	resp, err := ts.Client().Get(ts.URL + "/share/abc123")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /share/abc123 应 200，实际 %d", resp.StatusCode)
+	}
+	if ct := resp.Header.Get("Content-Type"); !strings.HasPrefix(ct, "text/html") {
+		t.Fatalf("分享页 Content-Type 不符: %s", ct)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	if !strings.Contains(string(body), "DotaMoment") {
+		t.Fatal("分享页应返回前端单页 HTML")
+	}
+}
+
+func TestRecentMatchesAPI(t *testing.T) {
+	srv, ts, _ := newTestServer(t)
+
+	// 非法 steam32_id 一律 400。
+	for _, bad := range []string{"abc", "0", "-1", "76561198131162271"} {
+		resp, _ := doJSON(t, ts, http.MethodGet, "/api/players/"+bad+"/recent-matches", nil)
+		if resp.StatusCode != http.StatusBadRequest {
+			t.Fatalf("非法 steam32_id=%q 应返回 400，实际 %d", bad, resp.StatusCode)
+		}
+	}
+
+	// OpenDota 异常返回 502 及清晰中文错误。
+	resp502, errBody := doJSON(t, ts, http.MethodGet, "/api/players/170896543/recent-matches", nil)
+	if resp502.StatusCode != http.StatusBadGateway {
+		t.Fatalf("OpenDota 异常应返回 502，实际 %d: %v", resp502.StatusCode, errBody)
+	}
+	if msg, _ := errBody["error"].(string); !strings.Contains(msg, "OpenDota") {
+		t.Fatalf("502 错误信息不清晰: %q", msg)
+	}
+
+	// 正常返回近期战绩 JSON 数组。
+	nowSec := time.Now().Add(-2 * 24 * time.Hour).Unix()
+	od := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/players/170896543/recentMatches" {
+			http.NotFound(w, r)
+			return
+		}
+		_ = json.NewEncoder(w).Encode([]map[string]any{
+			{
+				"match_id":    9117197032,
+				"player_slot": 0,
+				"radiant_win": true,
+				"hero_id":     114,
+				"kills":       16,
+				"deaths":      3,
+				"assists":     9,
+				"duration":    2310,
+				"start_time":  nowSec,
+				"game_mode":   22,
+			},
+		})
+	}))
+	t.Cleanup(od.Close)
+	srv.OpenDota = &replay.Client{BaseURL: od.URL + "/api", HTTP: od.Client()}
+
+	resp, err := ts.Client().Get(ts.URL + "/api/players/170896543/recent-matches")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("正常查询应 200，实际 %d", resp.StatusCode)
+	}
+	var list []replay.RecentMatch
+	if err := json.NewDecoder(resp.Body).Decode(&list); err != nil {
+		t.Fatalf("解析响应失败: %v", err)
+	}
+	if len(list) != 1 || list[0].MatchID != 9117197032 || list[0].HeroCN != "齐天大圣" || !list[0].Win || list[0].ReplayExpired {
+		t.Fatalf("近期战绩返回不符: %+v", list)
+	}
+}
+
+func TestCreateJobRenderOptionsAndValidation(t *testing.T) {
+	srv, ts, store := newTestServer(t)
+	blockAnalysis(t, srv)
+
+	// 校验非法参数全部 400。
+	badPayloads := []map[string]any{
+		{"match_id": 1, "steam32_id": 2, "quality": "4k"},
+		{"match_id": 1, "steam32_id": 2, "bgm": "../etc/passwd"},
+		{"match_id": 1, "steam32_id": 2, "custom_tag": strings.Repeat("播", 33)},
+		{"match_id": 1, "steam32_id": 2, "custom_clips": []map[string]any{{"start_sec": -1, "end_sec": 10}}},
+		{"match_id": 1, "steam32_id": 2, "custom_clips": []map[string]any{{"start_sec": 20, "end_sec": 20}}},
+		{"match_id": 1, "steam32_id": 2, "custom_clips": []map[string]any{{"start_sec": 10, "end_sec": 131}}},
+		{"match_id": 1, "steam32_id": 2, "custom_clips": []map[string]any{
+			{"start_sec": 1, "end_sec": 10}, {"start_sec": 20, "end_sec": 30},
+			{"start_sec": 40, "end_sec": 50}, {"start_sec": 60, "end_sec": 70},
+			{"start_sec": 80, "end_sec": 90}, {"start_sec": 100, "end_sec": 110},
+			{"start_sec": 120, "end_sec": 130},
+		}},
+	}
+	for i, payload := range badPayloads {
+		resp, _ := doJSON(t, ts, http.MethodPost, "/api/jobs", payload)
+		if resp.StatusCode != http.StatusBadRequest {
+			t.Fatalf("非法请求 %d 应 400，实际 %d", i, resp.StatusCode)
+		}
+	}
+
+	// 恰好 32 个中文 rune 应通过，且首尾空白被裁剪。
+	tag32 := strings.Repeat("播", 32)
+	resp, body := doJSON(t, ts, http.MethodPost, "/api/jobs", map[string]any{
+		"match_id":   1234,
+		"steam32_id": 5678,
+		"quality":    "high",
+		"bgm":        "epic",
+		"watermark":  true,
+		"custom_tag": "  " + tag32 + "  ",
+		"custom_clips": []map[string]any{
+			{"start_sec": 100, "end_sec": 125, "label": " 极限反杀 "},
+		},
+	})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("合法扩展参数应 200，实际 %d: %v", resp.StatusCode, body)
+	}
+	id, _ := body["job_id"].(string)
+	job, err := store.Get(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if job.RenderOptions.Quality != QualityHigh || job.RenderOptions.BGM != "epic" ||
+		job.RenderOptions.Watermark == nil || !*job.RenderOptions.Watermark ||
+		job.RenderOptions.CustomTag != tag32 || len(job.RenderOptions.CustomClips) != 1 ||
+		job.RenderOptions.CustomClips[0].Label != "极限反杀" {
+		t.Fatalf("扩展参数落库不符: %+v", job.RenderOptions)
+	}
+
+	// 同 match/steam/template 但不同画质不应误命中旧任务复用。
+	resp2, body2 := doJSON(t, ts, http.MethodPost, "/api/jobs", map[string]any{
+		"match_id":   1234,
+		"steam32_id": 5678,
+		"quality":    "social",
+		"bgm":        "epic",
+		"watermark":  true,
+		"custom_tag": tag32,
+		"custom_clips": []map[string]any{
+			{"start_sec": 100, "end_sec": 125, "label": "极限反杀"},
+		},
+	})
+	if resp2.StatusCode != http.StatusOK || body2["reused"] == true || body2["job_id"] == id {
+		t.Fatalf("不同 render_options 不应误命中旧任务: %d %v", resp2.StatusCode, body2)
+	}
+}
+
+func TestCreateJobCustomClipsSucceedsWithoutAutoHighlights(t *testing.T) {
+	srv, ts, store := newTestServer(t)
+
+	// 预置一个合法 PBDEMS2 缓存回放，使 FetchReplay 直接命中缓存不走网络。
+	const matchID, steam32 = int64(55555), int64(66666)
+	demPath := store.DemPath(matchID)
+	demData := append([]byte(replay.DemMagic), bytes.Repeat([]byte{0x42}, 512)...)
+	if err := os.WriteFile(demPath, demData, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(demPath+".url", []byte("http://replay.test/55555.dem.bz2"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// 注入 parseFile：自动高光返回空片段，但有基础对局信息。
+	srv.parseFile = func(path string, opts analyzer.Options) (*analyzer.Highlights, error) {
+		return &analyzer.Highlights{
+			MatchID:    opts.MatchID,
+			Steam32ID:  opts.Steam32ID,
+			PlayerSlot: 2,
+			HeroName:   "npc_dota_hero_pudge",
+			TickRate:   30,
+			ReplayURL:  opts.ReplayURL,
+			Clips:      nil,
+		}, nil
+	}
+
+	resp, body := doJSON(t, ts, http.MethodPost, "/api/jobs", map[string]any{
+		"match_id":   matchID,
+		"steam32_id": steam32,
+		"custom_clips": []map[string]any{
+			{"start_sec": 1200, "end_sec": 1225, "label": "高地盲钩"},
+			{"start_sec": 600, "end_sec": 620, "label": ""},
+		},
+	})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("创建自定义片段任务失败: %d %v", resp.StatusCode, body)
+	}
+	id, _ := body["job_id"].(string)
+
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		job, err := store.Get(id)
+		if err == nil && job.Status != StatusAnalyzing {
+			if job.Status != StatusReadyToRender {
+				t.Fatalf("自定义片段任务不应失败，实际 status=%s err=%s", job.Status, job.Error)
+			}
+			if job.Highlights == nil || len(job.Highlights.Clips) != 2 {
+				t.Fatalf("应生成 2 段自定义高光: %+v", job.Highlights)
+			}
+			// 应按 start_sec 升序排列并重新编号。
+			c0, c1 := job.Highlights.Clips[0], job.Highlights.Clips[1]
+			if c0.ID != "clip-1" || c0.StartSec != 600 || c0.EndSec != 620 || c0.Label != "HIGHLIGHT" || c0.Type != "custom" {
+				t.Fatalf("第 1 段自定义 clip 不符: %+v", c0)
+			}
+			if c1.ID != "clip-2" || c1.StartSec != 1200 || c1.EndSec != 1225 || c1.Label != "高地盲钩" || c1.EndTick <= c1.StartTick {
+				t.Fatalf("第 2 段自定义 clip 不符: %+v", c1)
+			}
+			return
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	t.Fatal("自定义片段任务未在预期时间内完成分析")
+}
+
+func TestApplyCustomClipsRecoversGameStartTick(t *testing.T) {
+	// 假设 gameStartTick = 24000, tickRate = 30，自动高光 clip 在 100s -> tick 27000。
+	h := &analyzer.Highlights{
+		TickRate: 30,
+		Clips: []analyzer.Clip{
+			{ID: "clip-1", StartTick: 27000, EndTick: 27300, StartSec: 100, EndSec: 110},
+		},
+	}
+	applyCustomClips(h, []CustomClipReq{{StartSec: 500, EndSec: 520, Label: "反杀"}})
+	if len(h.Clips) != 1 {
+		t.Fatalf("期望 1 段，实际 %d", len(h.Clips))
+	}
+	// 24000 + 500*30 = 39000, 24000 + 520*30 = 39600
+	if h.Clips[0].StartTick != 39000 || h.Clips[0].EndTick != 39600 {
+		t.Fatalf("应精确反推 gameStartTick，实际 ticks=%d..%d", h.Clips[0].StartTick, h.Clips[0].EndTick)
+	}
+}
+
+func TestClaimPriorityAndRenderOptionsPassthrough(t *testing.T) {
+	_, ts, store := newTestServer(t)
+	wm := false
+
+	if _, err := store.CreateWithOptions("low_job", 1, 2, "", 0, &RenderOptions{Quality: QualitySocial}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SetReadyToRender("low_job", &analyzer.Highlights{MatchID: 1, Steam32ID: 2, TickRate: 30, Clips: []analyzer.Clip{{ID: "clip-1", StartTick: 10, EndTick: 40, StartSec: 1, EndSec: 2}}}, store.DemPath(1)); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := store.CreateWithOptions("vip_job", 3, 4, "vertical-hype-9x16", 10, &RenderOptions{
+		Quality:   QualityHigh,
+		BGM:       "edm",
+		Watermark: &wm,
+		CustomTag: "抖音Dota小王",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SetReadyToRender("vip_job", &analyzer.Highlights{MatchID: 3, Steam32ID: 4, TickRate: 30, Clips: []analyzer.Clip{{ID: "clip-1", StartTick: 10, EndTick: 40, StartSec: 1, EndSec: 2}}}, store.DemPath(3)); err != nil {
+		t.Fatal(err)
+	}
+
+	resp, got := doJSON(t, ts, http.MethodPost, "/api/worker/claim", nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("claim 应 200，实际 %d", resp.StatusCode)
+	}
+	if got["job_id"] != "vip_job" {
+		t.Fatalf("应优先领取高优先级任务 vip_job，实际 %v", got["job_id"])
+	}
+	ro, ok := got["render_options"].(map[string]any)
+	if !ok {
+		t.Fatalf("claim 响应缺少 render_options: %v", got)
+	}
+	if ro["quality"] != QualityHigh || ro["bgm"] != "edm" || ro["watermark"] != false || ro["custom_tag"] != "抖音Dota小王" {
+		t.Fatalf("claim 透传 render_options 不符: %v", ro)
+	}
+}

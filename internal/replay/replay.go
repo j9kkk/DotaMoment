@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -58,6 +59,12 @@ type Client struct {
 	ValvePattern string
 	// downloadBackoff 覆盖下载重试的退避序列（测试用；为空时使用默认 1s/2s/4s）。
 	downloadBackoff []time.Duration
+
+	// recentMu 保护近期战绩的 60 秒内存缓存，防止频繁查询触发 OpenDota 限流。
+	recentMu       sync.Mutex
+	recentCache    map[int64]recentCacheEntry
+	recentCacheTTL time.Duration
+	nowFunc        func() time.Time
 }
 
 // downloadRetryBackoff 是回放下载失败后的指数退避序列：最多重试 3 次，间隔 1s / 2s / 4s。

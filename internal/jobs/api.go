@@ -8,10 +8,12 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"math"
 	"mime"
 	"net/http"
 	"net/url"
 	"os"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -38,6 +40,8 @@ type Server struct {
 	finishMu sync.Mutex
 	// createMu 串行化「去重查询 → 建库」临界区，避免并发提交穿透去重检查建出重复任务。
 	createMu sync.Mutex
+	// parseFile 覆盖回放解析入口（单测注入用；为空时默认 analyzer.ParseFile）。
+	parseFile func(path string, opts analyzer.Options) (*analyzer.Highlights, error)
 }
 
 // NewServer 构造 HTTP 服务。
@@ -55,7 +59,9 @@ func NewServer(store *Store, web func() []byte) *Server {
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /", s.handleIndex)
+	mux.HandleFunc("GET /share/{id}", s.handleShare)
 	mux.HandleFunc("GET /api/templates", s.handleListTemplates)
+	mux.HandleFunc("GET /api/players/{steam32_id}/recent-matches", s.handleRecentMatches)
 	mux.HandleFunc("POST /api/jobs", s.handleCreateJob)
 	mux.HandleFunc("GET /api/jobs", s.handleListJobs)
 	mux.HandleFunc("GET /api/jobs/{id}", s.handleGetJob)
@@ -83,6 +89,26 @@ func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
 	w.Write(s.Web())
 }
 
+func (s *Server) handleShare(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Write(s.Web())
+}
+
+func (s *Server) handleRecentMatches(w http.ResponseWriter, r *http.Request) {
+	rawID := strings.TrimSpace(r.PathValue("steam32_id"))
+	steam32ID, err := strconv.ParseInt(rawID, 10, 64)
+	if err != nil || steam32ID <= 0 || steam32ID > math.MaxUint32 {
+		writeErr(w, http.StatusBadRequest, "steam32_id 必须为有效的正整数（Dota 2 好友代码）")
+		return
+	}
+	matches, err := s.OpenDota.RecentMatchesContext(r.Context(), steam32ID)
+	if err != nil {
+		writeErr(w, http.StatusBadGateway, "查询 OpenDota 近期战绩失败: "+err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, matches)
+}
+
 func writeJSON(w http.ResponseWriter, code int, v any) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(code)
@@ -102,10 +128,15 @@ func (s *Server) handleListTemplates(w http.ResponseWriter, r *http.Request) {
 }
 
 type createJobReq struct {
-	MatchID    int64  `json:"match_id"`
-	Steam32ID  int64  `json:"steam32_id"`
-	TemplateID string `json:"template_id"`
-	Force      bool   `json:"force"`
+	MatchID     int64           `json:"match_id"`
+	Steam32ID   int64           `json:"steam32_id"`
+	TemplateID  string          `json:"template_id"`
+	Force       bool            `json:"force"`
+	Quality     string          `json:"quality"`
+	BGM         string          `json:"bgm"`
+	Watermark   *bool           `json:"watermark"`
+	CustomTag   string          `json:"custom_tag"`
+	CustomClips []CustomClipReq `json:"custom_clips"`
 }
 
 func (s *Server) handleCreateJob(w http.ResponseWriter, r *http.Request) {
@@ -116,6 +147,18 @@ func (s *Server) handleCreateJob(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.MatchID <= 0 || req.Steam32ID <= 0 {
 		writeErr(w, http.StatusBadRequest, "match_id 与 steam32_id 都必须为正整数")
+		return
+	}
+
+	opts := (&RenderOptions{
+		Quality:     req.Quality,
+		BGM:         req.BGM,
+		Watermark:   req.Watermark,
+		CustomTag:   req.CustomTag,
+		CustomClips: req.CustomClips,
+	}).Normalize()
+	if err := opts.Validate(); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
 
@@ -131,7 +174,7 @@ func (s *Server) handleCreateJob(w http.ResponseWriter, r *http.Request) {
 
 	if !req.Force {
 		s.createMu.Lock()
-		existing, err := s.Store.FindReusable(req.MatchID, req.Steam32ID, templateID)
+		existing, err := s.Store.FindReusableWithOptions(req.MatchID, req.Steam32ID, templateID, opts)
 		if err != nil {
 			s.createMu.Unlock()
 			writeErr(w, http.StatusInternalServerError, "查询已有任务失败: "+err.Error())
@@ -140,40 +183,51 @@ func (s *Server) handleCreateJob(w http.ResponseWriter, r *http.Request) {
 		if existing != nil {
 			s.createMu.Unlock()
 			writeJSON(w, http.StatusOK, map[string]any{
-				"job_id":      existing.ID,
-				"status":      existing.Status,
-				"template_id": existing.TemplateID,
-				"reused":      true,
+				"job_id":         existing.ID,
+				"status":         existing.Status,
+				"template_id":    existing.TemplateID,
+				"render_options": existing.RenderOptions,
+				"reused":         true,
 			})
 			return
 		}
 		// 持有 createMu 完成建库：并发提交同一场比赛时只有一个能建出任务，其余命中复用。
-		job, code, msg := s.createJob(req.MatchID, req.Steam32ID, templateID)
+		job, code, msg := s.createJob(req.MatchID, req.Steam32ID, templateID, opts)
 		s.createMu.Unlock()
 		if code != 0 {
 			writeErr(w, code, msg)
 			return
 		}
-		go s.analyze(job.ID, job.MatchID, job.Steam32ID)
-		writeJSON(w, http.StatusOK, map[string]string{"job_id": job.ID, "status": job.Status, "template_id": job.TemplateID})
+		go s.analyze(job.ID, job.MatchID, job.Steam32ID, job.RenderOptions)
+		writeJSON(w, http.StatusOK, map[string]any{
+			"job_id":         job.ID,
+			"status":         job.Status,
+			"template_id":    job.TemplateID,
+			"render_options": job.RenderOptions,
+		})
 		return
 	}
 
-	job, code, msg := s.createJob(req.MatchID, req.Steam32ID, templateID)
+	job, code, msg := s.createJob(req.MatchID, req.Steam32ID, templateID, opts)
 	if code != 0 {
 		writeErr(w, code, msg)
 		return
 	}
-	go s.analyze(job.ID, job.MatchID, job.Steam32ID)
-	writeJSON(w, http.StatusOK, map[string]string{"job_id": job.ID, "status": job.Status, "template_id": job.TemplateID})
+	go s.analyze(job.ID, job.MatchID, job.Steam32ID, job.RenderOptions)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"job_id":         job.ID,
+		"status":         job.Status,
+		"template_id":    job.TemplateID,
+		"render_options": job.RenderOptions,
+	})
 }
 
-func (s *Server) createJob(matchID, steam32ID int64, templateID string) (*Job, int, string) {
+func (s *Server) createJob(matchID, steam32ID int64, templateID string, opts *RenderOptions) (*Job, int, string) {
 	id, err := newJobID()
 	if err != nil {
 		return nil, http.StatusInternalServerError, "生成任务 ID 失败"
 	}
-	job, err := s.Store.Create(id, matchID, steam32ID, templateID)
+	job, err := s.Store.CreateWithOptions(id, matchID, steam32ID, templateID, 0, opts)
 	if err != nil {
 		return nil, http.StatusInternalServerError, "创建任务失败: " + err.Error()
 	}
@@ -267,6 +321,7 @@ func (s *Server) handleClaim(w http.ResponseWriter, r *http.Request) {
 		"highlights":          job.Highlights,
 		"replay_download_url": fmt.Sprintf("/api/worker/jobs/%s/replay", job.ID),
 		"replay_local_path":   s.Store.DemPath(job.MatchID),
+		"render_options":      job.WorkerRenderOptions(),
 	})
 }
 
@@ -558,7 +613,7 @@ func (s *Server) handleResultForm(w http.ResponseWriter, r *http.Request, id str
 }
 
 // analyze 是后台任务：拉回放 → 解析高光 → 落库。串行执行，避免并发解析打满内存。
-func (s *Server) analyze(jobID string, matchID, steam32ID int64) {
+func (s *Server) analyze(jobID string, matchID, steam32ID int64, opts *RenderOptions) {
 	s.analyzeSlots <- struct{}{}
 	defer func() { <-s.analyzeSlots }()
 
@@ -576,7 +631,11 @@ func (s *Server) analyze(jobID string, matchID, steam32ID int64) {
 	log.Printf("job[%s] replay ready: %s (%s)", jobID, demPath, replay.HumanSize(size))
 
 	_ = s.Store.SetStage(jobID, analyzer.StageParsing, 40)
-	h, err := analyzer.ParseFile(demPath, analyzer.Options{
+	parseFn := s.parseFile
+	if parseFn == nil {
+		parseFn = analyzer.ParseFile
+	}
+	h, err := parseFn(demPath, analyzer.Options{
 		MatchID:   matchID,
 		Steam32ID: steam32ID,
 		ReplayURL: replayURL,
@@ -588,6 +647,13 @@ func (s *Server) analyze(jobID string, matchID, steam32ID int64) {
 		fail("解析回放失败: " + err.Error())
 		return
 	}
+	if h == nil {
+		fail("解析回放失败: 解析结果为空")
+		return
+	}
+	if opts != nil && len(opts.CustomClips) > 0 {
+		applyCustomClips(h, opts.CustomClips)
+	}
 	if len(h.Clips) == 0 {
 		fail(fmt.Sprintf("玩家 %d 在比赛 %d 中没有识别到三杀/四杀/暴走/抢盾高光", steam32ID, matchID))
 		return
@@ -597,6 +663,66 @@ func (s *Server) analyze(jobID string, matchID, steam32ID int64) {
 		return
 	}
 	log.Printf("job[%s] ready_to_render: %d clips (hero=%s slot=%d)", jobID, len(h.Clips), h.HeroName, h.PlayerSlot)
+}
+
+// applyCustomClips 用用户指定的自定义时间段替换高光片段列表。
+// 当自动解析已识别出至少一段 clip 时，可无损反推出精确的 gameStartTick；
+// 否则按 tick_rate 从 0 基准估算（合并 analyzer v0.2 后可由 analyzer 直接映射精确回放时钟）。
+func applyCustomClips(h *analyzer.Highlights, customClips []CustomClipReq) {
+	if h == nil || len(customClips) == 0 {
+		return
+	}
+	tickRate := float64(h.TickRate)
+	if tickRate <= 0 {
+		tickRate = 30
+		h.TickRate = 30
+	}
+	var gameStartTick uint32
+	if len(h.Clips) > 0 {
+		est := math.Round(float64(h.Clips[0].StartTick) - h.Clips[0].StartSec*tickRate)
+		if est > 0 {
+			gameStartTick = uint32(est)
+		}
+	}
+
+	sorted := make([]CustomClipReq, len(customClips))
+	copy(sorted, customClips)
+	sort.SliceStable(sorted, func(i, j int) bool {
+		if sorted[i].StartSec != sorted[j].StartSec {
+			return sorted[i].StartSec < sorted[j].StartSec
+		}
+		return sorted[i].EndSec < sorted[j].EndSec
+	})
+
+	clips := make([]analyzer.Clip, 0, len(sorted))
+	for i, cc := range sorted {
+		startTick := analyzer.SecToTick(cc.StartSec, tickRate, gameStartTick)
+		endTick := analyzer.SecToTick(cc.EndSec, tickRate, gameStartTick)
+		if endTick <= startTick {
+			endTick = startTick + 1
+		}
+		startSec := math.Round(cc.StartSec*100) / 100
+		endSec := math.Round(cc.EndSec*100) / 100
+		if endSec <= startSec {
+			startSec = cc.StartSec
+			endSec = cc.EndSec
+		}
+		label := strings.TrimSpace(cc.Label)
+		if label == "" {
+			label = "HIGHLIGHT"
+		}
+		clips = append(clips, analyzer.Clip{
+			ID:        fmt.Sprintf("clip-%d", i+1),
+			Type:      "custom",
+			Label:     label,
+			StartTick: startTick,
+			EndTick:   endTick,
+			StartSec:  startSec,
+			EndSec:    endSec,
+			Score:     100,
+		})
+	}
+	h.Clips = clips
 }
 
 func newJobID() (string, error) {

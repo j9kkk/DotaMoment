@@ -1,8 +1,10 @@
 package jobs
 
 import (
+	"database/sql"
 	"errors"
 	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/j9kkk/dotamoment/internal/analyzer"
@@ -377,5 +379,217 @@ func TestStoreDelete(t *testing.T) {
 	}
 	if _, err := os.Stat(video); !os.IsNotExist(err) {
 		t.Fatalf("删除任务后成片文件应被清理: %v", err)
+	}
+}
+
+// 旧版 jobs.db（无 template_id/priority/options_json 列）打开时必须无损自动迁移。
+func TestStoreLegacyDBMigration(t *testing.T) {
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "jobs.db")
+	db, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacySchema := `
+CREATE TABLE jobs (
+	id TEXT PRIMARY KEY,
+	match_id INTEGER NOT NULL,
+	steam32_id INTEGER NOT NULL,
+	status TEXT NOT NULL,
+	stage TEXT NOT NULL DEFAULT '',
+	progress INTEGER NOT NULL DEFAULT 0,
+	error TEXT NOT NULL DEFAULT '',
+	highlights TEXT NOT NULL DEFAULT '',
+	replay_path TEXT NOT NULL DEFAULT '',
+	created_at INTEGER NOT NULL,
+	updated_at INTEGER NOT NULL
+);
+INSERT INTO jobs (id, match_id, steam32_id, status, stage, progress, created_at, updated_at)
+VALUES ('legacy1', 8888, 12345, 'done', 'rendered', 100, 1700000000, 1700000100);
+`
+	if _, err := db.Exec(legacySchema); err != nil {
+		db.Close()
+		t.Fatalf("造旧表失败: %v", err)
+	}
+	db.Close()
+
+	s, err := Open(dir)
+	if err != nil {
+		t.Fatalf("迁移旧库失败: %v", err)
+	}
+	defer s.Close()
+
+	old, err := s.Get("legacy1")
+	if err != nil {
+		t.Fatalf("迁移后读取旧任务失败: %v", err)
+	}
+	if old.TemplateID != DefaultTemplateID || old.Priority != 0 || old.RenderOptions == nil || old.RenderOptions.Quality != QualitySocial {
+		t.Fatalf("旧任务默认值不符: %+v opt=%+v", old, old.RenderOptions)
+	}
+
+	// 旧记录应可与默认渲染选项命中复用，而不被不同选项误命中。
+	reused, err := s.FindReusableWithOptions(8888, 12345, DefaultTemplateID, &RenderOptions{Quality: QualitySocial})
+	if err != nil || reused == nil || reused.ID != "legacy1" {
+		t.Fatalf("旧记录应命中默认选项复用: %+v err=%v", reused, err)
+	}
+	notReused, err := s.FindReusableWithOptions(8888, 12345, DefaultTemplateID, &RenderOptions{Quality: QualityHigh})
+	if err != nil || notReused != nil {
+		t.Fatalf("不同画质不应误命中旧记录: %+v err=%v", notReused, err)
+	}
+}
+
+// 优先级队列：ClaimNext 与 QueuePosition 均按 priority DESC, created_at ASC, rowid ASC 排序。
+func TestStorePriorityClaimAndQueuePosition(t *testing.T) {
+	s := newTestStore(t)
+
+	for _, item := range []struct {
+		id       string
+		priority int
+	}{
+		{"low1", 0},
+		{"low2", 0},
+		{"high1", 10},
+		{"mid1", 5},
+	} {
+		if _, err := s.CreateWithOptions(item.id, 100, 200, "", item.priority, nil); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.SetReadyToRender(item.id, &analyzer.Highlights{MatchID: 100}, s.DemPath(100)); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// 预期队列顺序：high1(0), mid1(1), low1(2), low2(3)
+	wantPos := map[string]int{"high1": 0, "mid1": 1, "low1": 2, "low2": 3}
+	for id, want := range wantPos {
+		j, err := s.Get(id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if j.QueuePosition != want {
+			t.Fatalf("Get(%s).QueuePosition = %d，期望 %d", id, j.QueuePosition, want)
+		}
+	}
+
+	// List 也应填充同样的 QueuePosition。
+	list, err := s.List(10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, j := range list {
+		if want, ok := wantPos[j.ID]; ok && j.QueuePosition != want {
+			t.Fatalf("List 中 %s.QueuePosition = %d，期望 %d", j.ID, j.QueuePosition, want)
+		}
+	}
+
+	// 领取顺序应严格按 high1 -> mid1 -> low1 -> low2。
+	for _, wantID := range []string{"high1", "mid1", "low1", "low2"} {
+		claimed, err := s.ClaimNext()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if claimed == nil || claimed.ID != wantID {
+			t.Fatalf("ClaimNext 应先领取 %s，实际 %+v", wantID, claimed)
+		}
+		// 已进入 rendering 的任务 queue_position 为 0。
+		cur, err := s.Get(wantID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if cur.QueuePosition != 0 {
+			t.Fatalf("rendering 任务 queue_position 应为 0，实际 %d", cur.QueuePosition)
+		}
+	}
+}
+
+// 渲染选项持久化与去重隔离：quality/bgm/watermark/custom_tag/custom_clips 任一不同都不应误复用。
+func TestStoreRenderOptionsPersistenceAndDedupe(t *testing.T) {
+	s := newTestStore(t)
+	wmTrue := true
+	wmFalse := false
+
+	optsA := &RenderOptions{
+		Quality:   QualityHigh,
+		BGM:       "epic",
+		Watermark: &wmTrue,
+		CustomTag: "  斗鱼888  ",
+		CustomClips: []CustomClipReq{
+			{StartSec: 600, EndSec: 630, Label: " 极限反杀 "},
+		},
+	}
+	job, err := s.CreateWithOptions("optA", 500, 600, "vertical-hype-9x16", 3, optsA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if job.Priority != 3 || job.RenderOptions == nil {
+		t.Fatalf("优先级/选项未持久化: %+v", job)
+	}
+	if job.RenderOptions.Quality != QualityHigh || job.RenderOptions.BGM != "epic" ||
+		job.RenderOptions.Watermark == nil || !*job.RenderOptions.Watermark ||
+		job.RenderOptions.CustomTag != "斗鱼888" || len(job.RenderOptions.CustomClips) != 1 ||
+		job.RenderOptions.CustomClips[0].Label != "极限反杀" {
+		t.Fatalf("选项回读不符: %+v", job.RenderOptions)
+	}
+
+	// 相同选项（含首尾空白规范化后一致）应命中复用。
+	if hit, err := s.FindReusableWithOptions(500, 600, "vertical-hype-9x16", &RenderOptions{
+		Quality:     QualityHigh,
+		BGM:         "epic",
+		Watermark:   &wmTrue,
+		CustomTag:   "斗鱼888",
+		CustomClips: []CustomClipReq{{StartSec: 600, EndSec: 630, Label: "极限反杀"}},
+	}); err != nil || hit == nil || hit.ID != "optA" {
+		t.Fatalf("相同选项应命中复用: %+v err=%v", hit, err)
+	}
+
+	// 任一选项变化均不应命中复用。
+	variants := []*RenderOptions{
+		{Quality: QualitySocial, BGM: "epic", Watermark: &wmTrue, CustomTag: "斗鱼888", CustomClips: optsA.CustomClips},
+		{Quality: QualityHigh, BGM: "none", Watermark: &wmTrue, CustomTag: "斗鱼888", CustomClips: optsA.CustomClips},
+		{Quality: QualityHigh, BGM: "epic", Watermark: &wmFalse, CustomTag: "斗鱼888", CustomClips: optsA.CustomClips},
+		{Quality: QualityHigh, BGM: "epic", Watermark: nil, CustomTag: "斗鱼888", CustomClips: optsA.CustomClips},
+		{Quality: QualityHigh, BGM: "epic", Watermark: &wmTrue, CustomTag: "虎牙999", CustomClips: optsA.CustomClips},
+		{Quality: QualityHigh, BGM: "epic", Watermark: &wmTrue, CustomTag: "斗鱼888", CustomClips: nil},
+	}
+	for i, v := range variants {
+		if hit, err := s.FindReusableWithOptions(500, 600, "vertical-hype-9x16", v); err != nil || hit != nil {
+			t.Fatalf("变体 %d 不应误复用 optA: %+v err=%v", i, hit, err)
+		}
+	}
+}
+
+func TestStoreActiveResources(t *testing.T) {
+	s := newTestStore(t)
+	if _, err := s.Create("an", 10, 1, ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Create("done1", 20, 2, ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetReadyToRender("done1", &analyzer.Highlights{MatchID: 20}, s.DemPath(20)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.ClaimNext(); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Finish("done1", StatusDone, "", s.VideoPath("done1")); err != nil {
+		t.Fatal(err)
+	}
+
+	res, err := s.ActiveResources()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := res.JobIDs["an"]; !ok {
+		t.Fatal("analyzing 任务应在活跃集合中")
+	}
+	if _, ok := res.MatchIDs[10]; !ok {
+		t.Fatal("analyzing 比赛应在活跃集合中")
+	}
+	if _, ok := res.ClipDirs["10_1"]; !ok {
+		t.Fatal("analyzing 母带目录应在活跃集合中")
+	}
+	if _, ok := res.JobIDs["done1"]; ok {
+		t.Fatal("done 任务不应在活跃集合中")
 	}
 }

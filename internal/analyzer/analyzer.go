@@ -31,6 +31,12 @@ const (
 // Roshan 死后不朽盾落在尸体处，正常拾取在数秒内发生；超过该窗口视为不同事件。
 const roshanToAegisWindow = 20.0
 
+// damageAssistWindow 是战斗日志中「伤害 enemy 英雄 → 敌方死亡」判定参与团战/助攻的最大窗口（秒）。
+const damageAssistWindow = 15.0
+
+// prAssistSyncWindow 是 PlayerResource.m_iAssists 递增时刻与敌方英雄阵亡时刻的对齐容差（秒）。
+const prAssistSyncWindow = 1.5
+
 // Options 控制一次回放解析。
 type Options struct {
 	// MatchID 写入产物。
@@ -41,14 +47,20 @@ type Options struct {
 	ReplayURL string
 	// Progress 可选进度回调（stage, 百分比）。
 	Progress func(stage string, pct int)
+	// CustomClips 可选自定义时间段列表；非空时跳过自动高光检测，直接按回放时钟映射 StartTick/EndTick。
+	CustomClips []CustomClipInput
 }
 
 // playerInfo 是一名参赛玩家的回放内信息。
 type playerInfo struct {
-	index   int    // PlayerResource 索引 0..9（天辉 0-4、夜魇 5-9）
-	steam32 int64  // Steam32 账号 ID
-	team    int64  // TeamRadiant / TeamDire
-	heroNPC string // 所选英雄的 npc 名
+	index      int    // PlayerResource 索引 0..9（天辉 0-4、夜魇 5-9）
+	steam32    int64  // Steam32 账号 ID
+	team       int64  // TeamRadiant / TeamDire
+	heroNPC    string // 所选英雄的 npc 名
+	hasPRStats bool   // 是否从 PlayerResource 读取到记分板 KDA
+	prKills    int
+	prDeaths   int
+	prAssists  int
 }
 
 // heroKill 是一条「英雄击杀英雄」的战斗日志事件。
@@ -60,8 +72,12 @@ type heroKill struct {
 
 // heroDeath 是一条真实英雄死亡事件。
 type heroDeath struct {
-	tick   uint32
-	victim string // 被击杀者 npc 名
+	tick            uint32
+	victim          string            // 被击杀者 npc 名
+	attacker        string            // 击杀者英雄 npc 名（非英雄击杀时为空）
+	willReincarnate bool              // 是否会复生（不朽盾/骷髅王大招）
+	assistPlayers   []int             // 战斗日志记录的助攻玩家索引（0..9）
+	damagedBy       map[string]uint32 // 最近对该目标造成伤害的英雄 npc 名 -> 最近伤害 tick
 }
 
 // multikill 是战斗日志 Type=15（MULTIKILL）的一条引擎判定连杀。
@@ -71,10 +87,27 @@ type multikill struct {
 	count    int    // 连杀人数（2=双杀、3=三杀、4=四杀、5=暴走）
 }
 
+// killstreakLog 是战斗日志 Type=16（KILLSTREAK）或 Type=37（END_KILLSTREAK）记录。
+type killstreakLog struct {
+	tick     uint32
+	attacker string // 击杀者英雄 npc 名
+	count    int    // 连杀数（如 9=Godlike）
+}
+
 // chatEvent 是一条 ChatEvent（抢盾相关）。
 type chatEvent struct {
 	p1  int     // playerid_1：AEGIS 为拾盾者索引，ROSHAN_KILL 为击杀方阵营
 	sec float64 // 游戏时间（ChatEvent.Time 已经是游戏秒）
+}
+
+// BuildCustomHighlights 解析 .dem 回放基础信息（英雄、KDA、胜负、时长、游戏时钟零点），
+// 并按 customClips 精确映射 StartTick/EndTick 生成 Highlights。
+func BuildCustomHighlights(demPath string, opts Options, customClips []CustomClipInput) (*Highlights, error) {
+	if len(customClips) == 0 {
+		return nil, fmt.Errorf("customClips 不能为空")
+	}
+	opts.CustomClips = customClips
+	return ParseFile(demPath, opts)
 }
 
 // ParseFile 解析 .dem 回放并产出目标玩家的 highlights。
@@ -98,42 +131,84 @@ func ParseFile(path string, opts Options) (*Highlights, error) {
 		tickRate      = 30.0
 		gameStartTick uint32
 		gotGameStart  bool
+		postGameTick  uint32
+		gotPostGame   bool
+		playbackTicks uint32
+		lastTick      uint32
+		gameWinner    int
 
-		players          = map[int]*playerInfo{} // 索引 -> 账号（来自 PlayerResource）
-		heroNameByPlayer = map[int]string{}      // 索引 -> 英雄 npc 名（来自英雄实体）
-		teamByPlayer     = map[int]int64{}       // 索引 -> 阵营（来自英雄实体）
-		seenHeroEnt      = map[int32]bool{}
+		players             = map[int]*playerInfo{} // 索引 -> 账号与记分板统计（来自 PlayerResource）
+		heroNameByPlayer    = map[int]string{}      // 索引 -> 英雄 npc 名（来自英雄实体）
+		teamByPlayer        = map[int]int64{}       // 索引 -> 阵营（来自英雄实体）
+		assistTicksByPlayer = map[int][]uint32{}    // 索引 -> PlayerResource.m_iAssists 递增时刻
+		seenHeroEnt         = map[int32]bool{}
 
-		kills   []heroKill  // 真实英雄击杀（排除幻象/非英雄/复生目标，作为连杀窗口的兜底来源）
-		deaths  []heroDeath // 真实英雄死亡（用于连杀链在被击杀者自身死亡后重置）
-		multi   []multikill // 战斗日志 MULTIKILL（type 15）：Dota 引擎自己判定的连杀
-		roshans []chatEvent
-		aegises []chatEvent
+		lastDmgTick    = map[[2]string]uint32{} // [attackerNPC, targetNPC] -> 最近一次英雄伤害 tick
+		kills          []heroKill               // 真实英雄击杀（排除幻象/非英雄/复生目标，作为连杀窗口的兜底来源）
+		deaths         []heroDeath              // 真实英雄死亡（用于连杀链重置、团战与 KDA 统计）
+		multi          []multikill              // 战斗日志 MULTIKILL（type 15）：Dota 引擎自己判定的连杀
+		killstreaks    []killstreakLog          // 战斗日志 KILLSTREAK（type 16）：连续击杀未阵亡
+		endKillstreaks []killstreakLog          // 战斗日志 END_KILLSTREAK（type 37）：终结敌方连杀
+		roshans        []chatEvent
+		aegises        []chatEvent
 	)
 
 	p.Callbacks.OnCDemoFileInfo(func(m *dota.CDemoFileInfo) error {
 		if t := float64(m.GetPlaybackTime()); t > 0 && m.GetPlaybackTicks() > 0 {
 			tickRate = float64(m.GetPlaybackTicks()) / t
 		}
+		if ticks := m.GetPlaybackTicks(); ticks > 0 {
+			playbackTicks = uint32(ticks)
+		}
+		if w := int(m.GetGameInfo().GetDota().GetGameWinner()); w == TeamRadiant || w == TeamDire {
+			gameWinner = w
+		}
 		return nil
 	})
 
 	p.OnEntity(func(e *manta.Entity, op manta.EntityOp) error {
+		if p.Tick > lastTick {
+			lastTick = p.Tick
+		}
 		switch cn := e.GetClassName(); {
 		case cn == "CDOTA_PlayerResource":
-			// 账号与英雄 ID 只在解析过程中可读：解析结束后实体字段会被清零。
+			// 账号、英雄 ID 与记分板 KDA 只在解析过程中可读：解析结束后实体字段会被清零。
+			// K/D/A 单调不减，取最大值即可避免被末尾清零覆盖。
 			for i := 0; i < 10; i++ {
 				base := fmt.Sprintf("m_vecPlayerData.%04d.", i)
-				sid, ok := e.GetUint64(base + "m_iPlayerSteamID")
-				if !ok || sid <= SteamIDBase {
-					continue
+				if sid, ok := e.GetUint64(base + "m_iPlayerSteamID"); ok && sid > SteamIDBase {
+					pl := getOrCreatePlayer(players, i)
+					pl.steam32 = int64(sid - SteamIDBase)
 				}
-				pl := players[i]
-				if pl == nil {
-					pl = &playerInfo{index: i}
-					players[i] = pl
+				tBase := fmt.Sprintf("m_vecPlayerTeamData.%04d.", i)
+				if k, ok := asInt(e.Get(tBase + "m_iKills")); ok && k >= 0 {
+					pl := getOrCreatePlayer(players, i)
+					pl.hasPRStats = true
+					if int(k) > pl.prKills {
+						pl.prKills = int(k)
+					}
 				}
-				pl.steam32 = int64(sid - SteamIDBase)
+				if d, ok := asInt(e.Get(tBase + "m_iDeaths")); ok && d >= 0 {
+					pl := getOrCreatePlayer(players, i)
+					pl.hasPRStats = true
+					if int(d) > pl.prDeaths {
+						pl.prDeaths = int(d)
+					}
+				}
+				if a, ok := asInt(e.Get(tBase + "m_iAssists")); ok && a >= 0 {
+					pl := getOrCreatePlayer(players, i)
+					pl.hasPRStats = true
+					if int(a) > pl.prAssists {
+						for step := pl.prAssists; step < int(a); step++ {
+							assistTicksByPlayer[i] = append(assistTicksByPlayer[i], p.Tick)
+						}
+						pl.prAssists = int(a)
+					}
+				}
+			}
+		case cn == "CDOTAGamerulesProxy":
+			if w, ok := asInt(e.Get("dota_gamerules_data.m_nGameWinner")); ok && (w == TeamRadiant || w == TeamDire) {
+				gameWinner = int(w)
 			}
 		case strings.HasPrefix(cn, "CDOTA_Unit_Hero"):
 			// 英雄 → 玩家只能通过 m_iPlayerID 反查（PlayerResource 的 m_hSelectedHero
@@ -167,11 +242,27 @@ func ParseFile(path string, opts Options) (*Highlights, error) {
 	})
 
 	p.Callbacks.OnCMsgDOTACombatLogEntry(func(m *dota.CMsgDOTACombatLogEntry) error {
+		if p.Tick > lastTick {
+			lastTick = p.Tick
+		}
 		switch m.GetType() {
 		case dota.DOTA_COMBATLOG_TYPES_DOTA_COMBATLOG_GAME_STATE:
 			if !gotGameStart && m.GetValue() == uint32(dota.DOTA_GameState_DOTA_GAMERULES_STATE_GAME_IN_PROGRESS) {
 				gameStartTick = p.Tick
 				gotGameStart = true
+			}
+			if !gotPostGame && m.GetValue() == uint32(dota.DOTA_GameState_DOTA_GAMERULES_STATE_POST_GAME) {
+				postGameTick = p.Tick
+				gotPostGame = true
+			}
+		case dota.DOTA_COMBATLOG_TYPES_DOTA_COMBATLOG_DAMAGE:
+			if !m.GetIsAttackerHero() || !m.GetIsTargetHero() || m.GetIsTargetIllusion() || m.GetValue() == 0 {
+				return nil
+			}
+			att, _ := p.LookupStringByIndex("CombatLogNames", int32(m.GetAttackerName()))
+			tgt, _ := p.LookupStringByIndex("CombatLogNames", int32(m.GetTargetName()))
+			if att != "" && tgt != "" && att != tgt {
+				lastDmgTick[[2]string{att, tgt}] = p.Tick
 			}
 		case dota.DOTA_COMBATLOG_TYPES_DOTA_COMBATLOG_DEATH:
 			// 幻象与非英雄单位的死亡都不是真实击杀。
@@ -182,14 +273,51 @@ func ParseFile(path string, opts Options) (*Highlights, error) {
 			if tgt == "" {
 				return nil
 			}
-			deaths = append(deaths, heroDeath{tick: p.Tick, victim: tgt})
+			att := ""
+			if m.GetIsAttackerHero() {
+				att, _ = p.LookupStringByIndex("CombatLogNames", int32(m.GetAttackerName()))
+			}
+			var assistPlayers []int
+			for _, ap := range m.GetAssistPlayers() {
+				idx := int(ap)
+				if idx >= 128 {
+					idx = PlayerSlotToIndex(idx)
+				}
+				if idx >= 0 && idx < 10 {
+					assistPlayers = append(assistPlayers, idx)
+				}
+			}
+			var dmgBy map[string]uint32
+			for pair, dt := range lastDmgTick {
+				if pair[1] == tgt && dt <= p.Tick {
+					if dmgBy == nil {
+						dmgBy = make(map[string]uint32)
+					}
+					dmgBy[pair[0]] = dt
+				}
+			}
+			if !m.GetWillReincarnate() {
+				for pair := range lastDmgTick {
+					if pair[1] == tgt {
+						delete(lastDmgTick, pair)
+					}
+				}
+			}
+
+			deaths = append(deaths, heroDeath{
+				tick:            p.Tick,
+				victim:          tgt,
+				attacker:        att,
+				willReincarnate: m.GetWillReincarnate(),
+				assistPlayers:   assistPlayers,
+				damagedBy:       dmgBy,
+			})
 			if !m.GetIsAttackerHero() {
 				return nil // 被小兵/塔/野怪补掉的死亡不计入击杀
 			}
 			if m.GetWillReincarnate() {
 				return nil // 目标会复生（不朽盾/骷髅王大招）：不计为击杀
 			}
-			att, _ := p.LookupStringByIndex("CombatLogNames", int32(m.GetAttackerName()))
 			if att == "" {
 				return nil
 			}
@@ -201,6 +329,18 @@ func ParseFile(path string, opts Options) (*Highlights, error) {
 				return nil
 			}
 			multi = append(multi, multikill{tick: p.Tick, attacker: att, count: int(m.GetValue())})
+		case dota.DOTA_COMBATLOG_TYPES_DOTA_COMBATLOG_KILLSTREAK:
+			att, _ := p.LookupStringByIndex("CombatLogNames", int32(m.GetAttackerName()))
+			if att == "" {
+				return nil
+			}
+			killstreaks = append(killstreaks, killstreakLog{tick: p.Tick, attacker: att, count: int(m.GetValue())})
+		case dota.DOTA_COMBATLOG_TYPES_DOTA_COMBATLOG_END_KILLSTREAK:
+			att, _ := p.LookupStringByIndex("CombatLogNames", int32(m.GetAttackerName()))
+			if att == "" {
+				return nil
+			}
+			endKillstreaks = append(endKillstreaks, killstreakLog{tick: p.Tick, attacker: att, count: int(m.GetValue())})
 		}
 		return nil
 	})
@@ -237,16 +377,17 @@ func ParseFile(path string, opts Options) (*Highlights, error) {
 
 	// 合并两个来源：PlayerResource 给账号，英雄实体给英雄名与阵营。
 	for i, npc := range heroNameByPlayer {
-		pl := players[i]
-		if pl == nil {
-			pl = &playerInfo{index: i}
-			players[i] = pl
-		}
+		pl := getOrCreatePlayer(players, i)
 		pl.heroNPC = npc
 	}
 	for i, team := range teamByPlayer {
 		if pl := players[i]; pl != nil {
 			pl.team = team
+		}
+	}
+	for i, pl := range players {
+		if pl.team == 0 {
+			pl.team = int64(TeamOfIndex(i))
 		}
 	}
 
@@ -279,55 +420,236 @@ func ParseFile(path string, opts Options) (*Highlights, error) {
 	}
 	sort.Float64s(killSecs)
 
-	// 目标玩家自己的真实死亡（连杀链在他自己死亡后重置）。
+	// 目标玩家自己的死亡（deathSecs 用于连杀链重置；realDeathSecs 排除复生用于超神与 KDA 兜底）。
 	var deathSecs []float64
+	var realDeathSecs []float64
 	for _, d := range deaths {
 		if d.victim == target.heroNPC {
-			deathSecs = append(deathSecs, toSec(d.tick))
-		}
-	}
-
-	events := targetMultikillEvents(multi, playerOf, target.index, toSec, killSecs, deathSecs)
-
-	if os.Getenv("DM_DEBUG_KILLS") != "" {
-		fmt.Fprintf(os.Stderr, "DEBUG gameStartTick=%d tickRate=%.6f target=%s(id=%d) kills=%v deaths=%v\n",
-			gameStartTick, tickRate, target.heroNPC, target.index, killSecs, deathSecs)
-		for npc, i := range playerOf {
-			n := 0
-			for _, k := range kills {
-				if k.attacker == npc {
-					n++
-				}
+			sec := toSec(d.tick)
+			deathSecs = append(deathSecs, sec)
+			if !d.willReincarnate {
+				realDeathSecs = append(realDeathSecs, sec)
 			}
-			fmt.Fprintf(os.Stderr, "DEBUG player %d %s kills=%d\n", i, npc, n)
 		}
 	}
+	sort.Float64s(deathSecs)
+	sort.Float64s(realDeathSecs)
 
-	// 抢盾：Roshan 被敌对阵营击杀后，由目标玩家拾取不朽盾。
-	var roshanPts, aegisPts []AegisPoint
-	for _, rs := range roshans {
-		roshanPts = append(roshanPts, AegisPoint{Sec: rs.sec, P1: rs.p1})
-	}
-	for _, ag := range aegises {
-		aegisPts = append(aegisPts, AegisPoint{Sec: ag.sec, P1: ag.p1})
-	}
-	events = append(events, AegisSnatchEvents(roshanPts, aegisPts, target.index, int(target.team), roshanToAegisWindow)...)
+	enemyDeaths, combatAssists := extractEnemyDeathsAndAssists(
+		deaths, players, playerOf, target, assistTicksByPlayer[target.index], toSec,
+	)
 
-	clips := BuildClips(events, tickRate, gameStartTick)
+	killsCount, deathsCount, assistsCount := resolvePlayerKDA(target, len(killSecs), len(realDeathSecs), combatAssists)
+	winPtr := resolveWin(gameWinner, target.team)
+	durationSec := resolveMatchDurationSec(gameStartTick, postGameTick, gotPostGame, playbackTicks, lastTick, tickRate)
+
+	var clips []Clip
+	if len(opts.CustomClips) > 0 {
+		clips = BuildCustomClips(opts.CustomClips, tickRate, gameStartTick)
+	} else {
+		events := targetMultikillEvents(multi, playerOf, target.index, toSec, killSecs, deathSecs)
+
+		if os.Getenv("DM_DEBUG_KILLS") != "" {
+			fmt.Fprintf(os.Stderr, "DEBUG gameStartTick=%d tickRate=%.6f target=%s(id=%d) kills=%v deaths=%v\n",
+				gameStartTick, tickRate, target.heroNPC, target.index, killSecs, deathSecs)
+			for npc, i := range playerOf {
+				n := 0
+				for _, k := range kills {
+					if k.attacker == npc {
+						n++
+					}
+				}
+				fmt.Fprintf(os.Stderr, "DEBUG player %d %s kills=%d\n", i, npc, n)
+			}
+		}
+
+		// 抢盾：Roshan 被敌对阵营击杀后，由目标玩家拾取不朽盾。
+		var roshanPts, aegisPts []AegisPoint
+		for _, rs := range roshans {
+			roshanPts = append(roshanPts, AegisPoint{Sec: rs.sec, P1: rs.p1})
+		}
+		for _, ag := range aegises {
+			aegisPts = append(aegisPts, AegisPoint{Sec: ag.sec, P1: ag.p1})
+		}
+		events = append(events, AegisSnatchEvents(roshanPts, aegisPts, target.index, int(target.team), roshanToAegisWindow)...)
+
+		// 团战：18 秒窗口内敌方至少阵亡 3 名英雄且目标玩家参与 >= 2 次击杀/助攻。
+		events = append(events, TeamfightEvents(enemyDeaths)...)
+
+		// 超神 / 终结敌方超神：连续击杀未阵亡达到 9 杀，或终结敌方 >= 9 杀连杀。
+		engineStreaks := targetKillstreakRecords(killstreaks, playerOf, target.index, toSec)
+		shutdowns := targetKillstreakRecords(endKillstreaks, playerOf, target.index, toSec)
+		events = append(events, GodlikeEvents(killSecs, realDeathSecs, engineStreaks, shutdowns)...)
+
+		// 双杀兜底候选：BuildClips 仅在高分片段（Score >= 45）少于 2 段时择优保留。
+		events = append(events, targetDoubleKillEvents(multi, playerOf, target.index, toSec, killSecs, deathSecs)...)
+
+		clips = BuildClips(events, tickRate, gameStartTick)
+	}
 
 	if opts.Progress != nil {
 		opts.Progress(StageDetecting, 100)
 	}
 
 	return &Highlights{
-		MatchID:    opts.MatchID,
-		Steam32ID:  opts.Steam32ID,
-		PlayerSlot: playerSlot(target.index),
-		HeroName:   target.heroNPC,
-		TickRate:   int(math.Round(tickRate)),
-		ReplayURL:  opts.ReplayURL,
-		Clips:      clips,
+		MatchID:          opts.MatchID,
+		Steam32ID:        opts.Steam32ID,
+		PlayerSlot:       playerSlot(target.index),
+		HeroName:         target.heroNPC,
+		HeroCN:           HeroCNName(target.heroNPC),
+		Kills:            killsCount,
+		Deaths:           deathsCount,
+		Assists:          assistsCount,
+		Win:              winPtr,
+		MatchDurationSec: durationSec,
+		TickRate:         int(math.Round(tickRate)),
+		ReplayURL:        opts.ReplayURL,
+		Clips:            clips,
 	}, nil
+}
+
+func getOrCreatePlayer(players map[int]*playerInfo, idx int) *playerInfo {
+	pl := players[idx]
+	if pl == nil {
+		pl = &playerInfo{index: idx}
+		players[idx] = pl
+	}
+	return pl
+}
+
+func resolveWin(gameWinner int, targetTeam int64) *bool {
+	if (gameWinner != TeamRadiant && gameWinner != TeamDire) || (targetTeam != TeamRadiant && targetTeam != TeamDire) {
+		return nil
+	}
+	w := int64(gameWinner) == targetTeam
+	return &w
+}
+
+func resolveMatchDurationSec(gameStartTick, postGameTick uint32, gotPostGame bool, playbackTicks, lastTick uint32, tickRate float64) float64 {
+	if tickRate <= 0 {
+		tickRate = 30
+	}
+	var endTick uint32
+	switch {
+	case gotPostGame && postGameTick >= gameStartTick:
+		endTick = postGameTick
+	case playbackTicks > gameStartTick:
+		endTick = playbackTicks
+	case lastTick > gameStartTick:
+		endTick = lastTick
+	default:
+		return 0
+	}
+	return round2(float64(endTick-gameStartTick) / tickRate)
+}
+
+func resolvePlayerKDA(target *playerInfo, combatKills, combatDeaths, combatAssists int) (int, int, int) {
+	if target == nil {
+		return combatKills, combatDeaths, combatAssists
+	}
+	if !target.hasPRStats {
+		return combatKills, combatDeaths, combatAssists
+	}
+	if target.prKills == 0 && target.prDeaths == 0 && target.prAssists == 0 &&
+		(combatKills > 0 || combatDeaths > 0 || combatAssists > 0) {
+		return combatKills, combatDeaths, combatAssists
+	}
+	return target.prKills, target.prDeaths, target.prAssists
+}
+
+func extractEnemyDeathsAndAssists(
+	deaths []heroDeath,
+	players map[int]*playerInfo,
+	playerOf map[string]int,
+	target *playerInfo,
+	assistTicks []uint32,
+	toSec func(uint32) float64,
+) ([]CombatDeath, int) {
+	assistSecs := make([]float64, 0, len(assistTicks))
+	for _, t := range assistTicks {
+		assistSecs = append(assistSecs, toSec(t))
+	}
+	sort.Float64s(assistSecs)
+
+	usedAssist := make([]bool, len(assistSecs))
+	consumeNearbyAssist := func(sec float64) bool {
+		i := sort.SearchFloat64s(assistSecs, sec-prAssistSyncWindow)
+		for i < len(assistSecs) && assistSecs[i] <= sec+prAssistSyncWindow {
+			if !usedAssist[i] {
+				usedAssist[i] = true
+				return true
+			}
+			i++
+		}
+		return false
+	}
+
+	var enemyDeaths []CombatDeath
+	combatAssists := 0
+	for _, d := range deaths {
+		if d.willReincarnate {
+			continue
+		}
+		vIdx, ok := playerOf[d.victim]
+		if !ok {
+			continue
+		}
+		vPl := players[vIdx]
+		if vPl == nil || vPl.team == 0 || vPl.team == target.team {
+			continue
+		}
+		dSec := toSec(d.tick)
+
+		isKill := false
+		if aIdx, ok := playerOf[d.attacker]; ok && aIdx == target.index {
+			isKill = true
+		}
+
+		isAssist := false
+		if !isKill {
+			for _, ap := range d.assistPlayers {
+				if ap == target.index {
+					isAssist = true
+					break
+				}
+			}
+			if isAssist {
+				consumeNearbyAssist(dSec)
+			} else if d.damagedBy != nil {
+				if dt, ok := d.damagedBy[target.heroNPC]; ok {
+					diff := dSec - toSec(dt)
+					if diff >= 0 && diff <= damageAssistWindow {
+						isAssist = true
+						consumeNearbyAssist(dSec)
+					}
+				}
+			}
+			if !isAssist && consumeNearbyAssist(dSec) {
+				isAssist = true
+			}
+			if isAssist {
+				combatAssists++
+			}
+		}
+
+		enemyDeaths = append(enemyDeaths, CombatDeath{
+			Sec:                dSec,
+			Victim:             d.victim,
+			TargetParticipated: isKill || isAssist,
+		})
+	}
+	return enemyDeaths, combatAssists
+}
+
+func targetKillstreakRecords(logs []killstreakLog, playerOf map[string]int, targetIdx int, toSec func(uint32) float64) []KillstreakRecord {
+	var out []KillstreakRecord
+	for _, rec := range logs {
+		if idx, ok := playerOf[rec.attacker]; !ok || idx != targetIdx {
+			continue
+		}
+		out = append(out, KillstreakRecord{Sec: toSec(rec.tick), Streak: rec.count})
+	}
+	return out
 }
 
 // heroNPCName 读取英雄实体的 npc 名（如 npc_dota_hero_monkey_king）。
@@ -473,6 +795,60 @@ func targetMultikillEvents(multi []multikill, playerOf map[string]int, targetIdx
 		}
 		if typ := TypeForKillCount(kc.Count); typ != "" {
 			events = append(events, Event{Type: typ, StartSec: kc.StartSec, EndSec: kc.EndSec})
+		}
+	}
+	return events
+}
+
+// targetDoubleKillEvents 产出目标玩家的双杀兜底候选事件（Count == 2），
+// 综合引擎 MULTIKILL 记录与击杀日志，供 BuildClips 在高分片段不足时按需择优保留。
+func targetDoubleKillEvents(multi []multikill, playerOf map[string]int, targetIdx int, toSec func(uint32) float64, killSecs, deathSecs []float64) []Event {
+	const chainTol = 1.0
+
+	killChains := KillChains(killSecs, deathSecs)
+	engineChains := engineMultikillChains(multi, playerOf, targetIdx, toSec)
+	matched := make([]bool, len(killChains))
+
+	var events []Event
+	for _, ec := range engineChains {
+		count := ec.Count
+		start, end := ec.FirstSec, ec.LastSec
+
+		best := -1
+		for i, kc := range killChains {
+			if matched[i] {
+				continue
+			}
+			if kc.StartSec-chainTol > ec.FirstSec || kc.EndSec+chainTol < ec.FirstSec {
+				continue
+			}
+			if best < 0 || kc.Count > killChains[best].Count {
+				best = i
+			}
+		}
+		if best >= 0 {
+			matched[best] = true
+			start = killChains[best].StartSec
+			if killChains[best].EndSec > end {
+				end = killChains[best].EndSec
+			}
+			if killChains[best].Count > count {
+				count = killChains[best].Count
+			}
+		}
+
+		if count != 2 {
+			continue
+		}
+		events = append(events, Event{Type: TypeDoubleKill, StartSec: start, EndSec: end})
+	}
+
+	for i, kc := range killChains {
+		if matched[i] {
+			continue
+		}
+		if kc.Count == 2 {
+			events = append(events, Event{Type: TypeDoubleKill, StartSec: kc.StartSec, EndSec: kc.EndSec})
 		}
 	}
 	return events

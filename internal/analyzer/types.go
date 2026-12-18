@@ -21,15 +21,28 @@ type Clip struct {
 	Score     int     `json:"score"`
 }
 
+// CustomClipInput 表示用户自定义的高光片段时间段（游戏时间秒）。
+type CustomClipInput struct {
+	StartSec float64 `json:"start_sec"`
+	EndSec   float64 `json:"end_sec"`
+	Label    string  `json:"label,omitempty"`
+}
+
 // Highlights 是 highlights.json 的完整契约（下游渲染卡 3 强依赖）。
 type Highlights struct {
-	MatchID    int64  `json:"match_id"`
-	Steam32ID  int64  `json:"steam32_id"`
-	PlayerSlot int    `json:"player_slot"`
-	HeroName   string `json:"hero_name"`
-	TickRate   int    `json:"tick_rate"`
-	ReplayURL  string `json:"replay_url"`
-	Clips      []Clip `json:"clips"`
+	MatchID          int64   `json:"match_id"`
+	Steam32ID        int64   `json:"steam32_id"`
+	PlayerSlot       int     `json:"player_slot"`
+	HeroName         string  `json:"hero_name"`
+	HeroCN           string  `json:"hero_cn,omitempty"`
+	Kills            int     `json:"kills,omitempty"`
+	Deaths           int     `json:"deaths,omitempty"`
+	Assists          int     `json:"assists,omitempty"`
+	Win              *bool   `json:"win,omitempty"`
+	MatchDurationSec float64 `json:"match_duration_sec,omitempty"`
+	TickRate         int     `json:"tick_rate"`
+	ReplayURL        string  `json:"replay_url"`
+	Clips            []Clip  `json:"clips"`
 }
 
 // Duration 返回全部片段的覆盖时长，供上游记录进度用。

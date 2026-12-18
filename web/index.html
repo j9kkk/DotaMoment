@@ -24,7 +24,7 @@
     --bad: #f85149;
     --bad-soft: rgba(248, 81, 73, 0.14);
     --purple: #bc8cff;
-    --radius: 10px;
+    --radius: 8px;
     --radius-sm: 7px;
     --focus: #4493f8;
   }
@@ -35,7 +35,8 @@
     outline: 2px solid var(--focus);
     outline-offset: 2px;
   }
-  a, button, input, select, video, summary { border-radius: var(--radius-sm); }
+  a, button, input, select, video { border-radius: var(--radius); }
+  summary { border-radius: var(--radius-sm); }
 
   html, body {
     margin: 0;
@@ -706,7 +707,7 @@ function formatKDA(h) {
 
 function isSafeURL(url) {
   if (typeof url !== 'string' || !url) return false;
-  return url.startsWith('/') || url.startsWith('http://') || url.startsWith('https://');
+  return (url.startsWith('/') && !url.startsWith('//')) || url.startsWith('http://') || url.startsWith('https://');
 }
 
 function el(tag, cls, text) {
@@ -1020,13 +1021,10 @@ function initWorkspaceMode() {
   let currentQueriedSteam = '';
 
   function paintNotice() {
-    if (loadError) {
-      setText(noticeBarEl, loadError);
-      noticeBarEl.className = 'notice error';
-      setHidden(noticeBarEl, false);
-    } else if (notice) {
-      setText(noticeBarEl, notice);
-      noticeBarEl.className = 'notice' + (noticeKind ? ' ' + noticeKind : '');
+    const msg = loadError || notice;
+    if (msg) {
+      setText(noticeBarEl, msg);
+      noticeBarEl.className = loadError ? 'notice error' : ('notice' + (noticeKind ? ' ' + noticeKind : ''));
       setHidden(noticeBarEl, false);
     } else {
       setHidden(noticeBarEl, true);
@@ -1053,7 +1051,7 @@ function initWorkspaceMode() {
       bgm: bgmEl.value || '',
     };
     const tag = customTagEl.value.trim();
-    if (tag) opts.custom_tag = tag.slice(0, 32);
+    if (tag) opts.custom_tag = Array.from(tag).slice(0, 32).join('');
     return opts;
   }
 
@@ -1574,7 +1572,10 @@ function initWorkspaceMode() {
         bgm: typeof ro.bgm === 'string' ? ro.bgm : globalOpts.bgm,
       };
       const tag = ro.custom_tag || globalOpts.custom_tag || '';
-      if (tag) payload.custom_tag = tag;
+      if (tag) payload.custom_tag = Array.from(tag).slice(0, 32).join('');
+      if (typeof ro.watermark === 'boolean') {
+        payload.watermark = ro.watermark;
+      }
       if (Array.isArray(ro.custom_clips) && ro.custom_clips.length) {
         payload.custom_clips = ro.custom_clips;
       }

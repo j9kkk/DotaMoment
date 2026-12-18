@@ -151,6 +151,68 @@ func TestMatchInfoReplayURL(t *testing.T) {
 	}
 }
 
+func TestMatchReplayAutoRequestsParseWhenSaltMissing(t *testing.T) {
+	var (
+		mu         sync.Mutex
+		requested  bool
+		matchCalls int
+	)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/matches/9118867283":
+			mu.Lock()
+			matchCalls++
+			reqDone := requested
+			calls := matchCalls
+			mu.Unlock()
+			if !reqDone || calls < 3 {
+				// 首次及刚请求解析时暂缺 replay_salt
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"match_id": 9118867283,
+					"cluster":  413,
+					"duration": 1680,
+				})
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"match_id":    9118867283,
+				"cluster":     413,
+				"replay_salt": 1148589375,
+				"replay_url":  "http://replay413.dota2.com.cn/570/9118867283_1148589375.dem.bz2",
+				"duration":    1680,
+			})
+		case r.Method == http.MethodPost && r.URL.Path == "/api/request/9118867283":
+			mu.Lock()
+			requested = true
+			mu.Unlock()
+			_, _ = w.Write([]byte(`{"job":{"jobId":776415153}}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	c := &Client{
+		BaseURL:         srv.URL + "/api",
+		HTTP:            srv.Client(),
+		parsePollDelays: []time.Duration{time.Millisecond, time.Millisecond, time.Millisecond},
+	}
+	mi, err := c.MatchReplay(9118867283)
+	if err != nil {
+		t.Fatalf("自动触发 OpenDota 解析后应拿到国服回放直链，实际失败: %v", err)
+	}
+	u, err := mi.ReplayURL()
+	if err != nil || u != "http://replay413.dota2.com.cn/570/9118867283_1148589375.dem.bz2" {
+		t.Fatalf("直链不符: u=%q err=%v", u, err)
+	}
+	mu.Lock()
+	wasReq := requested
+	mu.Unlock()
+	if !wasReq {
+		t.Fatal("应自动调用 POST /api/request/9118867283")
+	}
+}
+
 // OpenDota 的 replay_salt 是比赛详情顶层字段；od_data.salt 是不存在的路径，
 // 只解析后者会让兜底直链构造永远失败。
 func TestMatchInfoParsesTopLevelReplaySalt(t *testing.T) {

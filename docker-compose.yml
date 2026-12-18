@@ -32,7 +32,7 @@ services:
       PORT: ${DOTAMOMENT_PORT:-8080}
       HTTP_PROXY: ${HTTP_PROXY:-}
       HTTPS_PROXY: ${HTTPS_PROXY:-}
-      NO_PROXY: 127.0.0.1,localhost,.valve.net
+      NO_PROXY: 127.0.0.1,localhost,.valve.net,.dota2.com.cn
       TEMPLATES_DIR: /templates
     volumes:
       - ./data:/data

@@ -59,6 +59,8 @@ type Client struct {
 	ValvePattern string
 	// downloadBackoff 覆盖下载重试的退避序列（测试用；为空时使用默认 1s/2s/4s）。
 	downloadBackoff []time.Duration
+	// parsePollDelays 覆盖触发 OpenDota POST /request/{id} 后轮询 /matches/{id} 的等待间隔（测试用）。
+	parsePollDelays []time.Duration
 
 	// recentMu 保护近期战绩的 60 秒内存缓存，防止频繁查询触发 OpenDota 限流。
 	recentMu       sync.Mutex
@@ -69,6 +71,9 @@ type Client struct {
 
 // downloadRetryBackoff 是回放下载失败后的指数退避序列：最多重试 3 次，间隔 1s / 2s / 4s。
 var downloadRetryBackoff = []time.Duration{time.Second, 2 * time.Second, 4 * time.Second}
+
+// defaultParsePollDelays 是触发 OpenDota POST /request/{match_id} 后轮询等待 replay_salt 的间隔。
+var defaultParsePollDelays = []time.Duration{2 * time.Second, 3 * time.Second, 4 * time.Second, 5 * time.Second, 6 * time.Second}
 
 // NewClient 构造默认客户端。
 //
@@ -154,13 +159,57 @@ func (c *Client) Replays(matchID int64) ([]MatchInfo, error) {
 	return []MatchInfo{one}, nil
 }
 
-// MatchReplay 取比赛的回放直链信息：优先比赛详情，详情缺 cluster/replay_salt 时
-// 回落到 /replays?match_id=（部分比赛详情里没有该字段）。
+// RequestParse 向 OpenDota POST /request/{match_id} 请求向 Valve GC 拉取回放盐值并解析。
+// 普通局/国服局/快速模式（Turbo）在 OpenDota 上通常未预解析，触发后数秒内 /matches/{id} 即可带上 replay_salt/replay_url。
+func (c *Client) RequestParse(matchID int64) error {
+	ctx, cancel := context.WithTimeout(context.Background(), metadataTimeout)
+	defer cancel()
+
+	u := fmt.Sprintf("%s/request/%d", c.baseURL(), matchID)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, u, nil)
+	if err != nil {
+		return err
+	}
+	resp, err := c.httpClient().Do(req)
+	if err != nil {
+		return fmt.Errorf("请求 OpenDota /request 失败: %w", err)
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return fmt.Errorf("OpenDota /request 返回 %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
+	}
+	return nil
+}
+
+// MatchReplay 取比赛的回放直链信息：
+//  1. 优先查 /matches/{id}；
+//  2. 详情存在但缺 replay_salt/replay_url（常见于未解析的国服局、快速模式或新对局）时，
+//     自动调用 POST /request/{id} 向 OpenDota 请求拿盐并短暂轮询 /matches/{id}；
+//  3. 若仍未拿到，再兼容回落查 /replays?match_id=。
 func (c *Client) MatchReplay(matchID int64) (*MatchInfo, error) {
 	mi, mErr := c.Match(matchID)
 	if mErr == nil {
 		if _, err := c.replayURL(mi); err == nil {
 			return mi, nil
+		}
+		// 比赛存在但尚无 replay_salt/replay_url：尝试向 OpenDota 触发一次解析请求并轮询等待拿盐。
+		if rErr := c.RequestParse(matchID); rErr == nil {
+			delays := c.parsePollDelays
+			if delays == nil {
+				delays = defaultParsePollDelays
+			}
+			for _, d := range delays {
+				if d > 0 {
+					time.Sleep(d)
+				}
+				polled, pErr := c.Match(matchID)
+				if pErr == nil {
+					if _, err := c.replayURL(polled); err == nil {
+						return polled, nil
+					}
+				}
+			}
 		}
 	}
 	list, lErr := c.Replays(matchID)
@@ -181,7 +230,7 @@ func (c *Client) MatchReplay(matchID int64) (*MatchInfo, error) {
 		return nil, mErr
 	}
 	if lErr != nil {
-		return nil, lErr
+		return nil, fmt.Errorf("比赛 %d 在 OpenDota 暂未获取到回放盐值（已自动触发解析，可能超过 Valve 保留期或解析队列繁忙，请稍后重试；/replays 回落: %w）", matchID, lErr)
 	}
 	return nil, fmt.Errorf("比赛 %d 没有可用的回放直链信息（cluster/replay_salt 缺失）", matchID)
 }

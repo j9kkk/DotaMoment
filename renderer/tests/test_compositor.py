@@ -15,11 +15,19 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import compositor  # noqa: E402
 import templates  # noqa: E402
 from compositor import (  # noqa: E402
-    Segment, badge_windows, build_compose_plan, build_timeline, card_context,
-    compose_template, format_text, hero_display_name, overlay_xy,
-    render_badge_png, render_card_png, wrap_text,
+    QUALITY_HIGH, QUALITY_SOCIAL, Segment, badge_windows, body_window,
+    build_compose_plan, build_timeline, card_context, compose_template,
+    format_text, hero_display_name, overlay_xy, quality_encode_args,
+    render_badge_png, render_card_png, render_headline_png,
+    render_watermark_png, resolve_bgm_path, resolve_watermark_text,
+    watermark_overlay_xy, wrap_text,
 )
-from PIL import Image, ImageDraw, ImageFont  # noqa: E402
+try:
+    from PIL import Image, ImageDraw, ImageFont  # noqa: E402
+    HAVE_PIL = True
+except ImportError:
+    Image = ImageDraw = ImageFont = None
+    HAVE_PIL = False
 
 HAVE_FFMPEG = shutil.which("ffmpeg") and shutil.which("ffprobe")
 
@@ -46,6 +54,7 @@ class TextHelperTests(unittest.TestCase):
         self.assertEqual(format_text("", ctx), "")
         self.assertEqual(format_text("literal { broken", ctx), "literal { broken")
 
+    @unittest.skipUnless(HAVE_PIL, "Pillow not installed")
     def test_wrap_text_breaks_long_lines(self):
         font = compositor.load_font(compositor.find_font(True), 40)
         draw = ImageDraw.Draw(Image.new("RGB", (10, 10)))
@@ -256,7 +265,112 @@ class FilterPlanTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             build_compose_plan(self.t16, [], [], [], "/o.mp4")
 
+    def test_quality_tiers_encode_flags(self):
+        self.assertEqual(quality_encode_args(QUALITY_HIGH), ["-crf", "20"])
+        self.assertEqual(quality_encode_args(QUALITY_SOCIAL),
+                         ["-crf", "23", "-maxrate", "6M", "-bufsize", "12M"])
+        with self.assertRaises(ValueError):
+            quality_encode_args("ultra4k")
 
+        plan_social = self._plan(self.t16, quality=QUALITY_SOCIAL)
+        self.assertEqual(plan_social.cmd[plan_social.cmd.index("-crf") + 1], "23")
+        self.assertEqual(plan_social.cmd[plan_social.cmd.index("-maxrate") + 1], "6M")
+        self.assertEqual(plan_social.cmd[plan_social.cmd.index("-bufsize") + 1], "12M")
+
+        plan_high = self._plan(self.t16, quality=QUALITY_HIGH)
+        self.assertEqual(plan_high.cmd[plan_high.cmd.index("-crf") + 1], "20")
+        self.assertNotIn("-maxrate", plan_high.cmd)
+
+    def test_watermark_resolution_and_overlay_plan(self):
+        ctx_no_tag = card_context({"hero_name": "npc_dota_hero_antimage"}, 2)
+        ctx_tag = card_context({"hero_name": "npc_dota_hero_antimage"}, 2,
+                               render_options={"custom_tag": "抖音@老陈"})
+        # Default template watermark disabled
+        self.assertIsNone(resolve_watermark_text(self.t16, ctx_no_tag))
+        # custom_tag shows in watermark slot even when watermark is disabled
+        self.assertEqual(resolve_watermark_text(self.t16, ctx_tag, {"watermark": False}),
+                         "抖音@老陈")
+        # render_options["watermark"]=True forces brand watermark
+        self.assertEqual(resolve_watermark_text(self.t16, ctx_no_tag, {"watermark": True}),
+                         "DotaMoment")
+        self.assertEqual(resolve_watermark_text(self.t16, ctx_tag, {"watermark": True}),
+                         "DotaMoment · 抖音@老陈")
+        # Template enabled, overridden off via render_options
+        t_wm = dataclasses.replace(
+            self.t16, watermark=dataclasses.replace(self.t16.watermark, enabled=True))
+        self.assertEqual(resolve_watermark_text(t_wm, ctx_no_tag), "DotaMoment")
+        self.assertIsNone(resolve_watermark_text(t_wm, ctx_no_tag, {"watermark": False}))
+
+        # Watermark positions
+        for pos, expected_xy in (
+            ("top_left", ("36", "28")),
+            ("top_right", ("W-w-36", "28")),
+            ("bottom_left", ("36", "H-h-28")),
+            ("bottom_right", ("W-w-36", "H-h-28")),
+        ):
+            t_pos = dataclasses.replace(
+                self.t16, watermark=dataclasses.replace(self.t16.watermark, position=pos))
+            self.assertEqual(watermark_overlay_xy(t_pos), expected_xy)
+
+        # Overlay appears full-duration after transitions & badges
+        plan = self._plan(self.t16, watermark_png="/tmp/wm.png")
+        self.assertTrue(plan.has_watermark)
+        self.assertIn("/tmp/wm.png", plan.cmd)
+        self.assertIn("overlay=x=W-w-36:y=H-h-28:format=auto[vwm]", plan.graph)
+        self.assertIn("[vwm]scale=out_range=tv,format=yuv420p[vout]", plan.graph)
+
+    def test_douyin_headline_overlay_only_covers_body_clips(self):
+        tdouyin = templates.load_template("douyin-headline-9x16", templates.default_templates_dir())
+        # Missing headline_png must raise
+        with self.assertRaises(ValueError):
+            self._plan(tdouyin, durations=(2.0, 2.0))
+        plan = self._plan(tdouyin, durations=(2.0, 2.0), headline_png="/tmp/headline.png")
+        # intro=1.5, clip0=2.0, clip1=2.0, outro=1.8, transition=0.4
+        # starts: [0.0, 1.1, 2.7, 4.3], total=6.1
+        # body_window: [1.1 + 0.2, 4.3 + 0.2) = [1.3, 4.5)
+        self.assertAlmostEqual(plan.expected_duration, 6.1, places=3)
+        self.assertEqual(plan.headline_window, (1.3, 4.5))
+        self.assertIn("overlay=x=0:y=0:enable='gte(t\\,1.300)*lt(t\\,4.500)':format=auto[vhl]",
+                      plan.graph)
+        self.assertIn("/tmp/headline.png", plan.cmd)
+
+    def test_bgm_resolution_options_and_graceful_fallback(self):
+        tmp = tempfile.mkdtemp(prefix="bgm-test-")
+        try:
+            bgm_dir = os.path.join(tmp, "_assets", "bgm")
+            os.makedirs(bgm_dir)
+            epic_mp3 = os.path.join(bgm_dir, "epic.mp3")
+            edm_wav = os.path.join(bgm_dir, "edm.wav")
+            tpl_bgm = os.path.join(tmp, "esports-clean-16x9", "default.wav")
+            os.makedirs(os.path.dirname(tpl_bgm), exist_ok=True)
+            for p in (epic_mp3, edm_wav, tpl_bgm):
+                with open(p, "wb") as fh:
+                    fh.write(b"audio")
+
+            t = dataclasses.replace(
+                self.t16,
+                directory=os.path.join(tmp, "esports-clean-16x9"),
+                audio=dataclasses.replace(self.t16.audio, bgm_file="default.wav"),
+            )
+            # "none" forces no BGM even when template defines one
+            self.assertIsNone(resolve_bgm_path(t, "none"))
+            # Empty option follows template default
+            self.assertEqual(resolve_bgm_path(t, ""), tpl_bgm)
+            self.assertEqual(resolve_bgm_path(t, None), tpl_bgm)
+            # Named IDs resolve from _assets/bgm/{id}.{mp3,wav,ogg,m4a}
+            self.assertEqual(resolve_bgm_path(t, "epic"), epic_mp3)
+            self.assertEqual(resolve_bgm_path(t, "edm"), edm_wav)
+            # Missing BGM file degrades gracefully to None with a warning
+            with self.assertLogs("compositor", level="WARNING"):
+                self.assertIsNone(resolve_bgm_path(t, "hype"))
+            # Path traversal attempt degrades safely to None
+            with self.assertLogs("compositor", level="WARNING"):
+                self.assertIsNone(resolve_bgm_path(t, "../secret"))
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+
+@unittest.skipUnless(HAVE_PIL, "Pillow not installed")
 class PillowAssetTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -303,8 +417,37 @@ class PillowAssetTests(unittest.TestCase):
         img_b = Image.open(b)
         self.assertNotEqual(img_a.size, img_b.size, "不同标签的角标宽度应随文字变化")
 
+    def test_watermark_and_headline_pngs(self):
+        tdouyin = templates.load_template("douyin-headline-9x16", templates.default_templates_dir())
+        wm_path = os.path.join(self.tmp, "watermark.png")
+        render_watermark_png(self.t16, "DotaMoment · 抖音@老陈", wm_path)
+        wm = Image.open(wm_path)
+        self.assertEqual(wm.mode, "RGBA")
+        self.assertGreater(wm.width, 80)
+        self.assertEqual(wm.getpixel((0, 0))[3], 0)
+        self.assertGreater(max(px[3] for px in wm.getdata()), 100)
 
-@unittest.skipUnless(HAVE_FFMPEG, "ffmpeg/ffprobe not installed")
+        hl_path = os.path.join(self.tmp, "headline.png")
+        ctx = card_context({
+            "hero_name": "npc_dota_hero_antimage",
+            "match_id": 9115058345,
+            "kills": 18, "deaths": 2, "assists": 11, "win": True,
+        }, 2, render_options={"custom_tag": "抖音@老陈"})
+        render_headline_png(tdouyin, ctx, hl_path)
+        hl = Image.open(hl_path)
+        self.assertEqual(hl.mode, "RGBA")
+        self.assertEqual(hl.size, (tdouyin.width, tdouyin.height))
+        # Centre gameplay band must stay completely transparent
+        mid = hl.crop((0, int(tdouyin.height * 0.30), tdouyin.width, int(tdouyin.height * 0.72)))
+        self.assertEqual(max(px[3] for px in mid.getdata()), 0, "大字报中间对局区域必须完全透明")
+        # Top and bottom regions must contain visible rendered content
+        top_band = hl.crop((0, 0, tdouyin.width, int(tdouyin.height * 0.25)))
+        bot_band = hl.crop((0, int(tdouyin.height * 0.78), tdouyin.width, tdouyin.height))
+        self.assertGreater(sum(1 for px in top_band.getdata() if px[3] > 200), 500)
+        self.assertGreater(sum(1 for px in bot_band.getdata() if px[3] > 200), 500)
+
+
+@unittest.skipUnless(HAVE_FFMPEG and HAVE_PIL, "ffmpeg/ffprobe or Pillow not installed")
 class ComposeIntegrationTests(unittest.TestCase):
     """Real FFmpeg renders of the shipped templates against synthetic clips."""
 

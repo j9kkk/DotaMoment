@@ -10,7 +10,9 @@ schema here and the Go structs in ``internal/jobs`` must stay in lockstep:
     outro{enabled,duration_sec,title_template,subtitle_template},
     transition{type,duration_sec},
     badge{enabled,position,margin_x,margin_y,accent_color},
-    audio{bgm_file,bgm_volume,duck_game_volume}
+    audio{bgm_file,bgm_volume,duck_game_volume},
+    watermark{enabled,text,position,margin_x,margin_y,opacity},
+    headline{enabled,top_title_template,top_subtitle_template,bottom_stats_template,accent_color}
 
 Missing or malformed templates raise :class:`TemplateError` with the offending
 path and field, never a silent default.
@@ -25,6 +27,8 @@ from typing import Any, Dict, List, Mapping, Optional
 
 import yaml
 
+from heroes import format_kda, format_result_cn, hero_cn, hero_display_name
+
 DEFAULT_TEMPLATE_ID = "esports-clean-16x9"
 TEMPLATE_FILE = "template.yaml"
 TEMPLATE_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
@@ -33,6 +37,9 @@ LAYOUT_MODES = ("fit", "blur_pad")
 BADGE_POSITIONS = (
     "top_left", "top_right", "top_center",
     "bottom_left", "bottom_right", "bottom_center",
+)
+WATERMARK_POSITIONS = (
+    "top_left", "top_right", "bottom_left", "bottom_right",
 )
 #: ffmpeg ``xfade`` transition names we accept for ``transition.type``.
 XFADE_TRANSITIONS = (
@@ -86,6 +93,25 @@ class Audio:
 
 
 @dataclass(frozen=True)
+class Watermark:
+    enabled: bool = False
+    text: str = "DotaMoment"
+    position: str = "bottom_right"
+    margin_x: int = 36
+    margin_y: int = 28
+    opacity: float = 0.65
+
+
+@dataclass(frozen=True)
+class Headline:
+    enabled: bool = False
+    top_title_template: str = ""
+    top_subtitle_template: str = ""
+    bottom_stats_template: str = ""
+    accent_color: str = "#ffb020"
+
+
+@dataclass(frozen=True)
 class Template:
     id: str
     name: str
@@ -102,6 +128,8 @@ class Template:
     badge: Badge
     audio: Audio
     directory: str = ""
+    watermark: Watermark = Watermark()
+    headline: Headline = Headline()
 
     def bgm_path(self) -> Optional[str]:
         """Absolute BGM path, or ``None`` when the template ships no BGM."""
@@ -311,12 +339,116 @@ def validate_template(data: Any, *, expected_id: Optional[str] = None,
                                  minimum=0.0, maximum=1.0),
     )
 
+    ww = "%s.watermark" % where
+    raw_wm = doc.get("watermark")
+    wm_doc = _mapping({} if raw_wm is None else raw_wm, ww)
+    wm_position = _str(wm_doc, "position", ww, required=False, default="bottom_right")
+    if wm_position not in WATERMARK_POSITIONS:
+        raise _fail(ww, "position %r 非法（可选 %s）" % (wm_position, "/".join(WATERMARK_POSITIONS)))
+    watermark = Watermark(
+        enabled=_bool(wm_doc, "enabled", ww, default=False),
+        text=_str(wm_doc, "text", ww, required=False, default="DotaMoment"),
+        position=wm_position,
+        margin_x=_integer(wm_doc, "margin_x", ww, default=36, minimum=0, maximum=4096),
+        margin_y=_integer(wm_doc, "margin_y", ww, default=28, minimum=0, maximum=4096),
+        opacity=_number(wm_doc, "opacity", ww, default=0.65, minimum=0.0, maximum=1.0),
+    )
+
+    hw = "%s.headline" % where
+    raw_hl = doc.get("headline")
+    hl_doc = _mapping({} if raw_hl is None else raw_hl, hw)
+    hl_accent = _str(hl_doc, "accent_color", hw, required=False, default=badge.accent_color)
+    if not hl_accent:
+        hl_accent = badge.accent_color
+    if not HEX_COLOR_RE.match(hl_accent):
+        raise _fail(hw, "accent_color %r 应为 #RRGGBB" % hl_accent)
+    headline = Headline(
+        enabled=_bool(hl_doc, "enabled", hw, default=False),
+        top_title_template=_str(hl_doc, "top_title_template", hw, required=False, default=""),
+        top_subtitle_template=_str(hl_doc, "top_subtitle_template", hw, required=False, default=""),
+        bottom_stats_template=_str(hl_doc, "bottom_stats_template", hw, required=False, default=""),
+        accent_color=hl_accent,
+    )
+
     return Template(
         id=template_id, name=name, description=description, aspect=aspect,
         width=width, height=height, fps=fps, is_default=is_default,
         layout=layout, intro=intro, outro=outro, transition=transition,
         badge=badge, audio=audio, directory=directory,
+        watermark=watermark, headline=headline,
     )
+
+
+# --------------------------------------------------------------------------- #
+# placeholder formatting & separator cleanup
+# --------------------------------------------------------------------------- #
+class _SafeFormatDict(dict):
+    def __missing__(self, key):  # noqa: D105 - missing placeholder renders empty
+        return ""
+
+
+def clean_formatted_text(text: str) -> str:
+    """Drop empty segments around ``·`` separators so missing fields never leave ``· ·``."""
+    if not text:
+        return ""
+    lines: List[str] = []
+    for line in str(text).splitlines():
+        if "·" in line:
+            parts = [part.strip() for part in line.split("·")]
+            parts = [part for part in parts if part]
+            lines.append(" · ".join(parts))
+        else:
+            lines.append(line)
+    return "\n".join(lines)
+
+
+def format_template_text(template_str: str, context: Mapping[str, Any]) -> str:
+    """Format a template text string and clean orphaned ``·`` separators."""
+    if not template_str:
+        return ""
+    try:
+        rendered = str(template_str).format_map(_SafeFormatDict(context))
+    except (ValueError, IndexError, KeyError):
+        return str(template_str)
+    return clean_formatted_text(rendered)
+
+
+def build_text_context(meta: Any, clip_count: int,
+                       render_options: Optional[Mapping[str, Any]] = None) -> Dict[str, Any]:
+    """Placeholders available in ``intro`` / ``outro`` / ``headline`` / ``watermark``."""
+    if isinstance(meta, Mapping):
+        hero_raw = meta.get("hero_name") or ""
+        hero_cn_explicit = meta.get("hero_cn") or ""
+        match_id = meta.get("match_id") or ""
+        steam32 = meta.get("steam32_id") or ""
+        meta_tag = meta.get("custom_tag") or ""
+    else:
+        hero_raw = getattr(meta, "hero_name", "") or ""
+        hero_cn_explicit = getattr(meta, "hero_cn", "") or ""
+        match_id = getattr(meta, "match_id", "") or ""
+        steam32 = getattr(meta, "steam32_id", "") or ""
+        meta_tag = getattr(meta, "custom_tag", "") or ""
+
+    hero_en = hero_display_name(str(hero_raw))
+    hero_zh = str(hero_cn_explicit).strip() or hero_cn(str(hero_raw))
+
+    opt_tag = ""
+    if isinstance(render_options, Mapping):
+        raw_tag = render_options.get("custom_tag")
+        if raw_tag is not None:
+            opt_tag = str(raw_tag).strip()
+    custom_tag = opt_tag or str(meta_tag).strip()
+
+    return {
+        "hero_name": hero_en or "DOTA 2",
+        "hero_cn": hero_zh or "DOTA 2",
+        "kda": format_kda(meta),
+        "result_cn": format_result_cn(meta),
+        "custom_tag": custom_tag,
+        "match_id": match_id,
+        "steam32_id": steam32,
+        "clip_count": int(clip_count),
+    }
 
 
 # --------------------------------------------------------------------------- #

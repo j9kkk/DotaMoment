@@ -1,0 +1,57 @@
+id: douyin-headline-9x16
+name: "抖音大字报 (9:16)"
+description: "9:16 抖音/小红书大字报竖屏：顶部高燃中文大标题 + 居中清晰对局画面 + 底部战绩信息栏，首帧即抓眼球。"
+aspect: "9:16"
+width: 1080
+height: 1920
+fps: 60
+is_default: false
+
+layout:
+  mode: blur_pad
+  crop_width_ratio: 0.68
+  blur_sigma: 30
+  fg_y_ratio: 0.50
+
+intro:
+  enabled: true
+  duration_sec: 1.5
+  title_template: "{hero_cn} · 高燃时刻"
+  subtitle_template: "{kda} · {result_cn} · {custom_tag}"
+
+outro:
+  enabled: true
+  duration_sec: 1.8
+  title_template: "本局战绩 · {hero_cn}"
+  subtitle_template: "{kda} · {clip_count} 段高光 · MATCH {match_id}"
+
+transition:
+  type: fade
+  duration_sec: 0.4
+
+badge:
+  enabled: true
+  position: bottom_center
+  margin_x: 0
+  margin_y: 380
+  accent_color: "#ffbe0b"
+
+audio:
+  bgm_file: ""
+  bgm_volume: 0.30
+  duck_game_volume: 0.85
+
+watermark:
+  enabled: false
+  text: "DotaMoment"
+  position: bottom_right
+  margin_x: 32
+  margin_y: 32
+  opacity: 0.65
+
+headline:
+  enabled: true
+  top_title_template: "{hero_cn} 天秀高光"
+  top_subtitle_template: "{result_cn} · {clip_count} 段高燃操作 · {custom_tag}"
+  bottom_stats_template: "{hero_cn} · {kda} · MATCH {match_id}"
+  accent_color: "#ffbe0b"

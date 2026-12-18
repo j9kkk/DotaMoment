@@ -309,8 +309,10 @@ class RenderWorker:
             log.error("claim returned a job without job_id: %r", job)
             return
         template_id = str(job.get("template_id") or templates.DEFAULT_TEMPLATE_ID)
-        log.info("job %s: match=%s steam32=%s template=%s", job_id, job.get("match_id"),
-                 job.get("steam32_id"), template_id)
+        raw_opts = job.get("render_options")
+        render_options = dict(raw_opts) if isinstance(raw_opts, dict) else None
+        log.info("job %s: match=%s steam32=%s template=%s options=%s", job_id, job.get("match_id"),
+                 job.get("steam32_id"), template_id, render_options or {})
         beat = HeartbeatThread(self.plane, job_id, self.heartbeat_interval)
 
         def progress(stage: str, pct: int, message: str) -> None:
@@ -333,7 +335,11 @@ class RenderWorker:
             dem = self._resolve_replay(job, work, progress)
             renderer = self.renderer_factory(progress, template)
             self._renderer = renderer
-            video = renderer.render(job.get("highlights") or {}, dem, job_id)
+            if render_options:
+                video = renderer.render(job.get("highlights") or {}, dem, job_id,
+                                        render_options=render_options)
+            else:
+                video = renderer.render(job.get("highlights") or {}, dem, job_id)
             progress("uploading", 95, "上传成片 %s（%.1f MB）"
                      % (os.path.basename(video), os.path.getsize(video) / 1e6))
             result = self.plane.post_result(job_id, "done", video_path=video)

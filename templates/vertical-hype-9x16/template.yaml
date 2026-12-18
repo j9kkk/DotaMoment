@@ -16,14 +16,14 @@ layout:
 intro:
   enabled: true
   duration_sec: 2.0
-  title_template: "高燃时刻"
-  subtitle_template: "{hero_name} · MATCH {match_id}"
+  title_template: "{hero_cn} · 高燃时刻"
+  subtitle_template: "{kda} · {result_cn} · MATCH {match_id}"
 
 outro:
   enabled: true
   duration_sec: 2.0
-  title_template: "战绩回顾"
-  subtitle_template: "{clip_count} 段高光 · MATCH {match_id}"
+  title_template: "战绩回顾 · {hero_cn}"
+  subtitle_template: "{kda} · {clip_count} 段高光 · MATCH {match_id}"
 
 transition:
   type: fade
@@ -40,3 +40,11 @@ audio:
   bgm_file: ""
   bgm_volume: 0.30
   duck_game_volume: 1.0
+
+watermark:
+  enabled: false
+  text: "DotaMoment"
+  position: bottom_right
+  margin_x: 36
+  margin_y: 28
+  opacity: 0.65

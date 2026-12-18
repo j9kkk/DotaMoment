@@ -150,10 +150,11 @@ class FakeRenderer:
         self.cleaned = False
         FakeRenderer.instances.append(self)
 
-    def render(self, highlights, dem_path, job_id):
+    def render(self, highlights, dem_path, job_id, render_options=None):
         assert os.path.isfile(dem_path), "worker must hand over a real .dem"
         self.dem_path = dem_path
         self.dem_size = os.path.getsize(dem_path)   # file is removed with the job work dir
+        self.render_options = render_options
         if self.on_render is not None:
             self.on_render()
         for stage, pct in (("loading_replay", 5), ("recording_clip", 40),
@@ -379,6 +380,22 @@ class WorkerTests(unittest.TestCase):
         self.assertEqual(plane.results[0]["status"], "failed")
         self.assertIn("TemplateError", plane.results[0]["reason"])
         self.assertIn("missing-template", plane.results[0]["reason"])
+
+    def test_render_options_forwarded_from_claim_to_renderer(self):
+        job = make_job()
+        job["template_id"] = "douyin-headline-9x16"
+        job["render_options"] = {
+            "quality": "social",
+            "bgm": "hype",
+            "watermark": True,
+            "custom_tag": "虎牙@刀塔老王",
+        }
+        plane = self._plane([job])
+        self.assertEqual(self._worker(plane).run(), 0)
+        inst = FakeRenderer.instances[0]
+        self.assertEqual(inst.template.id, "douyin-headline-9x16")
+        self.assertEqual(inst.render_options, job["render_options"])
+        self.assertEqual(plane.results[0]["status"], "done")
 
     def test_control_plane_204_and_409_handling(self):
         plane = self._plane([])

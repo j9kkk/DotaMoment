@@ -26,6 +26,9 @@ type Service struct {
 
 	syncMu   sync.Mutex
 	lastSync map[string]time.Time
+
+	hookMu      sync.RWMutex
+	onOrderPaid func(order *Order)
 }
 
 // NewService 构造支付编排服务。
@@ -66,6 +69,20 @@ func (s *Service) SetLogger(l *slog.Logger) {
 	if l != nil {
 		s.logger = l
 	}
+}
+
+// SetOnOrderPaid 注入订单首次由 pending -> paid 且 SQLite 事务提交成功后的回调（绝不在事务内或重复回放时触发）。
+func (s *Service) SetOnOrderPaid(fn func(order *Order)) {
+	s.hookMu.Lock()
+	s.onOrderPaid = fn
+	s.hookMu.Unlock()
+}
+
+func (s *Service) getOnOrderPaid() func(order *Order) {
+	s.hookMu.RLock()
+	fn := s.onOrderPaid
+	s.hookMu.RUnlock()
+	return fn
 }
 
 // Provider 返回当前激活的支付网关名称（"sandbox" | "wechat_v3"）。
@@ -348,7 +365,15 @@ func (s *Service) CompleteOrderTx(
 	if err := tx.Commit(); err != nil {
 		return nil, fmt.Errorf("commit complete order tx: %w", err)
 	}
-	return s.store.Get(order.OrderNo)
+	paidOrder, err := s.store.Get(order.OrderNo)
+	if err != nil {
+		return nil, err
+	}
+	if fn := s.getOnOrderPaid(); fn != nil && paidOrder != nil {
+		cp := *paidOrder
+		fn(&cp)
+	}
+	return paidOrder, nil
 }
 
 // SyncOrder 主动调用支付网关查单并在已支付时立即执行原子履约。

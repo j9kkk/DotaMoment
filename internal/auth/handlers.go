@@ -36,16 +36,19 @@ type ReferralStats struct {
 
 // HandlerDeps 注入跨包可选回调，保持 internal/auth 与 internal/billing 解耦。
 type HandlerDeps struct {
-	PaymentProvider   string // "sandbox" | "wechat_v3"，默认 "sandbox"
-	RewardInviter     int    // 默认 20
-	RewardInvitee     int    // 默认 10
-	WeChat            *WeChatClient
-	GetBillingSummary func(userID string) (*BillingSummary, error)
-	OnUserLogin       func(ctx context.Context, guestOwnerKey, userID string) error
-	OnNewUser         func(ctx context.Context, userID string) error
-	GrantDevCredits   func(ctx context.Context, userID string, credits int, idemKey string) error
-	ReferralStats     func(userID string) (*ReferralStats, error)
-	BindReferral      func(inviterID, inviteeID string) error
+	PaymentProvider     string // "sandbox" | "wechat_v3"，默认 "sandbox"
+	NotifyProvider      string // "sandbox" | "wechat" | "noop"（Phase 3 可选）
+	SubscribeTemplateID string // 默认微信订阅消息模板 ID（Phase 3 可选）
+	RewardInviter       int    // 默认 20
+	RewardInvitee       int    // 默认 10
+	WeChat              *WeChatClient
+	GetBillingSummary   func(userID string) (*BillingSummary, error)
+	OnUserLogin         func(ctx context.Context, guestOwnerKey, userID string) error
+	OnNewUser           func(ctx context.Context, userID string) error
+	OnUserRegistered    func(ctx context.Context, userID, clientType string)
+	GrantDevCredits     func(ctx context.Context, userID string, credits int, idemKey string) error
+	ReferralStats       func(userID string) (*ReferralStats, error)
+	BindReferral        func(inviterID, inviteeID string) error
 }
 
 // Handlers 提供 /api/auth/* 与 /api/me/* HTTP 接口。
@@ -104,10 +107,12 @@ func (h *Handlers) Register(mux *http.ServeMux) {
 }
 
 type authFeaturesResp struct {
-	DevLoginEnabled  bool   `json:"dev_login_enabled"`
-	WeChatWebEnabled bool   `json:"wechat_web_enabled"`
-	WeChatMPEnabled  bool   `json:"wechat_mp_enabled"`
-	PaymentProvider  string `json:"payment_provider"`
+	DevLoginEnabled     bool   `json:"dev_login_enabled"`
+	WeChatWebEnabled    bool   `json:"wechat_web_enabled"`
+	WeChatMPEnabled     bool   `json:"wechat_mp_enabled"`
+	PaymentProvider     string `json:"payment_provider"`
+	NotifyProvider      string `json:"notify_provider,omitempty"`
+	SubscribeTemplateID string `json:"subscribe_template_id,omitempty"`
 }
 
 type authMeResp struct {
@@ -141,10 +146,12 @@ func (h *Handlers) handleMe(w http.ResponseWriter, r *http.Request) {
 		GuestID:       id.GuestID,
 		User:          id.User,
 		Features: authFeaturesResp{
-			DevLoginEnabled:  h.cfg.DevLoginEnabled,
-			WeChatWebEnabled: h.wechat.WebEnabled(),
-			WeChatMPEnabled:  h.wechat.MPEnabled(),
-			PaymentProvider:  provider,
+			DevLoginEnabled:     h.cfg.DevLoginEnabled,
+			WeChatWebEnabled:    h.wechat.WebEnabled(),
+			WeChatMPEnabled:     h.wechat.MPEnabled(),
+			PaymentProvider:     provider,
+			NotifyProvider:      strings.TrimSpace(h.deps.NotifyProvider),
+			SubscribeTemplateID: strings.TrimSpace(h.deps.SubscribeTemplateID),
 		},
 	}
 
@@ -216,6 +223,9 @@ func (h *Handlers) handleDevLogin(w http.ResponseWriter, r *http.Request) {
 			if err := h.deps.OnNewUser(r.Context(), user.ID); err != nil {
 				slog.Warn("auth dev-login OnNewUser failed", "user_id", user.ID, "error", err)
 			}
+		}
+		if h.deps.OnUserRegistered != nil {
+			h.deps.OnUserRegistered(r.Context(), user.ID, ClientTypeDev)
 		}
 		if req.InitialCredits > 0 && h.deps.GrantDevCredits != nil {
 			if err := h.deps.GrantDevCredits(r.Context(), user.ID, req.InitialCredits, "dev_init:"+user.ID); err != nil {
@@ -301,9 +311,14 @@ func (h *Handlers) handleWeChatCallback(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	if created && h.deps.OnNewUser != nil {
-		if err := h.deps.OnNewUser(r.Context(), user.ID); err != nil {
-			slog.Warn("auth wechat callback OnNewUser failed", "user_id", user.ID, "error", err)
+	if created {
+		if h.deps.OnNewUser != nil {
+			if err := h.deps.OnNewUser(r.Context(), user.ID); err != nil {
+				slog.Warn("auth wechat callback OnNewUser failed", "user_id", user.ID, "error", err)
+			}
+		}
+		if h.deps.OnUserRegistered != nil {
+			h.deps.OnUserRegistered(r.Context(), user.ID, ClientTypeWeb)
 		}
 	}
 	h.migrateGuestOnLogin(r, user.ID)
@@ -361,9 +376,14 @@ func (h *Handlers) handleWeChatMiniprogram(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	if created && h.deps.OnNewUser != nil {
-		if err := h.deps.OnNewUser(r.Context(), user.ID); err != nil {
-			slog.Warn("auth wechat mp OnNewUser failed", "user_id", user.ID, "error", err)
+	if created {
+		if h.deps.OnNewUser != nil {
+			if err := h.deps.OnNewUser(r.Context(), user.ID); err != nil {
+				slog.Warn("auth wechat mp OnNewUser failed", "user_id", user.ID, "error", err)
+			}
+		}
+		if h.deps.OnUserRegistered != nil {
+			h.deps.OnUserRegistered(r.Context(), user.ID, ClientTypeMiniprogram)
 		}
 	}
 	if refCode := strings.TrimSpace(req.ReferralCode); refCode != "" && user.ReferredBy == "" {

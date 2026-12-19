@@ -335,6 +335,10 @@ func classifyRateLimitTier(method, path string) rateLimitTier {
 	if !strings.HasPrefix(path, "/api/") {
 		return tierNone
 	}
+	// 轻量埋点上报归入读限流桶，避免高频 beacon 触发 20 RPM 写限流。
+	if method == http.MethodPost && path == "/api/analytics/events" {
+		return tierRead
+	}
 	switch method {
 	case http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete:
 		return tierWrite

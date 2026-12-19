@@ -345,3 +345,75 @@ func TestReaperSingleTxRefundOnTimeoutNotOnRequeue(t *testing.T) {
 		t.Fatalf("rd_bill 最终应为 failed+refunded: %+v", rdJob)
 	}
 }
+
+func TestReaperOnJobFailedAfterUnlockAndOnlyTerminal(t *testing.T) {
+	s := newTestStore(t)
+	now := time.Now()
+
+	// 1) 创建 rendering 任务 rd_cb（首次超时应重排，不触发 onJobFailed）与 analyzing 任务 an_cb（直接终态失败）
+	if _, err := s.Create("rd_cb", 6001, 1001, ""); err != nil {
+		t.Fatal(err)
+	}
+	h := &analyzer.Highlights{MatchID: 6001, Steam32ID: 1001, Clips: []analyzer.Clip{{ID: "c1"}}}
+	if err := s.SetReadyToRender("rd_cb", h, s.DemPath(6001)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.ClaimNextWithWorkerID("gpu-cb-1"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Create("an_cb", 6002, 1002, ""); err != nil {
+		t.Fatal(err)
+	}
+
+	_, _ = s.db.Exec(`UPDATE jobs SET updated_at = ? WHERE id = ?`, now.Add(-200*time.Second).Unix(), "rd_cb")
+	_, _ = s.db.Exec(`UPDATE jobs SET updated_at = ? WHERE id = ?`, now.Add(-1000*time.Second).Unix(), "an_cb")
+
+	var finishMu sync.Mutex
+	var failedIDs []string
+	var unlockedDuringCallback bool
+
+	cfg := DefaultReaperConfig()
+	cfg.RenderLeaseTimeout = 180 * time.Second
+	cfg.AnalyzeTimeout = 900 * time.Second
+	cfg.MaxRetries = 1
+	reaper := NewReaper(s, cfg)
+	reaper.SetFinishMutex(&finishMu)
+	reaper.nowFunc = func() time.Time { return now }
+	reaper.SetOnJobFailed(func(jobID string) {
+		// 严格验证 finishMu 在回调触发前已经 Unlock（TryLock 必须成功）。
+		if !finishMu.TryLock() {
+			t.Errorf("onJobFailed(%s) invoked while finishMu is still locked", jobID)
+			return
+		}
+		unlockedDuringCallback = true
+		finishMu.Unlock()
+		failedIDs = append(failedIDs, jobID)
+	})
+
+	// 第 1 次扫描：an_cb 终态失败触发回调；rd_cb 仅重排绝不触发回调。
+	if _, err := reaper.RunOnce(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if !unlockedDuringCallback {
+		t.Fatal("expected finishMu to be unlocked when onJobFailed fires")
+	}
+	if len(failedIDs) != 1 || failedIDs[0] != "an_cb" {
+		t.Fatalf("第 1 次扫描回调不符: got %v, want [an_cb]", failedIDs)
+	}
+
+	// 第 2 次扫描：rd_cb 二次超时超过 MaxRetries -> 终态失败，触发回调。
+	if _, err := s.ClaimNextWithWorkerID("gpu-cb-2"); err != nil {
+		t.Fatal(err)
+	}
+	_, _ = s.db.Exec(`UPDATE jobs SET updated_at = ? WHERE id = ?`, now.Add(-200*time.Second).Unix(), "rd_cb")
+	unlockedDuringCallback = false
+	if _, err := reaper.RunOnce(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if !unlockedDuringCallback {
+		t.Fatal("expected finishMu to be unlocked on second onJobFailed")
+	}
+	if len(failedIDs) != 2 || failedIDs[1] != "rd_cb" {
+		t.Fatalf("第 2 次扫描回调不符: got %v, want [an_cb rd_cb]", failedIDs)
+	}
+}

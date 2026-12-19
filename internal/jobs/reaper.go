@@ -77,13 +77,14 @@ func reaperEnvInt(key string, def int, allowZero bool) int {
 // Reaper 定期回收超时未心跳的 rendering 任务与卡死的 analyzing 任务，
 // 并结合 WorkerRegistry 监测渲染节点离线/恢复状态以触发 Webhook 告警。
 type Reaper struct {
-	store    *Store
-	cfg      ReaperConfig
-	finishMu *sync.Mutex
-	workers  *WorkerRegistry
-	alerter  *obs.Alerter
-	logger   *slog.Logger
-	nowFunc  func() time.Time
+	store       *Store
+	cfg         ReaperConfig
+	finishMu    *sync.Mutex
+	workers     *WorkerRegistry
+	alerter     *obs.Alerter
+	logger      *slog.Logger
+	nowFunc     func() time.Time
+	onJobFailed func(jobID string)
 }
 
 // NewReaper 构造后台租约回收器。
@@ -114,6 +115,9 @@ func (r *Reaper) SetAlerter(alerter *obs.Alerter) { r.alerter = alerter }
 
 // SetLogger 注入结构化日志器。
 func (r *Reaper) SetLogger(logger *slog.Logger) { r.logger = logger }
+
+// SetOnJobFailed 注入任务超时进入终态 failed 后的回调（严格在 finishMu.Unlock() 之后触发，仅针对终态失败任务，不触发重排任务）。
+func (r *Reaper) SetOnJobFailed(fn func(jobID string)) { r.onJobFailed = fn }
 
 func (r *Reaper) log() *slog.Logger {
 	if r.logger != nil {
@@ -183,6 +187,11 @@ func (r *Reaper) RunOnce(ctx context.Context) (ReapReport, error) {
 	}
 	if err != nil {
 		return rep, err
+	}
+	if r.onJobFailed != nil {
+		for _, jobID := range rep.FailedJobIDs {
+			r.onJobFailed(jobID)
+		}
 	}
 
 	if r.workers != nil {

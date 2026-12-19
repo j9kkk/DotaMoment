@@ -25,9 +25,11 @@ import (
 	"sync"
 	"time"
 
+	"github.com/j9kkk/dotamoment/internal/analytics"
 	"github.com/j9kkk/dotamoment/internal/analyzer"
 	"github.com/j9kkk/dotamoment/internal/auth"
 	"github.com/j9kkk/dotamoment/internal/billing"
+	"github.com/j9kkk/dotamoment/internal/notify"
 	"github.com/j9kkk/dotamoment/internal/obs"
 	"github.com/j9kkk/dotamoment/internal/payment"
 	"github.com/j9kkk/dotamoment/internal/replay"
@@ -92,6 +94,16 @@ type Server struct {
 	PaymentHandlers *payment.Handlers
 	// AdminHandlers 注册 /api/admin/* 管理后台路由。
 	AdminHandlers *payment.AdminHandlers
+	// Moderator 是可选的 custom_tag 内容安全审核器（在获取 createMu 与开启计费事务之前执行）。
+	Moderator *notify.Moderator
+	// NotifyHandlers 注册 POST /api/jobs/{id}/subscribe 路由。
+	NotifyHandlers *notify.Handlers
+	// NotifyDispatcher 负责在任务终态事务提交并释放 finishMu 后异步派发微信订阅消息。
+	NotifyDispatcher *notify.Dispatcher
+	// AnalyticsStore 负责服务端权威埋点写入（job_submit / job_done）与渠道来源继承查询。
+	AnalyticsStore *analytics.Store
+	// AnalyticsHandlers 注册 POST /api/analytics/events 与 GET /api/admin/funnel 路由。
+	AnalyticsHandlers *analytics.Handlers
 	// analyzeSlots 限制同时进行的回放解析数（每个解析约占数百 MB 内存）。
 	analyzeSlots chan struct{}
 	// finishMu 串行化「状态复核 → 本地 rename → Finish」临界区（与 Reaper 共享，绝不跨 S3 上传持锁）：
@@ -337,6 +349,12 @@ func (s *Server) Handler() http.Handler {
 	}
 	if s.AdminHandlers != nil {
 		s.AdminHandlers.Register(mux)
+	}
+	if s.NotifyHandlers != nil {
+		s.NotifyHandlers.Register(mux)
+	}
+	if s.AnalyticsHandlers != nil {
+		s.AnalyticsHandlers.Register(mux)
 	}
 
 	if s.WebFS != nil {
@@ -656,6 +674,27 @@ func (s *Server) handleCreateJob(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// 内容安全审核严格位于获取 createMu 与开启任何计费/SQLite 写事务之前，
+	// 拦截违规 custom_tag 返回 400 CONTENT_UNSAFE（0 扣点、不建任务、不持锁发起外网请求）。
+	if s.Moderator != nil && strings.TrimSpace(opts.CustomTag) != "" {
+		var callerMPOpenID string
+		if id := auth.IdentityFromContext(r.Context()); id.Authenticated && id.User != nil {
+			callerMPOpenID = strings.TrimSpace(id.User.WeChatMPOpenID)
+		}
+		modRes := s.Moderator.CheckText(r.Context(), opts.CustomTag, callerMPOpenID)
+		if !modRes.Allowed {
+			msg := strings.TrimSpace(modRes.Message)
+			if msg == "" {
+				msg = "自定义角标包含违规内容，请修改后重试"
+			}
+			writeJSON(w, http.StatusBadRequest, map[string]string{
+				"error": msg,
+				"code":  notify.CodeContentUnsafe,
+			})
+			return
+		}
+	}
+
 	clientIP := ClientIP(r, s.TrustProxyHeaders)
 
 	if s.AuthEnabled {
@@ -705,6 +744,7 @@ func (s *Server) handleCreateJob(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, code, msg)
 		return
 	}
+	s.recordJobSubmitEvent(r, job)
 	go s.analyze(job.ID, job.MatchID, job.Steam32ID, job.RenderOptions)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"job_id":         job.ID,
@@ -957,6 +997,7 @@ func (s *Server) handleCreateJobAuthed(
 		return
 	}
 
+	s.recordJobSubmitEvent(r, job)
 	go s.analyze(job.ID, job.MatchID, job.Steam32ID, job.RenderOptions)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"job_id":         job.ID,
@@ -1555,6 +1596,7 @@ func (s *Server) handleResult(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		s.recordRenderFailure(r.Context(), id, reason)
+		s.emitJobTerminal(id, StatusFailed, reason)
 		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 	case StatusDone:
 		if written == 0 {
@@ -1661,6 +1703,7 @@ func (s *Server) handleResult(w http.ResponseWriter, r *http.Request) {
 			}
 
 			s.recordRenderSuccess()
+			s.emitJobTerminal(id, StatusDone, "")
 			doneJob := &Job{ID: id, Status: StatusDone, VideoKey: videoKey, PosterKey: posterKey}
 			s.decorateJobMediaURLs(doneJob, "")
 			resp := map[string]any{
@@ -1724,6 +1767,7 @@ func (s *Server) handleResult(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		s.recordRenderSuccess()
+		s.emitJobTerminal(id, StatusDone, "")
 		resp := map[string]any{
 			"ok":        true,
 			"video_url": fmt.Sprintf("/api/jobs/%s/video", id),
@@ -1765,6 +1809,7 @@ func (s *Server) handleResultForm(w http.ResponseWriter, r *http.Request, id, wo
 			return
 		}
 		s.recordRenderFailure(r.Context(), id, reason)
+		s.emitJobTerminal(id, StatusFailed, reason)
 		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 	case StatusDone:
 		writeErr(w, http.StatusBadRequest, "status=done 必须使用 multipart/form-data 并携带 video 文件")
@@ -1780,9 +1825,13 @@ func (s *Server) analyze(jobID string, matchID, steam32ID int64, opts *RenderOpt
 
 	fail := func(msg string) {
 		s.logger().Warn("job analyze failed", "job_id", jobID, "reason", msg)
-		if err := s.Store.SetError(jobID, msg); err != nil && !errors.Is(err, ErrNotAnalyzing) {
-			s.logger().Warn("job set error failed", "job_id", jobID, "error", err)
+		if err := s.Store.SetError(jobID, msg); err != nil {
+			if !errors.Is(err, ErrNotAnalyzing) {
+				s.logger().Warn("job set error failed", "job_id", jobID, "error", err)
+			}
+			return
 		}
+		s.emitJobTerminal(jobID, StatusFailed, msg)
 	}
 
 	if err := s.Store.SetStage(jobID, "fetching_replay", 5); errors.Is(err, ErrNotAnalyzing) {
@@ -1842,6 +1891,145 @@ func (s *Server) analyze(jobID string, matchID, steam32ID int64, opts *RenderOpt
 		return
 	}
 	s.logger().Info("job ready_to_render", "job_id", jobID, "clips", len(h.Clips), "hero", h.HeroName, "slot", h.PlayerSlot)
+}
+
+// OnJobTerminalFailed 供后台 Reaper 在释放 finishMu 后回调超时终态失败任务。
+func (s *Server) OnJobTerminalFailed(jobID string) {
+	if s == nil || strings.TrimSpace(jobID) == "" {
+		return
+	}
+	var reason string
+	if s.Store != nil {
+		if job, err := s.Store.Get(jobID); err == nil && job != nil {
+			reason = job.Error
+		}
+	}
+	s.emitJobTerminal(jobID, StatusFailed, reason)
+}
+
+// emitJobTerminal 严格在 SQLite 事务提交且 finishMu 解锁后触发：
+// 1. 非阻塞派发微信订阅消息推送（done / failed）；
+// 2. 在 status == done 时写入服务端权威 job_done 漏斗事件（继承 job_submit 来源）。
+func (s *Server) emitJobTerminal(jobID, status, errMsg string) {
+	if s == nil || (s.NotifyDispatcher == nil && s.AnalyticsStore == nil) {
+		return
+	}
+	var job *Job
+	if s.Store != nil {
+		if j, err := s.Store.Get(jobID); err == nil {
+			job = j
+		} else {
+			s.logger().Warn("emitJobTerminal load job failed", "job_id", jobID, "status", status, "error", err)
+		}
+	}
+
+	if s.NotifyDispatcher != nil {
+		reason := strings.TrimSpace(errMsg)
+		if reason == "" && job != nil {
+			reason = strings.TrimSpace(job.Error)
+		}
+		ev := notify.JobTerminalEvent{
+			JobID:       jobID,
+			Status:      status,
+			Reason:      reason,
+			CompletedAt: time.Now().UTC(),
+		}
+		if job != nil {
+			ev.MatchID = job.MatchID
+			ev.TemplateID = job.TemplateID
+			ev.ShareToken = job.ShareToken
+			ev.HeroCN, ev.KDA = extractJobNotifySummary(job)
+		}
+		s.NotifyDispatcher.DispatchJobTerminal(ev)
+	}
+
+	if s.AnalyticsStore != nil && status == StatusDone {
+		src, serr := s.AnalyticsStore.JobSubmitSource(jobID)
+		if serr != nil || strings.TrimSpace(src) == "" {
+			src = analytics.SourceWeb
+		}
+		var userID, sessionKey, templateID string
+		if job != nil {
+			userID, sessionKey = splitAnalyticsActor(job.UserID)
+			templateID = job.TemplateID
+		}
+		if err := s.AnalyticsStore.RecordServerEvent(analytics.Event{
+			EventName:  analytics.EventJobDone,
+			UserID:     userID,
+			SessionKey: sessionKey,
+			Source:     src,
+			TemplateID: templateID,
+			JobID:      jobID,
+		}); err != nil {
+			s.logger().Warn("record job_done analytics event failed", "job_id", jobID, "error", err)
+		}
+	}
+}
+
+func (s *Server) recordJobSubmitEvent(r *http.Request, job *Job) {
+	if s == nil || s.AnalyticsStore == nil || job == nil {
+		return
+	}
+	userID, sessionKey := splitAnalyticsActor(job.UserID)
+	if userID == "" && sessionKey == "" && r != nil {
+		id := auth.IdentityFromContext(r.Context())
+		if id.Authenticated && id.User != nil && strings.TrimSpace(id.User.ID) != "" {
+			userID = strings.TrimSpace(id.User.ID)
+		} else if gid := strings.TrimSpace(id.GuestID); gid != "" {
+			sessionKey = "guest:" + gid
+		}
+	}
+	if err := s.AnalyticsStore.RecordServerEvent(analytics.Event{
+		EventName:  analytics.EventJobSubmit,
+		UserID:     userID,
+		SessionKey: sessionKey,
+		Source:     resolveAnalyticsSource(r),
+		TemplateID: job.TemplateID,
+		JobID:      job.ID,
+		Meta: map[string]any{
+			"match_id":     job.MatchID,
+			"cost_credits": job.CostCredits,
+		},
+	}); err != nil {
+		s.logger().Warn("record job_submit analytics event failed", "job_id", job.ID, "error", err)
+	}
+}
+
+func resolveAnalyticsSource(r *http.Request) string {
+	if r == nil {
+		return analytics.SourceWeb
+	}
+	src := strings.ToLower(strings.TrimSpace(r.Header.Get("X-DM-Source")))
+	if analytics.IsValidSource(src) {
+		return src
+	}
+	return analytics.SourceWeb
+}
+
+func splitAnalyticsActor(ownerKey string) (userID, sessionKey string) {
+	owner := strings.TrimSpace(ownerKey)
+	if owner == "" {
+		return "", ""
+	}
+	if strings.HasPrefix(owner, "guest:") {
+		return "", owner
+	}
+	return owner, ""
+}
+
+func extractJobNotifySummary(job *Job) (heroCN, kda string) {
+	if job == nil || job.Highlights == nil {
+		return "", ""
+	}
+	h := job.Highlights
+	heroCN = strings.TrimSpace(h.HeroCN)
+	if heroCN == "" {
+		heroCN = strings.TrimSpace(h.HeroName)
+	}
+	if h.Kills > 0 || h.Deaths > 0 || h.Assists > 0 {
+		kda = fmt.Sprintf("%d/%d/%d", h.Kills, h.Deaths, h.Assists)
+	}
+	return heroCN, kda
 }
 
 // toAnalyzerCustomClips 将任务选项中的自定义时间段映射为 analyzer.CustomClipInput，

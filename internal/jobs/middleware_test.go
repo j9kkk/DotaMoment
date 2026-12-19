@@ -233,6 +233,56 @@ func TestRateLimiterReadWriteTiersAndRetryAfter(t *testing.T) {
 	}
 }
 
+func TestRateLimiterAnalyticsEventsUsesReadTier(t *testing.T) {
+	if got := classifyRateLimitTier(http.MethodPost, "/api/analytics/events"); got != tierRead {
+		t.Fatalf("POST /api/analytics/events expected tierRead (%d), got %d", tierRead, got)
+	}
+	if got := classifyRateLimitTier(http.MethodPost, "/api/jobs"); got != tierWrite {
+		t.Fatalf("POST /api/jobs expected tierWrite (%d), got %d", tierWrite, got)
+	}
+
+	now := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
+	rl := NewRateLimiter(RateLimitConfig{
+		Enabled:    true,
+		ReadRPM:    120,
+		ReadBurst:  4,
+		WriteRPM:   20,
+		WriteBurst: 1,
+	})
+	rl.nowFunc = func() time.Time { return now }
+
+	okHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusAccepted)
+	})
+	h := rl.Middleware(okHandler)
+
+	doReq := func(method, path string) int {
+		req := httptest.NewRequest(method, path, nil)
+		req.RemoteAddr = "198.51.100.42:12345"
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec.Code
+	}
+
+	// 1. 先打满 WriteBurst=1，确认写桶已满。
+	if code := doReq(http.MethodPost, "/api/jobs"); code != http.StatusAccepted {
+		t.Fatalf("first write expected 202, got %d", code)
+	}
+	if code := doReq(http.MethodPost, "/api/jobs"); code != http.StatusTooManyRequests {
+		t.Fatalf("second write expected 429, got %d", code)
+	}
+
+	// 2. 写桶耗尽后，POST /api/analytics/events 仍可使用完整 ReadBurst=4 放行，第 5 次触发读限流 429。
+	for i := 0; i < 4; i++ {
+		if code := doReq(http.MethodPost, "/api/analytics/events"); code != http.StatusAccepted {
+			t.Fatalf("analytics beacon #%d expected 202 via tierRead, got %d", i+1, code)
+		}
+	}
+	if code := doReq(http.MethodPost, "/api/analytics/events"); code != http.StatusTooManyRequests {
+		t.Fatalf("analytics beacon #5 expected 429 after exhausting tierRead, got %d", code)
+	}
+}
+
 func TestRateLimiterBucketCapEvictionAndConcurrency(t *testing.T) {
 	rl := NewRateLimiter(RateLimitConfig{
 		Enabled:    true,

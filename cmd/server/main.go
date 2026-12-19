@@ -15,9 +15,11 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/j9kkk/dotamoment/internal/analytics"
 	"github.com/j9kkk/dotamoment/internal/auth"
 	"github.com/j9kkk/dotamoment/internal/billing"
 	"github.com/j9kkk/dotamoment/internal/jobs"
+	"github.com/j9kkk/dotamoment/internal/notify"
 	"github.com/j9kkk/dotamoment/internal/obs"
 	"github.com/j9kkk/dotamoment/internal/payment"
 	"github.com/j9kkk/dotamoment/internal/replay"
@@ -71,6 +73,29 @@ func main() {
 	payGateway, err := payment.NewGateway(payCfg)
 	if err != nil {
 		logger.Error("init payment gateway failed", "provider", payCfg.Provider, "error", err)
+		os.Exit(1)
+	}
+
+	// Phase 3: 共享单写连接 jobs.db 初始化微信订阅消息推送、内容安全审核与漏斗埋点。
+	notifyCfg := notify.ConfigFromEnv()
+	notifyStore, err := notify.NewStore(store.DB())
+	if err != nil {
+		logger.Error("init notify store failed", "error", err)
+		os.Exit(1)
+	}
+	notifyTM := notify.NewTokenManager(
+		notifyCfg.MPAppID,
+		notifyCfg.MPAppSecret,
+		notify.WithBaseURL(notifyCfg.EffectiveWeChatAPIBaseURL()),
+	)
+	notifySender := notify.NewSender(notifyCfg, notifyTM, logger)
+	notifyDispatcher := notify.NewDispatcher(notifyStore, notifySender, notifyCfg, logger)
+	moderator := notify.NewModerator(notifyCfg, notifyTM, logger)
+
+	analyticsCfg := analytics.ConfigFromEnv()
+	analyticsStore, err := analytics.NewStore(store.DB(), analyticsCfg)
+	if err != nil {
+		logger.Error("init analytics store failed", "error", err)
 		os.Exit(1)
 	}
 
@@ -146,9 +171,11 @@ func main() {
 	// Phase 2 账号、计费、支付与管理后台处理器装配（AUTH_ENABLED=0 时仍暴露 /api/auth/me 与 /api/billing/estimate 兼容前端）。
 	authMiddleware := auth.NewMiddleware(authStore, authCfg)
 	authHandlers := auth.NewHandlers(authStore, authCfg, auth.HandlerDeps{
-		PaymentProvider: payGateway.Name(),
-		RewardInviter:   pricingCfg.ReferralInviterCredits,
-		RewardInvitee:   pricingCfg.ReferralInviteeCredits,
+		PaymentProvider:     payGateway.Name(),
+		NotifyProvider:      notifyDispatcher.Provider(),
+		SubscribeTemplateID: notifyDispatcher.DefaultTemplateID(),
+		RewardInviter:       pricingCfg.ReferralInviterCredits,
+		RewardInvitee:       pricingCfg.ReferralInviteeCredits,
 		GetBillingSummary: func(userID string) (*auth.BillingSummary, error) {
 			acc, err := billingStore.GetAccount(userID)
 			if err != nil {
@@ -166,6 +193,22 @@ func main() {
 		},
 		OnNewUser: func(ctx context.Context, userID string) error {
 			return billingStore.GrantSignupBonus(userID)
+		},
+		OnUserRegistered: func(ctx context.Context, userID, clientType string) {
+			src := analytics.SourceWeb
+			if clientType == auth.ClientTypeMiniprogram {
+				src = analytics.SourceMiniprogram
+			}
+			if err := analyticsStore.RecordServerEvent(analytics.Event{
+				EventName: analytics.EventRegister,
+				UserID:    userID,
+				Source:    src,
+				Meta: map[string]any{
+					"client_type": clientType,
+				},
+			}); err != nil {
+				logger.Warn("record register analytics event failed", "user_id", userID, "error", err)
+			}
 		},
 		GrantDevCredits: func(ctx context.Context, userID string, credits int, idemKey string) error {
 			return billingStore.Grant(userID, credits, billing.LedgerKindAdminAdjust, billing.RefTypeSignup, userID, idemKey, "开发模式初始积分")
@@ -205,6 +248,33 @@ func main() {
 		payCfg,
 	)
 	paySvc.SetLogger(logger)
+	paySvc.SetOnOrderPaid(func(order *payment.Order) {
+		if order == nil {
+			return
+		}
+		src := analytics.SourceWeb
+		if strings.EqualFold(strings.TrimSpace(order.Channel), payment.ChannelJSAPI) {
+			src = analytics.SourceMiniprogram
+		}
+		tplID, terr := analyticsStore.LastSubmitTemplateForUser(order.UserID)
+		if terr != nil {
+			logger.Warn("lookup last submit template for paid order failed", "order_no", order.OrderNo, "user_id", order.UserID, "error", terr)
+		}
+		if err := analyticsStore.RecordServerEvent(analytics.Event{
+			EventName:  analytics.EventOrderPaid,
+			UserID:     order.UserID,
+			Source:     src,
+			TemplateID: tplID,
+			Meta: map[string]any{
+				"order_no":   order.OrderNo,
+				"sku":        order.SKU,
+				"amount_fen": order.AmountFen,
+				"channel":    order.Channel,
+			},
+		}); err != nil {
+			logger.Warn("record order_paid analytics event failed", "order_no", order.OrderNo, "error", err)
+		}
+	})
 	payHandlers := payment.NewHandlers(paySvc, idAdapter)
 	adminBackend := &adminBackendAdapter{
 		jobStore:           store,
@@ -214,6 +284,8 @@ func main() {
 		workerOfflineAfter: workerOfflineAfter,
 	}
 	adminHandlers := payment.NewAdminHandlers(adminBackend, payStore, idAdapter, authCfg.Enabled, adminDevOpen)
+	notifyHandlers := notify.NewHandlers(notifyStore, notifyJobLookupAdapter{store: store}, notifyIdentityAdapter{}, notifyCfg)
+	analyticsHandlers := analytics.NewHandlers(analyticsStore, analyticsIdentityAdapter{}, authCfg.Enabled, adminDevOpen)
 
 	srv.AuthEnabled = authCfg.Enabled
 	srv.AuthMiddleware = authMiddleware
@@ -224,6 +296,11 @@ func main() {
 	srv.BillingHandlers = billingHandlers
 	srv.PaymentHandlers = payHandlers
 	srv.AdminHandlers = adminHandlers
+	srv.Moderator = moderator
+	srv.NotifyHandlers = notifyHandlers
+	srv.NotifyDispatcher = notifyDispatcher
+	srv.AnalyticsStore = analyticsStore
+	srv.AnalyticsHandlers = analyticsHandlers
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
@@ -269,6 +346,7 @@ func main() {
 	reaper.SetWorkerRegistry(workers)
 	reaper.SetAlerter(alerter)
 	reaper.SetLogger(logger)
+	reaper.SetOnJobFailed(srv.OnJobTerminalFailed)
 	bgWG.Add(1)
 	go func() {
 		defer bgWG.Done()
@@ -315,6 +393,13 @@ func main() {
 		paySvc.StartReconciler(ctx)
 	}()
 
+	// Phase 3: 启动后台过期埋点定期清理协程，随 ctx 取消优雅退出。
+	bgWG.Add(1)
+	go func() {
+		defer bgWG.Done()
+		analyticsStore.StartPruner(ctx, logger)
+	}()
+
 	httpSrv := &http.Server{
 		Addr:              listenAddr,
 		Handler:           srv.Handler(),
@@ -330,6 +415,10 @@ func main() {
 			"auth_enabled", authCfg.Enabled,
 			"dev_login_enabled", authCfg.DevLoginEnabled,
 			"payment_provider", payGateway.Name(),
+			"notify_provider", notifyDispatcher.Provider(),
+			"moderation_enabled", notifyCfg.ModerationEnabled,
+			"wechat_msg_sec_check", notifyCfg.WeChatMsgSecCheck,
+			"analytics_retention_days", analyticsCfg.RetentionDays,
 			"spa_embedded", srv.WebFS != nil,
 			"worker_auth_enabled", workerToken != "",
 			"rate_limit_enabled", rateCfg.Enabled,
@@ -348,6 +437,7 @@ func main() {
 	case err := <-errCh:
 		stop()
 		bgWG.Wait()
+		notifyDispatcher.Close()
 		alerter.Wait()
 		if err != nil {
 			logger.Error("http server exited with error", "error", err)
@@ -361,6 +451,7 @@ func main() {
 			logger.Warn("http server shutdown error", "error", err)
 		}
 		bgWG.Wait()
+		notifyDispatcher.Close()
 		alerter.Wait()
 	}
 }
@@ -463,6 +554,56 @@ func (paymentIdentityAdapter) Caller(r *http.Request) payment.CallerInfo {
 		MPOpenID:      id.User.WeChatMPOpenID,
 		Authenticated: true,
 	}
+}
+
+type notifyIdentityAdapter struct{}
+
+func (notifyIdentityAdapter) Caller(r *http.Request) notify.CallerInfo {
+	id := auth.IdentityFromContext(r.Context())
+	if !id.Authenticated || id.User == nil {
+		return notify.CallerInfo{}
+	}
+	return notify.CallerInfo{
+		UserID:        id.User.ID,
+		Role:          id.User.Role,
+		MPOpenID:      id.User.WeChatMPOpenID,
+		Authenticated: true,
+	}
+}
+
+type notifyJobLookupAdapter struct {
+	store *jobs.Store
+}
+
+func (a notifyJobLookupAdapter) GetJobSummary(jobID string) (*notify.JobSummary, error) {
+	job, err := a.store.Get(jobID)
+	if err != nil {
+		if errors.Is(err, jobs.ErrNotFound) {
+			return nil, notify.ErrJobNotFound
+		}
+		return nil, err
+	}
+	return &notify.JobSummary{
+		JobID:      job.ID,
+		UserID:     job.UserID,
+		Status:     job.Status,
+		ShareToken: job.ShareToken,
+	}, nil
+}
+
+type analyticsIdentityAdapter struct{}
+
+func (analyticsIdentityAdapter) Caller(r *http.Request) analytics.CallerInfo {
+	id := auth.IdentityFromContext(r.Context())
+	info := analytics.CallerInfo{
+		GuestID:       id.GuestID,
+		Authenticated: id.Authenticated && id.User != nil,
+	}
+	if id.Authenticated && id.User != nil {
+		info.UserID = id.User.ID
+		info.Role = id.User.Role
+	}
+	return info
 }
 
 type adminBackendAdapter struct {

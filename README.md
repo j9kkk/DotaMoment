@@ -179,6 +179,7 @@ audio:
 | [`docs/product-strategy.md`](docs/product-strategy.md) | 产品化演进战略目标、现状断层诊断、五阶段开发计划（`v0.3-alpha → v1.0`）与风险预案 |
 | [`docs/phase1-spec.md`](docs/phase1-spec.md) | Phase 1（`v0.3-alpha`）公测安全底座与单机生产稳态细化技术方案与验收标准 |
 | [`docs/phase2-spec.md`](docs/phase2-spec.md) | Phase 2（`v0.3-beta`）账号体系、积分/月卡变现闭环与 React 前端重构细化技术方案与验收标准 |
+| [`docs/phase3-spec.md`](docs/phase3-spec.md) | Phase 3（`v0.3 GA`）原生微信小程序裂变入口、微信订阅消息推送、内容安全与转化漏斗埋点细化技术方案与验收标准 |
 | [`docs/roadmap.md`](docs/roadmap.md) | 商业化战略定稿、双客群定价框架与 `v0.2 → v0.4` 产品演进路线图 |
 | [`docs/viral-templates-research.md`](docs/viral-templates-research.md) | Dota 2 爆款视频拆解、开源工具调研与爆款模板复刻方案 |
 | [`docs/templates.md`](docs/templates.md) | 声明式模板包 schema、校验规则、文本占位符、合成管线与扩展示例 |

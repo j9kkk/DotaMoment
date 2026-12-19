@@ -379,8 +379,59 @@ class FilterPlanTests(unittest.TestCase):
             # Path traversal attempt degrades safely to None
             with self.assertLogs("compositor", level="WARNING"):
                 self.assertIsNone(resolve_bgm_path(t, "../secret"))
+            # Template default BGM preset ID resolves from _assets/bgm/
+            t_preset = dataclasses.replace(
+                self.t16,
+                directory=os.path.join(tmp, "cinema-combat-16x9"),
+                audio=dataclasses.replace(self.t16.audio, bgm_file="epic"),
+            )
+            self.assertEqual(resolve_bgm_path(t_preset, None), epic_mp3)
+            self.assertIsNone(resolve_bgm_path(t_preset, "none"))
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_viral_templates_filtergraph_effects_and_animations(self):
+        root = templates.default_templates_dir()
+
+        # 1. Phonk 9:16: 0s hook (no intro), phonk_dark grade, vignette, chromashift,
+        #    white clip flash, impact shake, dimmed blur bg, slide-in badge, progress bar, afade
+        ph = templates.load_template("phonk-montage-9x16", root)
+        plan_ph = self._plan(ph, durations=(4.0, 4.0), intro_png=None, headline_png="/tmp/hl.png")
+        # 4.0 + 4.0 + 1.5 - 2 * 0.22 = 9.06
+        self.assertAlmostEqual(plan_ph.expected_duration, 9.06, places=3)
+        self.assertEqual(plan_ph.headline_window, (0.0, 7.67))
+        g_ph = plan_ph.graph
+        self.assertIn("colorbalance=", g_ph)
+        self.assertIn("vignette=angle=PI/", g_ph)
+        self.assertIn("format=yuv420p,chromashift=cbh=8:crh=-8", g_ph)
+        self.assertIn("fade=t=in:st=0:d=0.090:color=white", g_ph)
+        self.assertIn("scale=1104:1944:flags=bilinear", g_ph)
+        self.assertIn("sin(t*55)", g_ph)
+        self.assertIn("eq=brightness=-0.30:saturation=0.80", g_ph)
+        self.assertIn("pow(max(0\\,1-(t-0.000)/0.280)\\,3)", g_ph)
+        self.assertIn("color=c=0xff1e56:s=1080x6:r=60", g_ph)
+        self.assertIn("afade=t=in:st=0:d=0.300", g_ph)
+
+        # 2. Douyin Viral 9:16: 0s hook, vivid_esports grade, fadewhite transition,
+        #    no rgb_glitch/shake, gold progress bar
+        dy = templates.load_template("douyin-viral-9x16", root)
+        plan_dy = self._plan(dy, durations=(4.0, 4.0), intro_png=None, headline_png="/tmp/hl.png")
+        g_dy = plan_dy.graph
+        self.assertIn("xfade=transition=fadewhite:duration=0.250", g_dy)
+        self.assertIn("eq=contrast=1.08:saturation=1.22", g_dy)
+        self.assertIn("fade=t=in:st=0:d=0.100:color=white", g_dy)
+        self.assertNotIn("chromashift", g_dy)
+        self.assertNotIn("sin(t*55)", g_dy)
+        self.assertIn("color=c=0xffbe0b:s=1080x6:r=60", g_dy)
+
+        # 3. Bilibili Esports 16:9: 1.8s intro + smoothleft + cinematic_gold + top_left slide_in
+        bili = templates.load_template("bilibili-esports-16x9", root)
+        plan_bili = self._plan(bili, durations=(4.0, 4.0))
+        g_bili = plan_bili.graph
+        self.assertIn("xfade=transition=smoothleft:duration=0.350", g_bili)
+        self.assertIn("colorbalance=", g_bili)
+        self.assertIn("color=c=0xf59e0b:s=1920x6:r=60", g_bili)
+        self.assertIn("x='(56)-180*pow(max(0\\,1-(t-", g_bili)
 
 
 @unittest.skipUnless(HAVE_PIL, "Pillow not installed")
@@ -458,6 +509,36 @@ class PillowAssetTests(unittest.TestCase):
         bot_band = hl.crop((0, int(tdouyin.height * 0.78), tdouyin.width, tdouyin.height))
         self.assertGreater(sum(1 for px in top_band.getdata() if px[3] > 200), 500)
         self.assertGreater(sum(1 for px in bot_band.getdata() if px[3] > 200), 500)
+
+    def test_viral_templates_pillow_assets_render_cleanly(self):
+        root = templates.default_templates_dir()
+        ctx = card_context({
+            "hero_name": "npc_dota_hero_antimage",
+            "match_id": 9115058345,
+            "kills": 18, "deaths": 2, "assists": 11, "win": True,
+        }, 2, render_options={"custom_tag": "抖音@DotaMoment"})
+        for tid in ("douyin-viral-9x16", "phonk-montage-9x16", "bilibili-esports-16x9"):
+            tpl = templates.load_template(tid, root)
+            out_dir = os.path.join(self.tmp, tid)
+            assets = compositor.prepare_assets(tpl, ["ULTRA KILL", "RAMPAGE"], ctx, out_dir)
+            self.assertEqual(len(assets["badges"]), 2)
+            for bp in assets["badges"]:
+                with Image.open(bp) as bimg:
+                    self.assertEqual(bimg.mode, "RGBA")
+                    self.assertGreater(bimg.width, 160)
+            if tpl.outro.enabled:
+                with Image.open(assets["outro"]) as oimg:
+                    self.assertEqual(oimg.size, (tpl.width, tpl.height))
+                    self.assertEqual(oimg.mode, "RGB")
+            if tpl.headline.enabled:
+                with Image.open(assets["headline"]) as himg:
+                    self.assertEqual(himg.size, (tpl.width, tpl.height))
+                    self.assertEqual(himg.mode, "RGBA")
+                    _x0, fy0, _x1, fy1 = compositor._fg_band_rect(tpl)
+                    # Gameplay interior must stay 100% transparent
+                    inner = himg.crop((0, fy0 + 2, tpl.width, fy1 - 2))
+                    self.assertEqual(max(px[3] for px in inner.getdata()), 0,
+                                     "%s 中间对局区必须完全透明" % tid)
 
 
 @unittest.skipUnless(HAVE_FFMPEG and HAVE_PIL, "ffmpeg/ffprobe or Pillow not installed")

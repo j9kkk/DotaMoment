@@ -1,0 +1,78 @@
+id: phonk-montage-9x16
+name: "Phonk 暗黑踩点 (9:16)"
+description: "复刻 TikTok/B站 百万播放 Phonk Edit：0秒开秀 + 暗黑高饱和青红调色 + 强暗角 + 切段闪白/RGB色差/微距震动三件套 + 赛博重影斜切连杀印章 + 绯红进度条。"
+aspect: "9:16"
+width: 1080
+height: 1920
+fps: 60
+is_default: false
+
+layout:
+  mode: blur_pad
+  crop_width_ratio: 0.64
+  blur_sigma: 34
+  fg_y_ratio: 0.45
+
+intro:
+  enabled: false
+  duration_sec: 0
+
+outro:
+  enabled: true
+  duration_sec: 1.5
+  title_template: "{hero_cn} // GG"
+  subtitle_template: "{kda} · MATCH {match_id}"
+  style: phonk_dark
+  show_hero_portrait: true
+  cta_text: "DOTAMOMENT · 下一把继续杀穿"
+
+transition:
+  type: fadeblack
+  duration_sec: 0.22
+
+badge:
+  enabled: true
+  position: top_left
+  margin_x: 32
+  margin_y: 446
+  accent_color: "#ff1e56"
+  style: phonk_slash
+  animate: slide_in
+  bilingual: true
+
+audio:
+  bgm_file: ""
+  bgm_volume: 0.36
+  duck_game_volume: 0.78
+
+watermark:
+  enabled: false
+  text: "DotaMoment"
+  position: bottom_left
+  margin_x: 48
+  margin_y: 88
+  opacity: 0.58
+
+headline:
+  enabled: true
+  top_title_template: "{hero_cn} // 杀穿全场"
+  top_subtitle_template: "{result_cn} · {kda} · {clip_count} 段高光"
+  bottom_stats_template: "{hero_name} · KDA {kda} · MATCH {match_id}"
+  accent_color: "#ff1e56"
+  secondary_color: "#00f5d4"
+  style: phonk_cyber
+  show_hero_portrait: true
+  cta_text: "高燃混剪 · 点赞收藏下一波"
+
+effects:
+  color_grade: phonk_dark
+  vignette: 0.45
+  clip_flash: white
+  clip_flash_sec: 0.09
+  rgb_glitch: true
+  impact_shake: true
+  bg_dim: 0.30
+  fg_frame: true
+  progress_bar: true
+  progress_bar_color: "#ff1e56"
+  audio_fade_sec: 0.30

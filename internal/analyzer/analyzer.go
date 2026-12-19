@@ -412,10 +412,17 @@ func ParseFile(path string, opts Options) (*Highlights, error) {
 	}
 
 	var killSecs []float64
+	var primaryKeyEvents []KeyEvent
 	for _, k := range kills {
 		// comma-ok：playerOf 缺失时零值 0 会与「天辉 1 号位」撞车。
 		if idx, ok := playerOf[k.attacker]; ok && idx == target.index {
-			killSecs = append(killSecs, toSec(k.tick))
+			sec := toSec(k.tick)
+			killSecs = append(killSecs, sec)
+			primaryKeyEvents = append(primaryKeyEvents, KeyEvent{
+				Sec:    round2(sec),
+				Type:   "kill",
+				Target: k.target,
+			})
 		}
 	}
 	sort.Float64s(killSecs)
@@ -442,6 +449,17 @@ func ParseFile(path string, opts Options) (*Highlights, error) {
 	killsCount, deathsCount, assistsCount := resolvePlayerKDA(target, len(killSecs), len(realDeathSecs), combatAssists)
 	winPtr := resolveWin(gameWinner, target.team)
 	durationSec := resolveMatchDurationSec(gameStartTick, postGameTick, gotPostGame, playbackTicks, lastTick, tickRate)
+
+	var assistKeyEvents []KeyEvent
+	for _, ed := range enemyDeaths {
+		if ed.TargetParticipated && !ed.TargetKilled {
+			assistKeyEvents = append(assistKeyEvents, KeyEvent{
+				Sec:    round2(ed.Sec),
+				Type:   "assist",
+				Target: ed.Victim,
+			})
+		}
+	}
 
 	var clips []Clip
 	if len(opts.CustomClips) > 0 {
@@ -471,9 +489,14 @@ func ParseFile(path string, opts Options) (*Highlights, error) {
 		for _, ag := range aegises {
 			aegisPts = append(aegisPts, AegisPoint{Sec: ag.sec, P1: ag.p1})
 		}
-		events = append(events, AegisSnatchEvents(roshanPts, aegisPts, target.index, int(target.team), roshanToAegisWindow)...)
+		aegisEvents := AegisSnatchEvents(roshanPts, aegisPts, target.index, int(target.team), roshanToAegisWindow)
+		events = append(events, aegisEvents...)
+		for _, ae := range aegisEvents {
+			primaryKeyEvents = append(primaryKeyEvents, KeyEvent{Sec: round2(ae.StartSec), Type: TypeAegisSnatch})
+		}
 
 		// 团战：18 秒窗口内敌方至少阵亡 3 名英雄且目标玩家参与 >= 2 次击杀/助攻。
+		// 其中含主角直接击杀的团战作为主高光，纯助攻团战作为辅助位兜底。
 		events = append(events, TeamfightEvents(enemyDeaths)...)
 
 		// 超神 / 终结敌方超神：连续击杀未阵亡达到 9 杀，或终结敌方 >= 9 杀连杀。
@@ -481,11 +504,15 @@ func ParseFile(path string, opts Options) (*Highlights, error) {
 		shutdowns := targetKillstreakRecords(endKillstreaks, playerOf, target.index, toSec)
 		events = append(events, GodlikeEvents(killSecs, realDeathSecs, engineStreaks, shutdowns)...)
 
-		// 双杀兜底候选：BuildClips 仅在高分片段（Score >= 45）少于 2 段时择优保留。
+		// 双杀：主角直接连杀，优先级高于普通团战。
 		events = append(events, targetDoubleKillEvents(multi, playerOf, target.index, toSec, killSecs, deathSecs)...)
+
+		// 单杀兜底：主角零散单杀（1-kill 链），仅当高分片段不足 2 段时优先于纯助攻团战补足。
+		events = append(events, SoloKillEvents(killSecs, deathSecs)...)
 
 		clips = BuildClips(events, tickRate, gameStartTick)
 	}
+	AttachKeyEvents(clips, primaryKeyEvents, assistKeyEvents)
 
 	if opts.Progress != nil {
 		opts.Progress(StageDetecting, 100)
@@ -636,6 +663,7 @@ func extractEnemyDeathsAndAssists(
 			Sec:                dSec,
 			Victim:             d.victim,
 			TargetParticipated: isKill || isAssist,
+			TargetKilled:       isKill,
 		})
 	}
 	return enemyDeaths, combatAssists

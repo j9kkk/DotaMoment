@@ -1,5 +1,6 @@
 """Unit tests for renderer/heroes.py: Chinese hero names, KDA and result formatting."""
 import os
+import re
 import sys
 import unittest
 from dataclasses import dataclass
@@ -53,6 +54,8 @@ class HeroCNTests(unittest.TestCase):
             "npc_dota_hero_muerta": "琼英碧灵",
             "npc_dota_hero_ringmaster": "百戏大王",
             "npc_dota_hero_kez": "凯",
+            "npc_dota_hero_bex": "贝格和波格",
+            "npc_dota_hero_largo": "朗戈",
         }
         for npc, expected in cases.items():
             self.assertEqual(hero_cn(npc), expected, npc)
@@ -96,6 +99,65 @@ class FormatStatsTests(unittest.TestCase):
         self.assertEqual(format_result_cn(_DummyMeta(win=True)), "胜利")
         self.assertEqual(format_result_cn(_DummyMeta(win=False)), "惜败")
         self.assertEqual(format_result_cn(_DummyMeta(win=None)), "")
+
+    def test_hero_slug_clip_label_cn_and_portrait_lookup(self):
+        self.assertEqual(heroes.hero_slug("npc_dota_hero_antimage"), "antimage")
+        self.assertEqual(heroes.hero_slug("zeus"), "zuus")
+        self.assertEqual(heroes.hero_slug("shadow_fiend"), "nevermore")
+        self.assertEqual(heroes.hero_slug(""), "")
+
+        self.assertEqual(heroes.clip_label_cn("RAMPAGE"), "五杀暴走")
+        self.assertEqual(heroes.clip_label_cn("ULTRA KILL"), "四杀狂飙")
+        self.assertEqual(heroes.clip_label_cn("HERO KILL"), "精准单杀")
+        self.assertEqual(heroes.clip_label_cn("solo_kill"), "精准单杀")
+        self.assertEqual(heroes.clip_label_cn("aegis_snatch"), "极限抢盾")
+        self.assertEqual(heroes.clip_label_cn("自定义标签"), "自定义标签")
+        self.assertEqual(heroes.clip_label_cn(""), "高光时刻")
+
+        self.assertEqual(heroes.extract_kda_tuple({"kills": 18, "deaths": 2, "assists": 11}), (18, 2, 11))
+        self.assertEqual(heroes.extract_kda_tuple({"kills": 5}), (5, 0, 0))
+        self.assertIsNone(heroes.extract_kda_tuple({}))
+
+        import templates as tpl_mod
+        portrait = heroes.find_hero_portrait("npc_dota_hero_antimage", tpl_mod.default_templates_dir())
+        self.assertIsNotNone(portrait)
+        self.assertTrue(portrait.endswith("antimage.png"))
+        self.assertIsNone(heroes.find_hero_portrait("npc_dota_hero_nonexistent_xyz", tpl_mod.default_templates_dir()))
+
+    def test_all_go_heroes_resolve_slug_cn_and_valid_portrait(self):
+        repo_root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+        heroes_go = os.path.join(repo_root, "internal", "analyzer", "heroes.go")
+        if os.path.isfile(heroes_go):
+            with open(heroes_go, "r", encoding="utf-8") as fh:
+                entries = re.findall(r'\{\d+,\s*"(npc_dota_hero_[a-z0-9_]+)",\s*"([^"]+)"\}', fh.read())
+        else:
+            # Inside the renderer container (/opt/renderer), internal/analyzer/heroes.go is not bundled;
+            # validate the complete HERO_CN_MAP roster and all cached portraits with zero skips.
+            entries = [("npc_dota_hero_" + slug, cn) for slug, cn in sorted(HERO_CN_MAP.items())]
+        self.assertGreaterEqual(len(entries), 128)
+
+        import templates as tpl_mod
+        templates_dir = tpl_mod.default_templates_dir()
+        missing_portraits = []
+        broken_portraits = []
+        for npc, expected_cn in entries:
+            slug = heroes.hero_slug(npc)
+            self.assertTrue(slug, npc)
+            self.assertIn(slug, HERO_CN_MAP, npc)
+            self.assertEqual(hero_cn(npc), expected_cn, npc)
+            portrait = heroes.find_hero_portrait(npc, templates_dir)
+            if not portrait:
+                missing_portraits.append(slug)
+                continue
+            self.assertTrue(portrait.endswith(".png"), portrait)
+            size = os.path.getsize(portrait)
+            with open(portrait, "rb") as pfh:
+                header = pfh.read(8)
+            if size < 1024 or header != b"\x89PNG\r\n\x1a\n":
+                broken_portraits.append((slug, size, header))
+
+        self.assertEqual(missing_portraits, [], f"Missing hero portraits: {missing_portraits}")
+        self.assertEqual(broken_portraits, [], f"Broken hero portraits: {broken_portraits}")
 
 
 if __name__ == "__main__":

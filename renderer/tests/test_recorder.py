@@ -131,7 +131,8 @@ class RendererWiringTests(unittest.TestCase):
             r.seek(1234)
             self.assertEqual(attempts["n"], 3)
             self.assertIn("click:965,465", sent)
-            self.assertEqual(sent.count("demo_gototick 1234"), 3)
+            # 3 seek attempts + 1 precision snap-back after wait_in_game succeeds
+            self.assertEqual(sent.count("demo_gototick 1234"), 4)
         finally:
             shutil.rmtree(r.work_dir, ignore_errors=True)
 

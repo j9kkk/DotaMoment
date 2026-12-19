@@ -116,10 +116,31 @@ class Clip:
     end_sec: float
     type: str = ""
     score: float = 0.0
+    key_events: Tuple[Dict, ...] = ()
 
     @property
     def duration(self) -> float:
         return max(MIN_CLIP_SEC, round(self.end_sec - self.start_sec, 3))
+
+    def relative_peak_offsets(self) -> List[float]:
+        """Return clip-relative seconds of key hero events (kills/aegis prioritized)."""
+        primary: List[float] = []
+        fallback: List[float] = []
+        for ev in self.key_events:
+            if not isinstance(ev, dict):
+                continue
+            try:
+                sec = float(ev["sec"])
+            except (KeyError, TypeError, ValueError):
+                continue
+            rel = round(sec - self.start_sec, 3)
+            if rel < 0.0:
+                continue
+            if str(ev.get("type") or "") == "assist":
+                fallback.append(rel)
+            else:
+                primary.append(rel)
+        return sorted(primary) if primary else sorted(fallback)
 
 
 @dataclass(frozen=True)
@@ -185,6 +206,18 @@ def parse_highlights(payload: Dict) -> "tuple[List[Clip], int, int]":
     clips: List[Clip] = []
     for raw in payload.get("clips") or []:
         try:
+            raw_ke = raw.get("key_events")
+            key_events: List[Dict] = []
+            if isinstance(raw_ke, list):
+                for item in raw_ke:
+                    if isinstance(item, dict) and "sec" in item:
+                        try:
+                            ke = {"sec": float(item["sec"]), "type": str(item.get("type") or "kill")}
+                            if item.get("target"):
+                                ke["target"] = str(item["target"])
+                            key_events.append(ke)
+                        except (TypeError, ValueError):
+                            continue
             clip = Clip(
                 id=str(raw.get("id") or "clip-%d" % (len(clips) + 1)),
                 label=str(raw.get("label") or raw.get("type") or "HIGHLIGHT"),
@@ -194,6 +227,7 @@ def parse_highlights(payload: Dict) -> "tuple[List[Clip], int, int]":
                 end_sec=float(raw["end_sec"]),
                 type=str(raw.get("type") or ""),
                 score=float(raw.get("score") or 0),
+                key_events=tuple(key_events),
             )
         except (KeyError, TypeError, ValueError) as exc:
             raise ValueError("高光片段缺少必需字段: %s (%r)" % (exc, raw)) from exc
@@ -541,11 +575,13 @@ class ReplayRenderer:
         prev = 0
         while time.monotonic() < deadline:
             size = self._in_game_frame()
-            if prev and size and max(prev, size) >= floor \
-                    and abs(prev - size) <= max(8192, size // 50):
+            # Two consecutive frames above the in-game PNG floor suffice; using a
+            # tight 2% size-diff check stalled for 10+ seconds during teamfight
+            # spell explosions while the unpaused replay drifted far past seek_tick.
+            if prev >= floor and size >= floor:
                 return size
             prev = size
-            time.sleep(0.7)
+            time.sleep(0.5)
         raise RuntimeError("回放画面未进入对局（最后一帧 %d 字节）" % prev)
 
     def seek(self, tick: int, attempts: int = 8) -> None:
@@ -555,30 +591,38 @@ class ReplayRenderer:
         still booting, and a *paused* demo keeps painting the pre-game draft HUD
         even after the skip lands (`Demo Skipping finished at tick N` in
         console.log). So: keep the demo playing while jumping, poll the captured
-        frame until it is in-game footage, then freeze it for the capture.
+        frame until it is in-game footage, then snap back to ``tick`` and freeze
+        immediately so ``wait_in_game`` polling never introduces multi-second
+        clock drift between ``clip.start_sec`` and ``clip-XX.mp4`` ``t=0``.
         """
         if self._vc is None:
             raise RuntimeError("VConsole2 未连接")
+        target_tick = max(0, int(tick))
         last_err: Optional[str] = None
         for attempt in range(1, attempts + 1):
             self._vc.send_all(["demo_timescale 1", "demo_resume"])
             time.sleep(0.2)
-            self._vc.send("demo_gototick %d" % max(0, int(tick)))
+            self._vc.send("demo_gototick %d" % target_tick)
             time.sleep(1.0)
             try:
                 self.wait_in_game(timeout=12.0)
+                # Precision snap-back: wait_in_game ran while unpaused (1.5–12s drift);
+                # now that shaders/in-game HUD are live, snap cleanly back to target_tick
+                # and pause within ~0.35s so clip-XX.mp4 t=0 aligns with clip.start_sec!
+                self._vc.send("demo_gototick %d" % target_tick)
+                time.sleep(0.35)
                 self._vc.send("demo_pause")
-                time.sleep(0.4)
+                time.sleep(0.35)
                 if attempt > 1:
-                    log.info("seek to tick %d succeeded on attempt %d", tick, attempt)
+                    log.info("seek to tick %d succeeded on attempt %d", target_tick, attempt)
                 return
             except RuntimeError as exc:
                 last_err = str(exc)
-                log.info("seek attempt %d/%d for tick %d not in-game yet", attempt, attempts, tick)
+                log.info("seek attempt %d/%d for tick %d not in-game yet", attempt, attempts, target_tick)
                 self._dismiss_broadcaster()
                 time.sleep(1.0)
         raise RuntimeError("无法跳到 tick %d（%d 次尝试仍停在选人/加载画面）: %s"
-                           % (tick, attempts, last_err))
+                           % (target_tick, attempts, last_err))
 
     def record_clip(self, clip: Clip, spectator_index: int, index: int,
                     total: int) -> str:
@@ -600,9 +644,11 @@ class ReplayRenderer:
         log.info("capturing %.2fs -> %s (preroll=%.1fs)", clip.duration, out, preroll_sec)
         # Unpause BEFORE the capture starts: a paused replay paints the big
         # "PLAYBACK PAUSED" banner, and that banner would land in the clip.
+        # Subtract the ~0.35s snap settle already consumed in seek() so t=0 of
+        # the recorded MP4 lands squarely on clip.start_tick (±0.25s).
         if self._vc is not None:
             self._vc.send_all(["demo_timescale 1", "demo_resume"])
-        time.sleep(preroll_sec)
+        time.sleep(max(0.25, preroll_sec - 0.35))
         proc = self.procs.popen(cmd, env=self._env(), stdout=subprocess.PIPE,
                                 stderr=subprocess.STDOUT, text=True)
         try:
@@ -626,7 +672,8 @@ class ReplayRenderer:
     # -- composition -------------------------------------------------------- #
     def compose(self, clip_paths: Sequence[str], labels: Sequence[str], out_path: str,
                 meta: Optional[MatchMeta] = None,
-                render_options: Optional[Dict] = None) -> str:
+                render_options: Optional[Dict] = None,
+                clip_events: Optional[Sequence[Sequence[float]]] = None) -> str:
         """Compose the final MP4 through the declarative template engine."""
         opts = render_options if render_options is not None else self.render_options
         quality = (str(opts.get("quality") or "").strip()
@@ -636,7 +683,7 @@ class ReplayRenderer:
         compositor.compose_template(
             self.template, list(clip_paths), list(labels), out_path,
             meta=meta, work_dir=self.work_dir, quality=quality,
-            render_options=opts, timeout=3600.0)
+            render_options=opts, clip_events=clip_events, timeout=3600.0)
         log.info("compose done: template=%s quality=%s duration=%.2fs -> %s",
                  self.template.id, quality, probe_duration(out_path), out_path)
         return out_path
@@ -717,7 +764,7 @@ class ReplayRenderer:
                 os.fsync(fout.fileno())
             os.replace(tmp, dst)
             published.append(dst)
-            entries.append({
+            entry: Dict = {
                 "id": clip.id,
                 "file": name,
                 "type": clip.type,
@@ -728,7 +775,10 @@ class ReplayRenderer:
                 "end_sec": clip.end_sec,
                 "duration_sec": round(probe_duration(dst), 3),
                 "score": int(clip.score) if float(clip.score).is_integer() else clip.score,
-            })
+            }
+            if clip.key_events:
+                entry["key_events"] = list(clip.key_events)
+            entries.append(entry)
         timeline = {
             "schema_version": TIMELINE_SCHEMA_VERSION,
             "match_id": meta.match_id,
@@ -765,13 +815,16 @@ class ReplayRenderer:
         master_dir = self.master_dir(meta)
         final = os.path.join(self.outputs_dir, "%s.mp4" % job_id)
         labels = [c.label for c in clips]
+        clip_events = [c.relative_peak_offsets() for c in clips]
         recorded: List[str] = []
 
         def _run_compose(paths: Sequence[str]) -> None:
+            kwargs: Dict = {}
             if effective_opts:
-                self.compose(paths, labels, final, meta, render_options=effective_opts)
-            else:
-                self.compose(paths, labels, final, meta)
+                kwargs["render_options"] = effective_opts
+            if any(clip_events):
+                kwargs["clip_events"] = clip_events
+            self.compose(paths, labels, final, meta, **kwargs)
 
         try:
             master_clips = None

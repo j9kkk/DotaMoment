@@ -27,7 +27,10 @@ from typing import Any, Dict, List, Mapping, Optional
 
 import yaml
 
-from heroes import format_kda, format_result_cn, hero_cn, hero_display_name
+from heroes import (
+    extract_kda_tuple, format_kda, format_result_cn, hero_cn,
+    hero_display_name, hero_slug,
+)
 
 DEFAULT_TEMPLATE_ID = "esports-clean-16x9"
 TEMPLATE_FILE = "template.yaml"
@@ -38,15 +41,24 @@ BADGE_POSITIONS = (
     "top_left", "top_right", "top_center",
     "bottom_left", "bottom_right", "bottom_center",
 )
+BADGE_STYLES = ("pill", "esports_banner", "phonk_slash", "douyin_fire")
+BADGE_ANIMATIONS = ("none", "slide_in")
+CARD_STYLES = ("classic", "esports_pro", "phonk_dark")
+HEADLINE_STYLES = ("classic", "douyin_viral", "phonk_cyber")
+COLOR_GRADES = ("none", "vivid_esports", "phonk_dark", "cinematic_gold")
+CLIP_FLASH_MODES = ("none", "white", "black")
 WATERMARK_POSITIONS = (
     "top_left", "top_right", "bottom_left", "bottom_right",
 )
 #: ffmpeg ``xfade`` transition names we accept for ``transition.type``.
 XFADE_TRANSITIONS = (
     "fade", "dissolve", "fadeblack", "fadewhite",
-    "wipeleft", "wiperight", "slideleft", "slideright",
-    "smoothleft", "smoothright", "circleopen", "circleclose",
+    "wipeleft", "wiperight", "wipeup", "wipedown",
+    "slideleft", "slideright", "smoothleft", "smoothright",
+    "circleopen", "circleclose", "hblur", "zoomin",
+    "radial", "pixelize", "diagtl", "diagbr",
 )
+EDITING_MODES = ("none", "combat_fast", "cinema_montage")
 HEX_COLOR_RE = re.compile(r"^#[0-9a-fA-F]{6}$")
 
 
@@ -68,6 +80,9 @@ class Card:
     duration_sec: float
     title_template: str
     subtitle_template: str
+    style: str = "classic"
+    show_hero_portrait: bool = False
+    cta_text: str = ""
 
 
 @dataclass(frozen=True)
@@ -83,6 +98,9 @@ class Badge:
     margin_x: int
     margin_y: int
     accent_color: str
+    style: str = "pill"
+    animate: str = "none"
+    bilingual: bool = False
 
 
 @dataclass(frozen=True)
@@ -109,6 +127,39 @@ class Headline:
     top_subtitle_template: str = ""
     bottom_stats_template: str = ""
     accent_color: str = "#ffb020"
+    style: str = "classic"
+    show_hero_portrait: bool = False
+    cta_text: str = ""
+    secondary_color: str = "#ffffff"
+
+
+@dataclass(frozen=True)
+class Effects:
+    color_grade: str = "none"
+    vignette: float = 0.0
+    clip_flash: str = "none"
+    clip_flash_sec: float = 0.12
+    rgb_glitch: bool = False
+    impact_shake: bool = False
+    bg_dim: float = 0.0
+    fg_frame: bool = False
+    progress_bar: bool = False
+    progress_bar_color: str = ""
+    audio_fade_sec: float = 0.0
+
+
+@dataclass(frozen=True)
+class Editing:
+    mode: str = "none"
+    hook_preview: bool = False
+    trim_dead_air: bool = False
+    speed_ramp: bool = False
+    climax_zoom: float = 1.0
+    climax_shake: bool = False
+    spell_bloom: float = 0.0
+    cinema_bars: float = 0.0
+    impact_sfx: bool = False
+    target_clip_sec: float = 11.0
 
 
 @dataclass(frozen=True)
@@ -130,6 +181,8 @@ class Template:
     directory: str = ""
     watermark: Watermark = Watermark()
     headline: Headline = Headline()
+    effects: Effects = Effects()
+    editing: Editing = Editing()
 
     def bgm_path(self) -> Optional[str]:
         """Absolute BGM path, or ``None`` when the template ships no BGM."""
@@ -293,11 +346,17 @@ def validate_template(data: Any, *, expected_id: Optional[str] = None,
         duration = _number(card_doc, "duration_sec", cw, default=0.0, minimum=0.0, maximum=30.0)
         if enabled and duration <= 0:
             raise _fail(cw, "enabled=true 时 duration_sec 必须大于 0")
+        card_style = _str(card_doc, "style", cw, required=False, default="classic")
+        if card_style not in CARD_STYLES:
+            raise _fail(cw, "style %r 非法（可选 %s）" % (card_style, "/".join(CARD_STYLES)))
         return Card(
             enabled=enabled,
             duration_sec=duration,
             title_template=_str(card_doc, "title_template", cw, required=False),
             subtitle_template=_str(card_doc, "subtitle_template", cw, required=False),
+            style=card_style,
+            show_hero_portrait=_bool(card_doc, "show_hero_portrait", cw, default=False),
+            cta_text=_str(card_doc, "cta_text", cw, required=False, default=""),
         )
 
     intro = _card("intro")
@@ -322,12 +381,21 @@ def validate_template(data: Any, *, expected_id: Optional[str] = None,
     accent = _str(badge_doc, "accent_color", bw, required=False, default="#ffb020")
     if not HEX_COLOR_RE.match(accent):
         raise _fail(bw, "accent_color %r 应为 #RRGGBB" % accent)
+    badge_style = _str(badge_doc, "style", bw, required=False, default="pill")
+    if badge_style not in BADGE_STYLES:
+        raise _fail(bw, "style %r 非法（可选 %s）" % (badge_style, "/".join(BADGE_STYLES)))
+    badge_animate = _str(badge_doc, "animate", bw, required=False, default="none")
+    if badge_animate not in BADGE_ANIMATIONS:
+        raise _fail(bw, "animate %r 非法（可选 %s）" % (badge_animate, "/".join(BADGE_ANIMATIONS)))
     badge = Badge(
         enabled=_bool(badge_doc, "enabled", bw, default=False),
         position=position,
         margin_x=_integer(badge_doc, "margin_x", bw, default=0, minimum=0, maximum=4096),
         margin_y=_integer(badge_doc, "margin_y", bw, default=0, minimum=0, maximum=4096),
         accent_color=accent,
+        style=badge_style,
+        animate=badge_animate,
+        bilingual=_bool(badge_doc, "bilingual", bw, default=False),
     )
 
     aw = "%s.audio" % where
@@ -362,12 +430,72 @@ def validate_template(data: Any, *, expected_id: Optional[str] = None,
         hl_accent = badge.accent_color
     if not HEX_COLOR_RE.match(hl_accent):
         raise _fail(hw, "accent_color %r 应为 #RRGGBB" % hl_accent)
+    hl_style = _str(hl_doc, "style", hw, required=False, default="classic")
+    if hl_style not in HEADLINE_STYLES:
+        raise _fail(hw, "style %r 非法（可选 %s）" % (hl_style, "/".join(HEADLINE_STYLES)))
+    hl_secondary = _str(hl_doc, "secondary_color", hw, required=False, default="#ffffff")
+    if not hl_secondary:
+        hl_secondary = "#ffffff"
+    if not HEX_COLOR_RE.match(hl_secondary):
+        raise _fail(hw, "secondary_color %r 应为 #RRGGBB" % hl_secondary)
     headline = Headline(
         enabled=_bool(hl_doc, "enabled", hw, default=False),
         top_title_template=_str(hl_doc, "top_title_template", hw, required=False, default=""),
         top_subtitle_template=_str(hl_doc, "top_subtitle_template", hw, required=False, default=""),
         bottom_stats_template=_str(hl_doc, "bottom_stats_template", hw, required=False, default=""),
         accent_color=hl_accent,
+        style=hl_style,
+        show_hero_portrait=_bool(hl_doc, "show_hero_portrait", hw, default=False),
+        cta_text=_str(hl_doc, "cta_text", hw, required=False, default=""),
+        secondary_color=hl_secondary,
+    )
+
+    ew = "%s.effects" % where
+    raw_fx = doc.get("effects")
+    fx_doc = _mapping({} if raw_fx is None else raw_fx, ew)
+    color_grade = _str(fx_doc, "color_grade", ew, required=False, default="none")
+    if color_grade not in COLOR_GRADES:
+        raise _fail(ew, "color_grade %r 非法（可选 %s）" % (color_grade, "/".join(COLOR_GRADES)))
+    clip_flash = _str(fx_doc, "clip_flash", ew, required=False, default="none")
+    if clip_flash not in CLIP_FLASH_MODES:
+        raise _fail(ew, "clip_flash %r 非法（可选 %s）" % (clip_flash, "/".join(CLIP_FLASH_MODES)))
+    pb_color = _str(fx_doc, "progress_bar_color", ew, required=False, default="")
+    if pb_color and not HEX_COLOR_RE.match(pb_color):
+        raise _fail(ew, "progress_bar_color %r 应为 #RRGGBB" % pb_color)
+    effects = Effects(
+        color_grade=color_grade,
+        vignette=_number(fx_doc, "vignette", ew, default=0.0, minimum=0.0, maximum=1.0),
+        clip_flash=clip_flash,
+        clip_flash_sec=_number(fx_doc, "clip_flash_sec", ew, default=0.12,
+                               minimum=0.02, maximum=0.5),
+        rgb_glitch=_bool(fx_doc, "rgb_glitch", ew, default=False),
+        impact_shake=_bool(fx_doc, "impact_shake", ew, default=False),
+        bg_dim=_number(fx_doc, "bg_dim", ew, default=0.0, minimum=0.0, maximum=0.7),
+        fg_frame=_bool(fx_doc, "fg_frame", ew, default=False),
+        progress_bar=_bool(fx_doc, "progress_bar", ew, default=False),
+        progress_bar_color=pb_color,
+        audio_fade_sec=_number(fx_doc, "audio_fade_sec", ew, default=0.0,
+                               minimum=0.0, maximum=3.0),
+    )
+
+    edw = "%s.editing" % where
+    raw_ed = doc.get("editing")
+    ed_doc = _mapping({} if raw_ed is None else raw_ed, edw)
+    ed_mode = _str(ed_doc, "mode", edw, required=False, default="none")
+    if ed_mode not in EDITING_MODES:
+        raise _fail(edw, "mode %r 非法（可选 %s）" % (ed_mode, "/".join(EDITING_MODES)))
+    editing = Editing(
+        mode=ed_mode,
+        hook_preview=_bool(ed_doc, "hook_preview", edw, default=False),
+        trim_dead_air=_bool(ed_doc, "trim_dead_air", edw, default=False),
+        speed_ramp=_bool(ed_doc, "speed_ramp", edw, default=False),
+        climax_zoom=_number(ed_doc, "climax_zoom", edw, default=1.0, minimum=1.0, maximum=1.5),
+        climax_shake=_bool(ed_doc, "climax_shake", edw, default=False),
+        spell_bloom=_number(ed_doc, "spell_bloom", edw, default=0.0, minimum=0.0, maximum=0.85),
+        cinema_bars=_number(ed_doc, "cinema_bars", edw, default=0.0, minimum=0.0, maximum=0.20),
+        impact_sfx=_bool(ed_doc, "impact_sfx", edw, default=False),
+        target_clip_sec=_number(ed_doc, "target_clip_sec", edw, default=11.0,
+                                minimum=4.0, maximum=45.0),
     )
 
     return Template(
@@ -375,7 +503,8 @@ def validate_template(data: Any, *, expected_id: Optional[str] = None,
         width=width, height=height, fps=fps, is_default=is_default,
         layout=layout, intro=intro, outro=outro, transition=transition,
         badge=badge, audio=audio, directory=directory,
-        watermark=watermark, headline=headline,
+        watermark=watermark, headline=headline, effects=effects,
+        editing=editing,
     )
 
 
@@ -439,10 +568,17 @@ def build_text_context(meta: Any, clip_count: int,
             opt_tag = str(raw_tag).strip()
     custom_tag = opt_tag or str(meta_tag).strip()
 
+    kda_tuple = extract_kda_tuple(meta)
+    win_val = meta.get("win") if isinstance(meta, Mapping) else getattr(meta, "win", None)
     return {
         "hero_name": hero_en or "DOTA 2",
         "hero_cn": hero_zh or "DOTA 2",
+        "hero_slug": hero_slug(str(hero_raw)),
         "kda": format_kda(meta),
+        "kills": kda_tuple[0] if kda_tuple is not None else "",
+        "deaths": kda_tuple[1] if kda_tuple is not None else "",
+        "assists": kda_tuple[2] if kda_tuple is not None else "",
+        "win": win_val if isinstance(win_val, bool) else None,
         "result_cn": format_result_cn(meta),
         "custom_tag": custom_tag,
         "match_id": match_id,

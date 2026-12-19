@@ -17,6 +17,8 @@ templates/
 | --- | --- |
 | `renderer/templates.py` | 加载 + 严格校验 `template.yaml`（缺失/非法抛 `TemplateError`，带路径与字段名） |
 | `renderer/compositor.py` | Pillow 预渲染片头/片尾/角标 PNG + FFmpeg `filter_complex` 合成出片 |
+| `renderer/montage.py` | 高潮峰值校准、Audio-First 节拍锁死变速 EDL（1.25x 蓄力→1x 切入→0.5x 慢动作→1.12x 收尾）与轻量重低音/转场音效 |
+| `renderer/audio_beats.py` | 真实无版权 BGM 节拍/Drop 分析（`.beats.json`）与 FFmpeg 段落踩点拼接滤镜链 |
 | `renderer/recorder.py` | 母带命中后直接调 `compositor.compose_template()`，不启动 Dota 2 |
 | `renderer/worker.py` | 从 `claim` 读 `job.get("template_id") or "esports-clean-16x9"`，加载模板传给渲染器 |
 
@@ -75,12 +77,21 @@ audio:
 字符串或布尔）、缺必填字段直接报错、未知 `layout.mode` / `transition.type` / `badge.position`
 / 非法颜色 / 负时长一律 `TemplateError`，绝不静默回退。`audio` 段可整体省略（取默认值）。
 
-## 2. 首发模板
+## 2. 内置模板
 
-| id | 名称 | 画幅 | layout | 片头 | 转场 | 角标 | 片尾 |
-| --- | --- | --- | --- | --- | --- | --- | --- |
-| `esports-clean-16x9`（默认） | 电竞简洁风 (16:9) | 1920x1080@60 | `fit` | 2.5s | `fade` 0.6s | 右上角 `#ffb020` | 2.0s |
-| `vertical-hype-9x16` | 竖屏高燃风 (9:16) | 1080x1920@60 | `blur_pad` (`crop_width_ratio: 0.62`, `blur_sigma: 28`, `fg_y_ratio: 0.50`) | 2.0s | `fade` 0.5s | 底部居中 `#ff3b5c` | 2.0s |
+| id | 名称 | 画幅 | layout | 片头 | 转场 | 角标 | 视觉特效 / 包装 | 片尾 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `esports-clean-16x9`（默认） | 电竞简洁风 (16:9) | 1920x1080@60 | `fit` | 2.5s | `fade` 0.6s | 右上角 `#ffb020` | 经典简约 | 2.0s |
+| `vertical-hype-9x16` | 竖屏高燃风 (9:16) | 1080x1920@60 | `blur_pad` (`0.62`, `sigma 28`) | 2.0s | `fade` 0.5s | 底部居中 `#ff3b5c` | 经典竖屏 | 2.0s |
+| `douyin-headline-9x16` | 抖音大字报 (9:16) | 1080x1920@60 | `blur_pad` (`0.68`, `sigma 30`) | 1.5s | `fade` 0.4s | 底部居中 `#ffbe0b` | 经典顶部/底部大字报 | 1.8s |
+| `douyin-viral-9x16` | 抖音爆款高燃 (9:16) | 1080x1920@60 | `blur_pad` (`0.68`, `sigma 32`, `bg_dim 0.22`) | **0s（直接进高潮）** | `fadewhite` 0.25s | `douyin_fire` 滑入双语 | 抖音安全区 + 英雄肖像双色大字报 + 发光边框 + `vivid_esports` + 切段闪白 + 进度条 | 1.6s `esports_pro`（KDA卡） |
+| `phonk-montage-9x16` | Phonk 暗黑踩点 (9:16) | 1080x1920@60 | `blur_pad` (`0.64`, `sigma 34`, `bg_dim 0.30`) | **0s（直接开秀）** | `fadeblack` 0.22s | `phonk_slash` 滑入双语 | `phonk_dark` 调色 + 强暗角 + 闪白/RGB色差/微距震动 + 赛博红青大字报 + 绯红进度条 | 1.5s `phonk_dark`（KDA卡） |
+| `bilibili-esports-16x9` | B站赛事级集锦 (16:9) | 1920x1080@60 | `fit` | 1.8s `esports_pro` | `smoothleft` 0.35s | 左上安全位 `esports_banner` 滑入双语 | `cinematic_gold` 鎏金调色 + 轻暗角 + 切段闪白 + 底部鎏金进度条 | 2.2s `esports_pro`（KDA卡） |
+| `cinema-combat-16x9` | 电影级战斗混剪 (16:9) | 1920x1080@60 | `fit` + 2.35:1 宽银幕黑边 | **0s（开场高潮闪切 Hook）** | `hblur` 0.28s 甩镜 | 仅在高潮慢动作瞬间滑入 | **动态剪辑引擎**：峰值自动定位 + 4段自然变速（~1.25x蓄力→1x切入→0.5x慢动作1.30x推镜→~1.12x收尾）+ RGB 技能 Bloom 辉光 + 高潮帧闪白/RGB撕裂/震动/重低音冲击 + 真实 `epic` BGM 段落踩点拼接 | 2.0s `esports_pro` |
+| `combat-rush-9x16` | 极速高能战斗剪辑 (9:16) | 1080x1920@60 | `blur_pad` (`0.64`, `bg_dim 0.32`) | **0s（开场高潮闪切 Hook）** | `zoomin` 0.24s 冲击 | 仅在高潮慢动作瞬间滑入 | **动态剪辑引擎**：峰值裁空窗 + 4段自然变速（~1.25x蓄力→1x→0.5x慢动作）+ 前景窗 1.28x 推镜 + RGB 技能 Bloom + 高潮闪白/色差/震动/重低音冲击 + 真实 `edm` BGM 段落踩点拼接 | 1.6s `phonk_dark` |
+
+> 爆款拆解、安全区参数与 GitHub 工具调研详见 [`docs/viral-templates-research.md`](viral-templates-research.md)。
+> 官方英雄肖像素材可用 `python3 scripts/fetch_hero_portraits.py`（或 `--all`）拉取到 `templates/_assets/heroes/`。
 
 ## 3. 文本占位符
 

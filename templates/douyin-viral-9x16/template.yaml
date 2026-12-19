@@ -1,0 +1,78 @@
+id: douyin-viral-9x16
+name: "抖音爆款高燃 (9:16)"
+description: "复刻抖音 10W+ Dota 2 竖屏爆款：0秒直入高潮 + 严格抖音安全区 + 英雄肖像双色发光大字报 + 电竞发光边框 + 闪白切镜 + 滑入双语连杀徽章 + 动态进度条 + 独立KDA赛后数据卡。"
+aspect: "9:16"
+width: 1080
+height: 1920
+fps: 60
+is_default: false
+
+layout:
+  mode: blur_pad
+  crop_width_ratio: 0.68
+  blur_sigma: 32
+  fg_y_ratio: 0.48
+
+intro:
+  enabled: false
+  duration_sec: 0
+
+outro:
+  enabled: true
+  duration_sec: 1.6
+  title_template: "{hero_cn} · 统治全场"
+  subtitle_template: "{clip_count} 段高燃操作 · MATCH {match_id}"
+  style: esports_pro
+  show_hero_portrait: true
+  cta_text: "这波操作你打几分？评论区见"
+
+transition:
+  type: fadewhite
+  duration_sec: 0.25
+
+badge:
+  enabled: true
+  position: top_left
+  margin_x: 36
+  margin_y: 486
+  accent_color: "#ffbe0b"
+  style: douyin_fire
+  animate: slide_in
+  bilingual: true
+
+audio:
+  bgm_file: ""
+  bgm_volume: 0.32
+  duck_game_volume: 0.82
+
+watermark:
+  enabled: false
+  text: "DotaMoment"
+  position: bottom_left
+  margin_x: 48
+  margin_y: 88
+  opacity: 0.60
+
+headline:
+  enabled: true
+  top_title_template: "{hero_cn} 杀疯了！"
+  top_subtitle_template: "{result_cn} · {kda} · {clip_count} 段高光"
+  bottom_stats_template: "{hero_cn} · {kda} · MATCH {match_id}"
+  accent_color: "#ffbe0b"
+  secondary_color: "#ffffff"
+  style: douyin_viral
+  show_hero_portrait: true
+  cta_text: "关注不迷路 · 这波你打几分？"
+
+effects:
+  color_grade: vivid_esports
+  vignette: 0.25
+  clip_flash: white
+  clip_flash_sec: 0.10
+  rgb_glitch: false
+  impact_shake: false
+  bg_dim: 0.22
+  fg_frame: true
+  progress_bar: true
+  progress_bar_color: "#ffbe0b"
+  audio_fade_sec: 0.35

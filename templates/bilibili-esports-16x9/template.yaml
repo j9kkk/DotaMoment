@@ -1,0 +1,72 @@
+id: bilibili-esports-16x9
+name: "B站赛事级集锦 (16:9)"
+description: "复刻 B站/NoobFromUA/TI 职业赛事集锦：1.8s 英雄肖像广播级片头 + 电影感鎏金调色 + 左上安全位斜切金属双语角标（不遮挡击杀栏与小地图）+ 丝滑滑切转场 + 独立KDA战绩片尾。"
+aspect: "16:9"
+width: 1920
+height: 1080
+fps: 60
+is_default: false
+
+layout:
+  mode: fit
+  crop_width_ratio: 1.0
+  blur_sigma: 0
+  fg_y_ratio: 0.5
+
+intro:
+  enabled: true
+  duration_sec: 1.8
+  title_template: "{hero_cn} · 赛事级高光"
+  subtitle_template: "{result_cn} · {kda} · {clip_count} 段名场面"
+  style: esports_pro
+  show_hero_portrait: true
+  cta_text: ""
+
+outro:
+  enabled: true
+  duration_sec: 2.2
+  title_template: "本局战绩 · {hero_cn}"
+  subtitle_template: "{clip_count} 段高光 · MATCH {match_id}"
+  style: esports_pro
+  show_hero_portrait: true
+  cta_text: "一键三连 · 下把继续冲分"
+
+transition:
+  type: smoothleft
+  duration_sec: 0.35
+
+badge:
+  enabled: true
+  position: top_left
+  margin_x: 56
+  margin_y: 120
+  accent_color: "#f59e0b"
+  style: esports_banner
+  animate: slide_in
+  bilingual: true
+
+audio:
+  bgm_file: ""
+  bgm_volume: 0.28
+  duck_game_volume: 0.88
+
+watermark:
+  enabled: false
+  text: "DotaMoment"
+  position: top_right
+  margin_x: 56
+  margin_y: 126
+  opacity: 0.65
+
+effects:
+  color_grade: cinematic_gold
+  vignette: 0.24
+  clip_flash: white
+  clip_flash_sec: 0.08
+  rgb_glitch: false
+  impact_shake: false
+  bg_dim: 0.0
+  fg_frame: false
+  progress_bar: true
+  progress_bar_color: "#f59e0b"
+  audio_fade_sec: 0.45

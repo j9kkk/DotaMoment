@@ -7,7 +7,8 @@ headline overlays.
 
 from __future__ import annotations
 
-from typing import Any, Dict, Mapping, Optional
+import os
+from typing import Any, Dict, Mapping, Optional, Tuple
 
 #: Complete Dota 2 hero internal name (without ``npc_dota_hero_``) -> CN name.
 HERO_CN_MAP: Dict[str, str] = {
@@ -21,6 +22,7 @@ HERO_CN_MAP: Dict[str, str] = {
     "bane": "祸乱之源",
     "batrider": "蝙蝠骑士",
     "beastmaster": "兽王",
+    "bex": "贝格和波格",
     "bloodseeker": "血魔",
     "bounty_hunter": "赏金猎人",
     "brewmaster": "酒仙",
@@ -58,6 +60,7 @@ HERO_CN_MAP: Dict[str, str] = {
     "keeper_of_the_light": "光之守卫",
     "kez": "凯",
     "kunkka": "昆卡",
+    "largo": "朗戈",
     "legion_commander": "军团指挥官",
     "leshrac": "拉席克",
     "lich": "巫妖",
@@ -161,6 +164,34 @@ _HERO_ALIASES: Dict[str, str] = {
 }
 
 
+#: Highlight event labels -> punchy Chinese esports copy for viral badges.
+CLIP_LABEL_CN_MAP: Dict[str, str] = {
+    "RAMPAGE": "五杀暴走",
+    "ULTRA KILL": "四杀狂飙",
+    "TRIPLE KILL": "三杀收割",
+    "DOUBLE KILL": "双杀斩获",
+    "AEGIS SNATCH": "极限抢盾",
+    "GODLIKE": "超越神杀",
+    "TEAMFIGHT": "高能团战",
+    "HERO KILL": "精准单杀",
+    "SOLO KILL": "精准单杀",
+    "HIGHLIGHT": "天秀高光",
+    "CUSTOM": "高光时刻",
+}
+
+
+def hero_slug(npc_name: str) -> str:
+    """Normalize ``npc_dota_hero_*`` / alias to canonical Valve CDN hero slug."""
+    raw = (npc_name or "").strip().lower()
+    if not raw:
+        return ""
+    for prefix in ("npc_dota_hero_", "npc_dota_"):
+        if raw.startswith(prefix):
+            raw = raw[len(prefix):]
+            break
+    return _HERO_ALIASES.get(raw, raw)
+
+
 def hero_display_name(raw: str) -> str:
     """``npc_dota_hero_antimage`` -> ``Antimage`` for English fallback text."""
     name = (raw or "").strip()
@@ -176,15 +207,44 @@ def hero_cn(npc_name: str) -> str:
     raw = (npc_name or "").strip()
     if not raw:
         return ""
-    slug = raw.lower()
-    for prefix in ("npc_dota_hero_", "npc_dota_"):
-        if slug.startswith(prefix):
-            slug = slug[len(prefix):]
-            break
-    slug = _HERO_ALIASES.get(slug, slug)
+    slug = hero_slug(raw)
     if slug in HERO_CN_MAP:
         return HERO_CN_MAP[slug]
     return hero_display_name(raw)
+
+
+def clip_label_cn(label: str) -> str:
+    """Map standard highlight label to punchy Simplified Chinese esports title."""
+    raw = (label or "").strip()
+    if not raw:
+        return "高光时刻"
+    key = " ".join(raw.upper().replace("_", " ").split())
+    return CLIP_LABEL_CN_MAP.get(key, raw)
+
+
+def find_hero_portrait(npc_name: str, templates_dir: Optional[str] = None) -> Optional[str]:
+    """Locate a cached local hero portrait under ``<templates_dir>/_assets/heroes/``."""
+    slug = hero_slug(npc_name)
+    if not slug or not templates_dir:
+        return None
+    heroes_dir = os.path.join(templates_dir, "_assets", "heroes")
+    for ext in (".png", ".jpg", ".jpeg", ".webp"):
+        candidate = os.path.join(heroes_dir, slug + ext)
+        if os.path.isfile(candidate):
+            return candidate
+    return None
+
+
+def extract_kda_tuple(highlights: Any) -> Optional[Tuple[int, int, int]]:
+    """Return ``(kills, deaths, assists)`` when at least one stat is present."""
+    if highlights is None:
+        return None
+    k = _optional_int(_extract_field(highlights, "kills"))
+    d = _optional_int(_extract_field(highlights, "deaths"))
+    a = _optional_int(_extract_field(highlights, "assists"))
+    if k is None and d is None and a is None:
+        return None
+    return (k or 0, d or 0, a or 0)
 
 
 def _extract_field(obj: Any, key: str) -> Any:

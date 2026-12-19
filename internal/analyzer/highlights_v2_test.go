@@ -73,13 +73,22 @@ func TestTeamfightEvents(t *testing.T) {
 		want   []Event
 	}{
 		{
-			name: "18秒内3敌阵亡且参与2次触发团战",
+			name: "18秒内3敌阵亡且参与2次触发团战（无击杀标记AssistOnly）",
 			deaths: []CombatDeath{
 				{Sec: 100, Victim: "a", TargetParticipated: true},
 				{Sec: 106, Victim: "b", TargetParticipated: false},
 				{Sec: 112, Victim: "c", TargetParticipated: true},
 			},
-			want: []Event{{Type: TypeTeamfight, StartSec: 100, EndSec: 112}},
+			want: []Event{{Type: TypeTeamfight, StartSec: 100, EndSec: 112, AssistOnly: true}},
+		},
+		{
+			name: "18秒内3敌阵亡且主角有击杀不标记AssistOnly",
+			deaths: []CombatDeath{
+				{Sec: 100, Victim: "a", TargetParticipated: true, TargetKilled: true},
+				{Sec: 106, Victim: "b", TargetParticipated: false},
+				{Sec: 112, Victim: "c", TargetParticipated: true},
+			},
+			want: []Event{{Type: TypeTeamfight, StartSec: 100, EndSec: 112, TargetKills: 1, AssistOnly: false}},
 		},
 		{
 			name: "仅参与1次不触发团战",
@@ -105,7 +114,7 @@ func TestTeamfightEvents(t *testing.T) {
 				{Sec: 209, Victim: "b", TargetParticipated: true},
 				{Sec: 218, Victim: "c", TargetParticipated: false},
 			},
-			want: []Event{{Type: TypeTeamfight, StartSec: 200, EndSec: 218}},
+			want: []Event{{Type: TypeTeamfight, StartSec: 200, EndSec: 218, AssistOnly: true}},
 		},
 		{
 			name: "超过18秒跨度不触发",
@@ -119,12 +128,12 @@ func TestTeamfightEvents(t *testing.T) {
 		{
 			name: "连续重叠达标窗口合并为单次团战",
 			deaths: []CombatDeath{
-				{Sec: 100, Victim: "a", TargetParticipated: true},
+				{Sec: 100, Victim: "a", TargetParticipated: true, TargetKilled: true},
 				{Sec: 105, Victim: "b", TargetParticipated: true},
 				{Sec: 110, Victim: "c", TargetParticipated: false},
 				{Sec: 120, Victim: "d", TargetParticipated: true},
 			},
-			want: []Event{{Type: TypeTeamfight, StartSec: 100, EndSec: 120}},
+			want: []Event{{Type: TypeTeamfight, StartSec: 100, EndSec: 120, TargetKills: 1, AssistOnly: false}},
 		},
 		{
 			name: "乱序输入与两波独立团战",
@@ -137,8 +146,8 @@ func TestTeamfightEvents(t *testing.T) {
 				{Sec: 104, Victim: "b", TargetParticipated: false},
 			},
 			want: []Event{
-				{Type: TypeTeamfight, StartSec: 100, EndSec: 108},
-				{Type: TypeTeamfight, StartSec: 500, EndSec: 510},
+				{Type: TypeTeamfight, StartSec: 100, EndSec: 108, AssistOnly: true},
+				{Type: TypeTeamfight, StartSec: 500, EndSec: 510, AssistOnly: true},
 			},
 		},
 	}
@@ -188,76 +197,78 @@ func TestGodlikeEvents(t *testing.T) {
 	}
 }
 
-func TestDoubleKillFallbackInBuildClips(t *testing.T) {
-	t.Run("无高分事件时保留最多2段最优双杀", func(t *testing.T) {
+func TestHeroKillPriorityAndAssistFallbackInBuildClips(t *testing.T) {
+	t.Run("双杀作为主角高光直接保留且优先级高于团战", func(t *testing.T) {
 		events := []Event{
-			{Type: TypeDoubleKill, StartSec: 100, EndSec: 112}, // 间隔 12s
-			{Type: TypeDoubleKill, StartSec: 300, EndSec: 303}, // 间隔 3s（最紧凑）
-			{Type: TypeDoubleKill, StartSec: 600, EndSec: 606}, // 间隔 6s（次紧凑）
+			{Type: TypeTeamfight, StartSec: 100, EndSec: 112, AssistOnly: true},  // 纯助攻团战(30)，应被过滤
+			{Type: TypeTeamfight, StartSec: 300, EndSec: 318, TargetKills: 2},    // 与双杀重叠
+			{Type: TypeDoubleKill, StartSec: 304, EndSec: 306},                   // 双杀(48) 胜过团战
+			{Type: TypeDoubleKill, StartSec: 600, EndSec: 605},                   // 独立双杀(48)
+			{Type: TypeTeamfight, StartSec: 900, EndSec: 912, AssistOnly: true},  // 纯助攻团战(30)，应被过滤
 		}
 		clips := BuildClips(events, 30, 0)
 		if len(clips) != 2 {
-			t.Fatalf("期望保留 2 段双杀，实际 %d: %+v", len(clips), clips)
+			t.Fatalf("主角已有2段双杀时不应混入纯助攻团战，实际 %d: %+v", len(clips), clips)
 		}
-		if clips[0].Type != TypeDoubleKill || clips[0].Label != LabelDoubleKill || clips[0].Score != 25 {
-			t.Fatalf("clip-1 字段不符: %+v", clips[0])
+		if clips[0].Type != TypeDoubleKill || clips[0].Label != LabelDoubleKill || clips[0].Score != 48 {
+			t.Fatalf("与团战重叠的双杀应保留 DOUBLE KILL 标签与 48 分: %+v", clips[0])
 		}
-		// 应保留 300..303（展开 290..308）与 600..606（展开 590..611），并按时间序排列。
-		if !almost(clips[0].StartSec, 290) || !almost(clips[1].StartSec, 590) {
-			t.Fatalf("应择优保留 300s 与 600s 双杀，实际 %+v", clips)
-		}
-		if clips[0].ID != "clip-1" || clips[1].ID != "clip-2" {
-			t.Fatalf("编号不符: %+v", clips)
+		if clips[1].Type != TypeDoubleKill || !almost(clips[1].StartSec, 590) {
+			t.Fatalf("独立双杀应被保留: %+v", clips[1])
 		}
 	})
 
-	t.Run("仅有1段高分事件时补足1段双杀", func(t *testing.T) {
+	t.Run("辅助位0击杀时纯助攻团战兜底补足2段", func(t *testing.T) {
 		events := []Event{
-			{Type: TypeTripleKill, StartSec: 200, EndSec: 215},
-			{Type: TypeDoubleKill, StartSec: 500, EndSec: 510},
-			{Type: TypeDoubleKill, StartSec: 800, EndSec: 802},
+			{Type: TypeTeamfight, StartSec: 100, EndSec: 112, AssistOnly: true},
+			{Type: TypeTeamfight, StartSec: 400, EndSec: 412, AssistOnly: true},
+			{Type: TypeTeamfight, StartSec: 800, EndSec: 815, AssistOnly: true},
 		}
 		clips := BuildClips(events, 30, 0)
 		if len(clips) != 2 {
-			t.Fatalf("期望 1 三杀 + 1 双杀 = 2 段，实际 %d: %+v", len(clips), clips)
+			t.Fatalf("无击杀时应由纯助攻团战兜底保留 2 段，实际 %d: %+v", len(clips), clips)
 		}
-		if clips[0].Type != TypeTripleKill || clips[1].Type != TypeDoubleKill {
-			t.Fatalf("片段类型不符: %+v", clips)
-		}
-		if !almost(clips[1].StartSec, 790) {
-			t.Fatalf("应选间隔更紧凑的 800s 双杀，实际 %+v", clips[1])
+		if clips[0].Score != AssistTeamfightScore || !almost(clips[0].StartSec, 390) || !almost(clips[1].StartSec, 790) {
+			t.Fatalf("应择优保留较晚的中后期 2 波纯助攻团战: %+v", clips)
 		}
 	})
 
-	t.Run("高分事件>=2段时不保留双杀", func(t *testing.T) {
+	t.Run("高分主角击杀片段超过5段时按分值与紧凑度淘汰", func(t *testing.T) {
 		events := []Event{
-			{Type: TypeTripleKill, StartSec: 100, EndSec: 115}, // score 50
-			{Type: TypeTeamfight, StartSec: 300, EndSec: 312},  // score 45
-			{Type: TypeDoubleKill, StartSec: 600, EndSec: 604}, // score 25
+			{Type: TypeDoubleKill, StartSec: 100, EndSec: 114}, // 14s 慢双杀，应被淘汰
+			{Type: TypeDoubleKill, StartSec: 200, EndSec: 202}, // 2s 瞬双杀
+			{Type: TypeTripleKill, StartSec: 300, EndSec: 310},
+			{Type: TypeTripleKill, StartSec: 400, EndSec: 410},
+			{Type: TypeUltraKill, StartSec: 500, EndSec: 515},
+			{Type: TypeRampage, StartSec: 600, EndSec: 620},
 		}
 		clips := BuildClips(events, 30, 0)
-		if len(clips) != 2 {
-			t.Fatalf("高分>=2段时不应保留双杀，实际 %d: %+v", len(clips), clips)
+		if len(clips) != MaxClips {
+			t.Fatalf("期望保留 %d 段，实际 %d", MaxClips, len(clips))
 		}
-		for _, c := range clips {
-			if c.Type == TypeDoubleKill {
-				t.Fatalf("不应包含双杀: %+v", clips)
-			}
+		if !almost(clips[0].StartSec, 190) {
+			t.Fatalf("同分双杀应保留更紧凑的 200s 瞬双杀，实际首段 %+v", clips[0])
 		}
 	})
 
-	t.Run("与主片段重叠的双杀不占用兜底名额", func(t *testing.T) {
-		events := []Event{
-			{Type: TypeTeamfight, StartSec: 100, EndSec: 112},  // 展开 [90,117]
-			{Type: TypeDoubleKill, StartSec: 102, EndSec: 108}, // 与团战重叠
-			{Type: TypeDoubleKill, StartSec: 500, EndSec: 504}, // 独立双杀
+	t.Run("AttachKeyEvents 精确挂载片段内击杀并兜底助攻", func(t *testing.T) {
+		clips := []Clip{
+			{ID: "clip-1", StartSec: 739, EndSec: 767},
+			{ID: "clip-2", StartSec: 1250, EndSec: 1280},
 		}
-		clips := BuildClips(events, 30, 0)
-		if len(clips) != 2 {
-			t.Fatalf("期望保留团战+独立双杀共 2 段，实际 %d: %+v", len(clips), clips)
+		primary := []KeyEvent{
+			{Sec: 750.3, Type: "kill", Target: "npc_dota_hero_lina"},
+			{Sec: 749.1, Type: "kill", Target: "npc_dota_hero_axe"},
 		}
-		if clips[0].Type != TypeTeamfight || clips[1].Type != TypeDoubleKill || !almost(clips[1].StartSec, 490) {
-			t.Fatalf("结果不符: %+v", clips)
+		assists := []KeyEvent{
+			{Sec: 1265.0, Type: "assist", Target: "npc_dota_hero_pudge"},
+		}
+		AttachKeyEvents(clips, primary, assists)
+		if len(clips[0].KeyEvents) != 2 || !almost(clips[0].KeyEvents[0].Sec, 749.1) || !almost(clips[0].KeyEvents[1].Sec, 750.3) {
+			t.Fatalf("clip-1 应按时间序挂载 2 次击杀: %+v", clips[0].KeyEvents)
+		}
+		if len(clips[1].KeyEvents) != 1 || clips[1].KeyEvents[0].Type != "assist" {
+			t.Fatalf("clip-2 无击杀时应回退挂载助攻事件: %+v", clips[1].KeyEvents)
 		}
 	})
 }
@@ -419,4 +430,143 @@ func TestExtractEnemyDeathsAndAssists(t *testing.T) {
 	if !enemyDeaths[0].TargetParticipated || !enemyDeaths[1].TargetParticipated || !enemyDeaths[2].TargetParticipated || enemyDeaths[3].TargetParticipated {
 		t.Fatalf("参与标记不符: %+v", enemyDeaths)
 	}
+}
+
+func TestSoloKillEvents(t *testing.T) {
+	if got := SoloKillEvents(nil, nil); len(got) != 0 {
+		t.Fatalf("空输入应返回空，实际 %+v", got)
+	}
+
+	// 100(单杀), 300/310(双杀), 600/610/620(三杀), 900(单杀), 1200/1210(中间 1205 阵亡拆成两次单杀)
+	kills := []float64{900, 100, 310, 300, 620, 600, 610, 1200, 1210}
+	deaths := []float64{1205}
+	got := SoloKillEvents(kills, deaths)
+	want := []Event{
+		{Type: TypeSoloKill, StartSec: 100, EndSec: 100, TargetKills: 1},
+		{Type: TypeSoloKill, StartSec: 900, EndSec: 900, TargetKills: 1},
+		{Type: TypeSoloKill, StartSec: 1200, EndSec: 1200, TargetKills: 1},
+		{Type: TypeSoloKill, StartSec: 1210, EndSec: 1210, TargetKills: 1},
+	}
+	if len(got) != len(want) {
+		t.Fatalf("单杀事件数 %d，期望 %d (%+v)", len(got), len(want), got)
+	}
+	for i := range got {
+		if got[i] != want[i] {
+			t.Fatalf("事件 %d = %+v，期望 %+v", i, got[i], want[i])
+		}
+	}
+}
+
+func TestSoloKillFallbackInBuildClips(t *testing.T) {
+	t.Run("纯零散单杀对局兜底产出中后期2段HERO KILL并精准挂载key_events", func(t *testing.T) {
+		killSecs := []float64{220, 640, 1180, 1750}
+		events := SoloKillEvents(killSecs, nil)
+		clips := BuildClips(events, 30, 0)
+		if len(clips) != 2 {
+			t.Fatalf("期望兜底保留 2 段单杀，实际 %d: %+v", len(clips), clips)
+		}
+		if clips[0].Type != TypeSoloKill || clips[0].Label != LabelSoloKill || clips[0].Score != SoloKillScore || !almost(clips[0].StartSec, 1170) || !almost(clips[0].EndSec, 1185) {
+			t.Fatalf("clip-1 应为 1180s 单杀 [1170,1185]: %+v", clips[0])
+		}
+		if clips[1].Type != TypeSoloKill || clips[1].Label != LabelSoloKill || clips[1].Score != SoloKillScore || !almost(clips[1].StartSec, 1740) || !almost(clips[1].EndSec, 1755) {
+			t.Fatalf("clip-2 应为 1750s 单杀 [1740,1755]: %+v", clips[1])
+		}
+
+		primaryKeys := []KeyEvent{
+			{Sec: 220, Type: "kill", Target: "npc_dota_hero_lion"},
+			{Sec: 640, Type: "kill", Target: "npc_dota_hero_axe"},
+			{Sec: 1180, Type: "kill", Target: "npc_dota_hero_lina"},
+			{Sec: 1750, Type: "kill", Target: "npc_dota_hero_pudge"},
+		}
+		AttachKeyEvents(clips, primaryKeys, nil)
+		if len(clips[0].KeyEvents) != 1 || clips[0].KeyEvents[0].Target != "npc_dota_hero_lina" || !almost(clips[0].KeyEvents[0].Sec, 1180) {
+			t.Fatalf("clip-1 key_events 不符: %+v", clips[0].KeyEvents)
+		}
+		if len(clips[1].KeyEvents) != 1 || clips[1].KeyEvents[0].Target != "npc_dota_hero_pudge" || !almost(clips[1].KeyEvents[0].Sec, 1750) {
+			t.Fatalf("clip-2 key_events 不符: %+v", clips[1].KeyEvents)
+		}
+	})
+
+	t.Run("单杀(35)严格优先于0击杀纯助攻团战(30)", func(t *testing.T) {
+		events := []Event{
+			{Type: TypeSoloKill, StartSec: 300, EndSec: 300, TargetKills: 1},
+			{Type: TypeSoloKill, StartSec: 700, EndSec: 700, TargetKills: 1},
+			{Type: TypeTeamfight, StartSec: 1500, EndSec: 1512, AssistOnly: true},
+			{Type: TypeTeamfight, StartSec: 2100, EndSec: 2115, AssistOnly: true},
+		}
+		clips := BuildClips(events, 30, 0)
+		if len(clips) != 2 {
+			t.Fatalf("期望 2 段，实际 %d: %+v", len(clips), clips)
+		}
+		if clips[0].Type != TypeSoloKill || clips[1].Type != TypeSoloKill {
+			t.Fatalf("单杀应优先于更晚发生的纯助攻团战: %+v", clips)
+		}
+	})
+
+	t.Run("单杀不足2段时先补单杀再补不重叠纯助攻团战", func(t *testing.T) {
+		events := []Event{
+			{Type: TypeSoloKill, StartSec: 1200, EndSec: 1200, TargetKills: 1},
+			{Type: TypeTeamfight, StartSec: 1205, EndSec: 1215, AssistOnly: true}, // 与单杀重叠，应跳过
+			{Type: TypeTeamfight, StartSec: 400, EndSec: 412, AssistOnly: true},
+			{Type: TypeTeamfight, StartSec: 900, EndSec: 912, AssistOnly: true},
+		}
+		clips := BuildClips(events, 30, 0)
+		if len(clips) != 2 {
+			t.Fatalf("期望 2 段，实际 %d: %+v", len(clips), clips)
+		}
+		if clips[0].Type != TypeTeamfight || clips[0].Score != AssistTeamfightScore || !almost(clips[0].StartSec, 890) {
+			t.Fatalf("clip-1 应为不重叠的较晚纯助攻团战(900s): %+v", clips[0])
+		}
+		if clips[1].Type != TypeSoloKill || clips[1].Score != SoloKillScore || !almost(clips[1].StartSec, 1190) {
+			t.Fatalf("clip-2 应为 1200s 单杀: %+v", clips[1])
+		}
+	})
+
+	t.Run("已有1段高分高光时补1段不重叠单杀且跳过与高光重叠的单杀", func(t *testing.T) {
+		events := []Event{
+			{Type: TypeTeamfight, StartSec: 1000, EndSec: 1015, TargetKills: 1},  // 主高光(45)
+			{Type: TypeSoloKill, StartSec: 1008, EndSec: 1008, TargetKills: 1},   // 落入团战内，必须跳过
+			{Type: TypeSoloKill, StartSec: 400, EndSec: 400, TargetKills: 1},     // 较早单杀
+			{Type: TypeSoloKill, StartSec: 1500, EndSec: 1500, TargetKills: 1},   // 较晚单杀，应入选
+			{Type: TypeTeamfight, StartSec: 1900, EndSec: 1912, AssistOnly: true}, // 纯助攻团战，不应入选
+		}
+		clips := BuildClips(events, 30, 0)
+		if len(clips) != 2 {
+			t.Fatalf("期望 2 段，实际 %d: %+v", len(clips), clips)
+		}
+		if clips[0].Type != TypeTeamfight || clips[0].Score != 45 {
+			t.Fatalf("clip-1 应保留主高光团战: %+v", clips[0])
+		}
+		if clips[1].Type != TypeSoloKill || clips[1].Score != SoloKillScore || !almost(clips[1].StartSec, 1490) {
+			t.Fatalf("clip-2 应补足 1500s 单杀: %+v", clips[1])
+		}
+	})
+
+	t.Run("高分片段已满2段时不改变既有成片(Invoker与Anti-Mage回归)", func(t *testing.T) {
+		// Invoker 9118867283 形态：2 双杀 + 1 主角击杀团战 + 若干单杀/纯助攻团战
+		invokerEvents := []Event{
+			{Type: TypeDoubleKill, StartSec: 748.73, EndSec: 750.27},
+			{Type: TypeDoubleKill, StartSec: 987.27, EndSec: 992.67},
+			{Type: TypeTeamfight, StartSec: 1600.73, EndSec: 1633.0, TargetKills: 1},
+			{Type: TypeSoloKill, StartSec: 300, EndSec: 300, TargetKills: 1},
+			{Type: TypeSoloKill, StartSec: 1250, EndSec: 1250, TargetKills: 1},
+			{Type: TypeTeamfight, StartSec: 1400, EndSec: 1412, AssistOnly: true},
+		}
+		invClips := BuildClips(invokerEvents, 30, 0)
+		if len(invClips) != 3 || invClips[0].Type != TypeDoubleKill || invClips[1].Type != TypeDoubleKill || invClips[2].Type != TypeTeamfight {
+			t.Fatalf("Invoker 高分对局不应被单杀兜底改动: %+v", invClips)
+		}
+
+		// Anti-Mage 9115058345 形态：四杀 + 三杀 + 若干单杀
+		amEvents := []Event{
+			{Type: TypeUltraKill, StartSec: 1724.8, EndSec: 1730.2},
+			{Type: TypeTripleKill, StartSec: 3686.2, EndSec: 3698.53},
+			{Type: TypeSoloKill, StartSec: 900, EndSec: 900, TargetKills: 1},
+			{Type: TypeSoloKill, StartSec: 2500, EndSec: 2500, TargetKills: 1},
+		}
+		amClips := BuildClips(amEvents, 30, 0)
+		if len(amClips) != 2 || amClips[0].Type != TypeUltraKill || amClips[1].Type != TypeTripleKill {
+			t.Fatalf("Anti-Mage 高分对局不应被单杀兜底改动: %+v", amClips)
+		}
+	})
 }

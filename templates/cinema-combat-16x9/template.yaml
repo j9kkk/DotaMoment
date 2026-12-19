@@ -1,0 +1,78 @@
+id: cinema-combat-16x9
+name: "电影级战斗混剪 (16:9)"
+description: "电影级高燃战斗混剪：开场高潮闪切Hook + 自动裁掉无聊赶路 + 四段自然非线性变速（1.25x蓄力 → 1x实速切入 → 0.5x高潮慢动作特写1.30x推镜 + 闪白/RGB撕裂/微距震动/重低音冲击）+ 真实史诗电音BGM段落踩点拼接 + 技能Bloom辉光 + 2.35:1宽银幕黑边 + hblur甩镜转场。"
+aspect: "16:9"
+width: 1920
+height: 1080
+fps: 60
+is_default: false
+
+layout:
+  mode: fit
+  crop_width_ratio: 1.0
+  blur_sigma: 0
+  fg_y_ratio: 0.5
+
+intro:
+  enabled: false
+  duration_sec: 0
+
+outro:
+  enabled: true
+  duration_sec: 2.0
+  title_template: "{hero_cn} // 战斗集锦"
+  subtitle_template: "{clip_count} 波高燃团战 · MATCH {match_id}"
+  style: esports_pro
+  show_hero_portrait: true
+  cta_text: "一键三连 · 下一波更炸"
+
+transition:
+  type: hblur
+  duration_sec: 0.28
+
+badge:
+  enabled: true
+  position: top_left
+  margin_x: 56
+  margin_y: 138
+  accent_color: "#f59e0b"
+  style: esports_banner
+  animate: slide_in
+  bilingual: true
+
+audio:
+  bgm_file: "epic"
+  bgm_volume: 0.36
+  duck_game_volume: 0.78
+
+watermark:
+  enabled: false
+  text: "DotaMoment"
+  position: top_right
+  margin_x: 56
+  margin_y: 138
+  opacity: 0.55
+
+effects:
+  color_grade: cinematic_gold
+  vignette: 0.38
+  clip_flash: none
+  rgb_glitch: false
+  impact_shake: false
+  bg_dim: 0.0
+  fg_frame: false
+  progress_bar: true
+  progress_bar_color: "#f59e0b"
+  audio_fade_sec: 0.40
+
+editing:
+  mode: cinema_montage
+  hook_preview: true
+  trim_dead_air: true
+  speed_ramp: true
+  climax_zoom: 1.30
+  climax_shake: true
+  spell_bloom: 0.44
+  cinema_bars: 0.105
+  impact_sfx: true
+  target_clip_sec: 10.5

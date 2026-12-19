@@ -1,0 +1,89 @@
+id: combat-rush-9x16
+name: "极速高能战斗剪辑 (9:16)"
+description: "极速高能竖屏战斗剪辑：开场高潮快剪Hook + 自动剔除赶路空窗 + 四段自然变速（1.25x蓄力 → 1x切入 → 0.5x慢动作1.28x动态推镜/闪白/RGB撕裂/震动）+ 真实高能EDM段落踩点拼接 + 技能Bloom辉光 + zoomin冲击转场 + 重低音冲击音效。"
+aspect: "9:16"
+width: 1080
+height: 1920
+fps: 60
+is_default: false
+
+layout:
+  mode: blur_pad
+  crop_width_ratio: 0.64
+  blur_sigma: 34
+  fg_y_ratio: 0.46
+
+intro:
+  enabled: false
+  duration_sec: 0
+
+outro:
+  enabled: true
+  duration_sec: 1.6
+  title_template: "{hero_cn} // 杀穿全场"
+  subtitle_template: "{clip_count} 波高燃团战 · MATCH {match_id}"
+  style: phonk_dark
+  show_hero_portrait: true
+  cta_text: "关注不迷路 · 下把继续冲"
+
+transition:
+  type: zoomin
+  duration_sec: 0.24
+
+badge:
+  enabled: true
+  position: top_left
+  margin_x: 32
+  margin_y: 454
+  accent_color: "#ff2e63"
+  style: phonk_slash
+  animate: slide_in
+  bilingual: true
+
+audio:
+  bgm_file: "edm"
+  bgm_volume: 0.38
+  duck_game_volume: 0.75
+
+watermark:
+  enabled: false
+  text: "DotaMoment"
+  position: bottom_left
+  margin_x: 48
+  margin_y: 88
+  opacity: 0.55
+
+headline:
+  enabled: true
+  top_title_template: "{hero_cn} 高燃连招"
+  top_subtitle_template: "{result_cn} · {kda} · {clip_count} 波团战"
+  bottom_stats_template: "{hero_cn} · KDA {kda} · MATCH {match_id}"
+  accent_color: "#ff2e63"
+  secondary_color: "#00f5d4"
+  style: phonk_cyber
+  show_hero_portrait: true
+  cta_text: "全程高能 · 哪一波最帅？"
+
+effects:
+  color_grade: phonk_dark
+  vignette: 0.42
+  clip_flash: none
+  rgb_glitch: false
+  impact_shake: false
+  bg_dim: 0.32
+  fg_frame: true
+  progress_bar: true
+  progress_bar_color: "#ff2e63"
+  audio_fade_sec: 0.35
+
+editing:
+  mode: combat_fast
+  hook_preview: true
+  trim_dead_air: true
+  speed_ramp: true
+  climax_zoom: 1.28
+  climax_shake: true
+  spell_bloom: 0.38
+  cinema_bars: 0.0
+  impact_sfx: true
+  target_clip_sec: 9.5

@@ -22,27 +22,27 @@ func TestMultikillEventsChain(t *testing.T) {
 		{
 			name:  "三杀覆盖首杀到末杀",
 			kills: []float64{100, 110, 120},
-			want:  []Event{{TypeTripleKill, 100, 120}},
+			want:  []Event{{Type: TypeTripleKill, StartSec: 100, EndSec: 120}},
 		},
 		{
 			name:  "四杀只在连杀链上产出一个 ultra_kill",
 			kills: []float64{100, 110, 120, 130},
-			want:  []Event{{TypeUltraKill, 100, 130}},
+			want:  []Event{{Type: TypeUltraKill, StartSec: 100, EndSec: 130}},
 		},
 		{
 			name:  "暴走",
 			kills: []float64{100, 110, 120, 130, 140},
-			want:  []Event{{TypeRampage, 100, 140}},
+			want:  []Event{{Type: TypeRampage, StartSec: 100, EndSec: 140}},
 		},
 		{
 			name:  "六连杀（买活再杀）仍算一条链的最高等级",
 			kills: []float64{100, 110, 120, 130, 140, 150},
-			want:  []Event{{TypeRampage, 100, 150}},
+			want:  []Event{{Type: TypeRampage, StartSec: 100, EndSec: 150}},
 		},
 		{
 			name:  "间隔正好 18 秒仍算连杀",
 			kills: []float64{100, 118, 136},
-			want:  []Event{{TypeTripleKill, 100, 136}},
+			want:  []Event{{Type: TypeTripleKill, StartSec: 100, EndSec: 136}},
 		},
 		{
 			name:  "间隔超过 18 秒断链",
@@ -52,7 +52,7 @@ func TestMultikillEventsChain(t *testing.T) {
 		{
 			name:  "乱序输入按时间排序",
 			kills: []float64{120, 100, 110},
-			want:  []Event{{TypeTripleKill, 100, 120}},
+			want:  []Event{{Type: TypeTripleKill, StartSec: 100, EndSec: 120}},
 		},
 		{
 			name:  "空输入",

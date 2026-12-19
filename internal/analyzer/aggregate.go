@@ -25,16 +25,21 @@ const (
 	// GodlikeStreak 连续击杀未阵亡达到该次数判定为超神（GODLIKE）。
 	GodlikeStreak = 9
 
-	// HighScoreThreshold 判定“高分事件”的最低分值门槛；用于决定是否启用双杀兜底。
+	// HighScoreThreshold 判定“主角高光事件”的最低分值门槛；用于决定是否需要用单杀或纯助攻团战兜底。
 	HighScoreThreshold = 45
-	// FallbackMinHighScoreClips 高分片段少于该数量时，允许用双杀兜底补足。
+	// FallbackMinHighScoreClips 高分片段少于该数量时，依次用主角单杀与纯助攻团战兜底补足。
 	FallbackMinHighScoreClips = 2
 	// MaxClips 单局成片聚合后的最大片段数上限。
 	MaxClips = 5
+	// SoloKillScore 主角零散单杀（1-kill 链）分值：高于纯助攻团战（30），低于主角击杀团战（45）。
+	SoloKillScore = 35
+	// AssistTeamfightScore 主角 0 击杀、仅参与助攻的团战分值（低于主角击杀类事件）。
+	AssistTeamfightScore = 30
 )
 
 // 高光类型与标签。
 const (
+	TypeSoloKill    = "solo_kill"
 	TypeDoubleKill  = "double_kill"
 	TypeGodlike     = "godlike"
 	TypeTeamfight   = "teamfight"
@@ -44,6 +49,7 @@ const (
 	TypeAegisSnatch = "aegis_snatch"
 	TypeCustom      = "custom"
 
+	LabelSoloKill    = "HERO KILL"
 	LabelDoubleKill  = "DOUBLE KILL"
 	LabelGodlike     = "GODLIKE"
 	LabelTeamfight   = "TEAMFIGHT"
@@ -54,21 +60,24 @@ const (
 	LabelCustom      = "CUSTOM CLIP"
 )
 
-// 合并重叠区间时取的优先级：rampage > ultra_kill > aegis_snatch > triple_kill > teamfight > godlike > double_kill。
+// 合并重叠区间时取的优先级（主角直接击杀优先于纯团战）：
+// rampage > ultra_kill > aegis_snatch > triple_kill > double_kill > godlike > teamfight > solo_kill。
 var typePriority = map[string]int{
-	TypeDoubleKill:  1,
-	TypeGodlike:     2,
-	TypeTeamfight:   3,
-	TypeTripleKill:  4,
-	TypeAegisSnatch: 5,
-	TypeUltraKill:   6,
-	TypeRampage:     7,
+	TypeSoloKill:    1,
+	TypeTeamfight:   2,
+	TypeGodlike:     3,
+	TypeDoubleKill:  4,
+	TypeTripleKill:  5,
+	TypeAegisSnatch: 6,
+	TypeUltraKill:   7,
+	TypeRampage:     8,
 }
 
 var typeScore = map[string]int{
-	TypeDoubleKill:  25,
-	TypeGodlike:     40,
-	TypeTeamfight:   45,
+	TypeSoloKill:    SoloKillScore, // 主角零散单杀，高分片段不足时优先于纯助攻团战兜底
+	TypeTeamfight:   45,            // 含主角击杀的团战；纯助攻团战通过 eventScore 降为 AssistTeamfightScore (30)
+	TypeGodlike:     42,
+	TypeDoubleKill:  48,
 	TypeTripleKill:  50,
 	TypeAegisSnatch: 60,
 	TypeUltraKill:   80,
@@ -83,13 +92,24 @@ var typeScore = map[string]int{
 //   - 团战事件是窗口内 [首名敌方阵亡, 末名敌方阵亡]；
 //   - 抢盾 / 超神事件是单点区间 [发生时刻, 发生时刻]。
 type Event struct {
-	Type     string
-	StartSec float64
-	EndSec   float64
+	Type        string
+	StartSec    float64
+	EndSec      float64
+	TargetKills int  // 目标玩家在该事件中的直接击杀数（用于优先筛选主角收割片段）
+	AssistOnly  bool // 团战中目标玩家 0 击杀、仅助攻时为 true，作为兜底片段
+}
+
+func eventScore(ev Event) int {
+	if ev.Type == TypeTeamfight && ev.AssistOnly {
+		return AssistTeamfightScore
+	}
+	return typeScore[ev.Type]
 }
 
 func (e Event) label() string {
 	switch e.Type {
+	case TypeSoloKill:
+		return LabelSoloKill
 	case TypeDoubleKill:
 		return LabelDoubleKill
 	case TypeGodlike:
@@ -205,15 +225,36 @@ func DoubleKillEvents(killSecs []float64, deathSecs []float64) []Event {
 	return events
 }
 
+// SoloKillEvents 从连杀链中提取主角零散单杀候选事件（仅 Count == 1），
+// 供 BuildClips 在高分片段不足时优先于纯助攻团战兜底。
+func SoloKillEvents(killSecs []float64, deathSecs []float64) []Event {
+	chains := KillChains(killSecs, deathSecs)
+	var events []Event
+	for _, c := range chains {
+		if c.Count != 1 {
+			continue
+		}
+		events = append(events, Event{
+			Type:        TypeSoloKill,
+			StartSec:    c.StartSec,
+			EndSec:      c.EndSec,
+			TargetKills: 1,
+		})
+	}
+	return events
+}
+
 // CombatDeath 表示一次真实敌方英雄阵亡（非幻象、非复生）以及目标玩家是否参与（击杀或助攻）。
 type CombatDeath struct {
 	Sec                float64
 	Victim             string
 	TargetParticipated bool
+	TargetKilled       bool
 }
 
 // TeamfightEvents 检测团战高光：任意 18 秒窗口内敌方至少阵亡 3 名英雄，
 // 且目标玩家参与（击杀或助攻）其中至少 2 次；相邻重叠的达标窗口合并为一个团战事件。
+// 同时统计目标玩家在团战区间内的直接击杀数，区分「主角收割团战」与「纯助攻团战」。
 func TeamfightEvents(enemyDeaths []CombatDeath) []Event {
 	if len(enemyDeaths) < TeamfightMinEnemyDeaths {
 		return nil
@@ -249,6 +290,18 @@ func TeamfightEvents(enemyDeaths []CombatDeath) []Event {
 		if ds[i].TargetParticipated {
 			part--
 		}
+	}
+
+	// 统计每波合并团战内主角的真实击杀数，0 击杀标记为 AssistOnly（降权为兜底）。
+	for idx := range events {
+		kills := 0
+		for _, d := range ds {
+			if d.Sec >= events[idx].StartSec && d.Sec <= events[idx].EndSec && d.TargetKilled {
+				kills++
+			}
+		}
+		events[idx].TargetKills = kills
+		events[idx].AssistOnly = kills == 0
 	}
 	return events
 }
@@ -336,7 +389,8 @@ func mergeIntervals(events []Event) []interval {
 			if end > ivs[n-1].end {
 				ivs[n-1].end = end
 			}
-			if typePriority[ev.Type] > typePriority[ivs[n-1].event.Type] {
+			if typePriority[ev.Type] > typePriority[ivs[n-1].event.Type] ||
+				(ev.Type == ivs[n-1].event.Type && eventScore(ev) > eventScore(ivs[n-1].event)) {
 				ivs[n-1].event = ev
 			}
 			continue
@@ -403,8 +457,10 @@ func AegisSnatchEvents(roshans, aegises []AegisPoint, targetIdx int, targetTeam 
 
 // BuildClips 把事件扩展为 [首点-PreExpand, 末点+PostExpand] 区间（起点夹紧至 0），
 // 合并重叠区间，取合并段内最高优先级事件作为该 clip 的类型/标签/分值：
-//   - double_kill 作为兜底事件，仅当高分片段（Score >= 45）少于 2 段时保留最优的非重叠双杀补足；
-//   - 若聚合后超过 5 段，保留 Score 最高的 Top 5 段并重新按 StartTick 升序排列；
+//   - 主角直接击杀类事件（暴走/四杀/抢盾/三杀/双杀/超神/主角击杀团战）均作为主高光优先保留；
+//   - 当主角高分片段（Score >= 45）少于 2 段时，先用不重叠的主角零散单杀（SoloKill，Score 35，优先中后期）补足，
+//     仍不足时再用主角 0 击杀的纯助攻团战（AssistOnly，Score 30）补足；
+//   - 若聚合后超过 5 段，保留 Score 最高的 Top 5 段（同分优先更紧凑/击杀更多的片段）并重新按 StartTick 升序排列；
 //   - 最终按时间顺序编号 clip-1..clip-N。
 //
 // tickRate 为 replay 实际 tick rate，gameStartTick 为「游戏时间 0」对应的 replay tick，
@@ -414,11 +470,14 @@ func BuildClips(events []Event, tickRate float64, gameStartTick uint32) []Clip {
 		tickRate = 30
 	}
 
-	var primary, doubles []Event
+	var primary, soloFallbacks, assistFallbacks []Event
 	for _, ev := range events {
-		if ev.Type == TypeDoubleKill {
-			doubles = append(doubles, ev)
-		} else {
+		switch {
+		case ev.Type == TypeSoloKill:
+			soloFallbacks = append(soloFallbacks, ev)
+		case ev.Type == TypeTeamfight && ev.AssistOnly:
+			assistFallbacks = append(assistFallbacks, ev)
+		default:
 			primary = append(primary, ev)
 		}
 	}
@@ -427,75 +486,118 @@ func BuildClips(events []Event, tickRate float64, gameStartTick uint32) []Clip {
 
 	highScoreCount := 0
 	for _, iv := range ivs {
-		if typeScore[iv.event.Type] >= HighScoreThreshold {
+		if eventScore(iv.event) >= HighScoreThreshold {
 			highScoreCount++
 		}
 	}
 
-	if highScoreCount < FallbackMinHighScoreClips && len(doubles) > 0 {
-		dkIvs := mergeIntervals(doubles)
-		candidates := make([]interval, 0, len(dkIvs))
-		for _, dk := range dkIvs {
-			if overlapsAny(dk, ivs) {
+	appendFallbacks := func(pool []Event, need int) int {
+		if need <= 0 || len(pool) == 0 {
+			return need
+		}
+		fbIvs := mergeIntervals(pool)
+		candidates := make([]interval, 0, len(fbIvs))
+		for _, fb := range fbIvs {
+			if overlapsAny(fb, ivs) {
 				continue
 			}
-			candidates = append(candidates, dk)
+			candidates = append(candidates, fb)
 		}
-		// 择优排序：分值高优先；同分则双杀间隔更紧凑优先；再按较晚发生优先。
+		// 择优排序：分值高优先；同分则较晚发生（中后期关键击杀/团战）优先。
 		sort.SliceStable(candidates, func(i, j int) bool {
-			si, sj := typeScore[candidates[i].event.Type], typeScore[candidates[j].event.Type]
+			si, sj := eventScore(candidates[i].event), eventScore(candidates[j].event)
 			if si != sj {
 				return si > sj
 			}
-			di := candidates[i].event.end() - candidates[i].event.start()
-			dj := candidates[j].event.end() - candidates[j].event.start()
-			if di != dj {
-				return di < dj
-			}
 			return candidates[i].start > candidates[j].start
 		})
-		need := FallbackMinHighScoreClips - highScoreCount
-		if need > len(candidates) {
-			need = len(candidates)
+		if len(candidates) > need {
+			candidates = candidates[:need]
 		}
-		ivs = append(ivs, candidates[:need]...)
+		ivs = append(ivs, candidates...)
+		return need - len(candidates)
+	}
+
+	if highScoreCount < FallbackMinHighScoreClips {
+		need := FallbackMinHighScoreClips - highScoreCount
+		need = appendFallbacks(soloFallbacks, need)
+		_ = appendFallbacks(assistFallbacks, need)
 		sort.SliceStable(ivs, func(i, j int) bool { return ivs[i].start < ivs[j].start })
 	}
 
-	clips := make([]Clip, 0, len(ivs))
+	type scoredClip struct {
+		clip      Clip
+		eventSpan float64
+	}
+	scored := make([]scoredClip, 0, len(ivs))
 	for _, iv := range ivs {
 		startTick := SecToTick(iv.start, tickRate, gameStartTick)
 		endTick := SecToTick(iv.end, tickRate, gameStartTick)
 		if endTick <= startTick {
 			endTick = startTick + 1
 		}
-		clips = append(clips, Clip{
-			Type:      iv.event.Type,
-			Label:     iv.event.label(),
-			StartTick: startTick,
-			EndTick:   endTick,
-			// 由 tick 反算秒，保证 start_tick/start_sec 精确对应。
-			StartSec: TickToSec(startTick, tickRate, gameStartTick),
-			EndSec:   TickToSec(endTick, tickRate, gameStartTick),
-			Score:    typeScore[iv.event.Type],
+		scored = append(scored, scoredClip{
+			clip: Clip{
+				Type:      iv.event.Type,
+				Label:     iv.event.label(),
+				StartTick: startTick,
+				EndTick:   endTick,
+				// 由 tick 反算秒，保证 start_tick/start_sec 精确对应。
+				StartSec: TickToSec(startTick, tickRate, gameStartTick),
+				EndSec:   TickToSec(endTick, tickRate, gameStartTick),
+				Score:    eventScore(iv.event),
+			},
+			eventSpan: iv.event.end() - iv.event.start(),
 		})
 	}
 
-	if len(clips) > MaxClips {
-		sort.SliceStable(clips, func(i, j int) bool {
-			if clips[i].Score != clips[j].Score {
-				return clips[i].Score > clips[j].Score
+	if len(scored) > MaxClips {
+		sort.SliceStable(scored, func(i, j int) bool {
+			if scored[i].clip.Score != scored[j].clip.Score {
+				return scored[i].clip.Score > scored[j].clip.Score
 			}
-			return clips[i].StartTick < clips[j].StartTick
+			// 同分优先节奏更紧凑的高光（如 1 秒瞬双杀优于 15 秒慢双杀）
+			if scored[i].eventSpan != scored[j].eventSpan {
+				return scored[i].eventSpan < scored[j].eventSpan
+			}
+			return scored[i].clip.StartTick < scored[j].clip.StartTick
 		})
-		clips = clips[:MaxClips]
-		sort.SliceStable(clips, func(i, j int) bool { return clips[i].StartTick < clips[j].StartTick })
+		scored = scored[:MaxClips]
+		sort.SliceStable(scored, func(i, j int) bool { return scored[i].clip.StartTick < scored[j].clip.StartTick })
 	}
 
-	for i := range clips {
-		clips[i].ID = clipID(i + 1)
+	clips := make([]Clip, len(scored))
+	for i := range scored {
+		c := scored[i].clip
+		c.ID = clipID(i + 1)
+		clips[i] = c
 	}
 	return clips
+}
+
+// AttachKeyEvents 将落入每段 clip [StartSec, EndSec] 区间内的精确关键时刻写入 clip.KeyEvents。
+// 优先挂载主角直接击杀/抢盾/超神时刻；若某段（如纯助攻团战）内无直接击杀，则退回挂载主角助攻时刻。
+func AttachKeyEvents(clips []Clip, primaryEvents, assistEvents []KeyEvent) {
+	if len(clips) == 0 {
+		return
+	}
+	filterIn := func(pool []KeyEvent, lo, hi float64) []KeyEvent {
+		var out []KeyEvent
+		for _, ev := range pool {
+			if ev.Sec >= lo-0.05 && ev.Sec <= hi+0.05 {
+				out = append(out, ev)
+			}
+		}
+		sort.SliceStable(out, func(i, j int) bool { return out[i].Sec < out[j].Sec })
+		return out
+	}
+	for i := range clips {
+		matched := filterIn(primaryEvents, clips[i].StartSec, clips[i].EndSec)
+		if len(matched) == 0 && len(assistEvents) > 0 {
+			matched = filterIn(assistEvents, clips[i].StartSec, clips[i].EndSec)
+		}
+		clips[i].KeyEvents = matched
+	}
 }
 
 // BuildCustomClips 将用户自定义的时间段列表映射到精确的 replay tick，

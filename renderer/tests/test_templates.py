@@ -1,5 +1,6 @@
 """Template package tests: loading, schema validation, shipped templates."""
 import copy
+import dataclasses
 import os
 import shutil
 import sys
@@ -30,10 +31,91 @@ class ShippedTemplateTests(unittest.TestCase):
         self.assertIn("esports-clean-16x9", loaded)
         self.assertIn("vertical-hype-9x16", loaded)
         self.assertIn("douyin-headline-9x16", loaded)
+        self.assertIn("douyin-viral-9x16", loaded)
+        self.assertIn("phonk-montage-9x16", loaded)
+        self.assertIn("bilibili-esports-16x9", loaded)
+        self.assertIn("cinema-combat-16x9", loaded)
+        self.assertIn("combat-rush-9x16", loaded)
         self.assertNotIn("_assets", loaded)
         self.assertTrue(loaded["esports-clean-16x9"].is_default)
         self.assertFalse(loaded["vertical-hype-9x16"].is_default)
         self.assertFalse(loaded["douyin-headline-9x16"].is_default)
+        self.assertFalse(loaded["douyin-viral-9x16"].is_default)
+        self.assertFalse(loaded["phonk-montage-9x16"].is_default)
+        self.assertFalse(loaded["bilibili-esports-16x9"].is_default)
+
+    def test_viral_shipped_templates_contracts(self):
+        dy = load_template("douyin-viral-9x16", self.root)
+        self.assertEqual((dy.aspect, dy.width, dy.height, dy.fps), ("9:16", 1080, 1920, 60))
+        self.assertFalse(dy.intro.enabled)
+        self.assertTrue(dy.outro.enabled)
+        self.assertEqual(dy.outro.style, "esports_pro")
+        self.assertTrue(dy.outro.show_hero_portrait)
+        self.assertEqual(dy.headline.style, "douyin_viral")
+        self.assertTrue(dy.headline.show_hero_portrait)
+        self.assertEqual(dy.badge.style, "douyin_fire")
+        self.assertEqual(dy.badge.animate, "slide_in")
+        self.assertTrue(dy.badge.bilingual)
+        self.assertEqual(dy.effects.color_grade, "vivid_esports")
+        self.assertEqual(dy.effects.clip_flash, "white")
+        self.assertTrue(dy.effects.fg_frame)
+        self.assertTrue(dy.effects.progress_bar)
+        self.assertGreater(dy.effects.bg_dim, 0.0)
+
+        ph = load_template("phonk-montage-9x16", self.root)
+        self.assertEqual((ph.aspect, ph.width, ph.height, ph.fps), ("9:16", 1080, 1920, 60))
+        self.assertFalse(ph.intro.enabled)
+        self.assertEqual(ph.outro.style, "phonk_dark")
+        self.assertEqual(ph.headline.style, "phonk_cyber")
+        self.assertEqual(ph.badge.style, "phonk_slash")
+        self.assertEqual(ph.effects.color_grade, "phonk_dark")
+        self.assertTrue(ph.effects.rgb_glitch)
+        self.assertTrue(ph.effects.impact_shake)
+        self.assertGreater(ph.effects.vignette, 0.3)
+
+        bili = load_template("bilibili-esports-16x9", self.root)
+        self.assertEqual((bili.aspect, bili.width, bili.height, bili.fps), ("16:9", 1920, 1080, 60))
+        self.assertTrue(bili.intro.enabled)
+        self.assertEqual(bili.intro.style, "esports_pro")
+        self.assertEqual(bili.outro.style, "esports_pro")
+        self.assertEqual(bili.badge.style, "esports_banner")
+        self.assertEqual(bili.badge.position, "top_left")
+        self.assertEqual(bili.badge.animate, "slide_in")
+        self.assertTrue(bili.badge.bilingual)
+        self.assertEqual(bili.effects.color_grade, "cinematic_gold")
+        self.assertTrue(bili.effects.progress_bar)
+
+    def test_combat_montage_templates_contracts(self):
+        editing_fields = {f.name for f in dataclasses.fields(templates.Editing)}
+        self.assertEqual(
+            editing_fields,
+            {
+                "mode", "hook_preview", "trim_dead_air", "speed_ramp",
+                "climax_zoom", "climax_shake", "spell_bloom", "cinema_bars",
+                "impact_sfx", "target_clip_sec",
+            },
+        )
+        cinema = load_template("cinema-combat-16x9", self.root)
+        self.assertEqual((cinema.aspect, cinema.width, cinema.height, cinema.fps), ("16:9", 1920, 1080, 60))
+        self.assertEqual(cinema.editing.mode, "cinema_montage")
+        self.assertTrue(cinema.editing.hook_preview)
+        self.assertTrue(cinema.editing.trim_dead_air)
+        self.assertTrue(cinema.editing.speed_ramp)
+        self.assertTrue(cinema.editing.impact_sfx)
+        self.assertEqual(cinema.audio.bgm_file, "epic")
+        self.assertAlmostEqual(cinema.audio.bgm_volume, 0.36)
+        self.assertAlmostEqual(cinema.audio.duck_game_volume, 0.78)
+
+        rush = load_template("combat-rush-9x16", self.root)
+        self.assertEqual((rush.aspect, rush.width, rush.height, rush.fps), ("9:16", 1080, 1920, 60))
+        self.assertEqual(rush.editing.mode, "combat_fast")
+        self.assertTrue(rush.editing.hook_preview)
+        self.assertTrue(rush.editing.trim_dead_air)
+        self.assertTrue(rush.editing.speed_ramp)
+        self.assertTrue(rush.editing.impact_sfx)
+        self.assertEqual(rush.audio.bgm_file, "edm")
+        self.assertAlmostEqual(rush.audio.bgm_volume, 0.38)
+        self.assertAlmostEqual(rush.audio.duck_game_volume, 0.75)
 
     def test_esports_clean_16x9_contract(self):
         t = self.t16
@@ -261,6 +343,28 @@ class TemplateValidationTests(unittest.TestCase):
         t = load_template("esports-clean-16x9", self.tmp)
         self.assertTrue(t.headline.enabled)
         self.assertEqual(t.headline.accent_color, t.badge.accent_color)
+
+    def test_viral_style_and_effects_validation(self):
+        self._bad(lambda d: d["intro"].__setitem__("style", "neon_rainbow"))
+        self._bad(lambda d: d["badge"].__setitem__("style", "comic"))
+        self._bad(lambda d: d["badge"].__setitem__("animate", "bounce"))
+        self._bad(lambda d: d["badge"].__setitem__("bilingual", "yes"))
+        self._bad(lambda d: d.__setitem__("headline", {"style": "unknown"}))
+        self._bad(lambda d: d.__setitem__("headline", {"secondary_color": "white"}))
+        self._bad(lambda d: d.__setitem__("effects", "bad"))
+        self._bad(lambda d: d.__setitem__("effects", {"color_grade": "sepia"}))
+        self._bad(lambda d: d.__setitem__("effects", {"clip_flash": "red"}))
+        self._bad(lambda d: d.__setitem__("effects", {"vignette": 1.5}))
+        self._bad(lambda d: d.__setitem__("effects", {"bg_dim": 0.9}))
+        self._bad(lambda d: d.__setitem__("effects", {"progress_bar_color": "gold"}))
+        self._bad(lambda d: d.__setitem__("effects", {"rgb_glitch": 1}))
+        self._bad(lambda d: d.__setitem__("effects", {"audio_fade_sec": 9.0}))
+        self._bad(lambda d: d.__setitem__("editing", "bad"))
+        self._bad(lambda d: d.__setitem__("editing", {"mode": "magic"}))
+        self._bad(lambda d: d.__setitem__("editing", {"climax_zoom": 2.5}))
+        self._bad(lambda d: d.__setitem__("editing", {"spell_bloom": 1.2}))
+        self._bad(lambda d: d.__setitem__("editing", {"cinema_bars": 0.4}))
+        self._bad(lambda d: d.__setitem__("editing", {"target_clip_sec": 1.0}))
 
 
 class TextFormattingTests(unittest.TestCase):

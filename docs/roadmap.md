@@ -2,6 +2,8 @@
 
 本文档沉淀 DotaMoment 自 `v0.1` 验证闭环之后锁定的产品定位、商业化战略与 `v0.2 → v0.4` 演进路线图，作为后续版本架构取舍与排期的共同基线。
 
+> 面向公网运营与商业化落地的**完整产品化演进战略目标、代码级断层诊断、五阶段开发计划（`v0.3-alpha → v1.0`）与风险预案**见 [`docs/product-strategy.md`](product-strategy.md)；当前阶段（Phase 1）细化技术方案与验收标准见 [`docs/phase1-spec.md`](phase1-spec.md)。
+
 ---
 
 ## 1. 商业化战略定稿

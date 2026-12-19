@@ -176,7 +176,10 @@ audio:
 
 | 文档 | 内容 |
 | --- | --- |
+| [`docs/product-strategy.md`](docs/product-strategy.md) | 产品化演进战略目标、现状断层诊断、五阶段开发计划（`v0.3-alpha → v1.0`）与风险预案 |
+| [`docs/phase1-spec.md`](docs/phase1-spec.md) | Phase 1（`v0.3-alpha`）公测安全底座与单机生产稳态细化技术方案与验收标准 |
 | [`docs/roadmap.md`](docs/roadmap.md) | 商业化战略定稿、双客群定价框架与 `v0.2 → v0.4` 产品演进路线图 |
+| [`docs/viral-templates-research.md`](docs/viral-templates-research.md) | Dota 2 爆款视频拆解、开源工具调研与爆款模板复刻方案 |
 | [`docs/templates.md`](docs/templates.md) | 声明式模板包 schema、校验规则、文本占位符、合成管线与扩展示例 |
 | [`docs/renderer-env.md`](docs/renderer-env.md) | 渲染镜像内容、运行参数、无头显示栈、VAAPI 录制约束、阶段 A/B 验收记录 |
 | [`docs/renderer-worker.md`](docs/renderer-worker.md) | worker 生命周期、VConsole2 协议、`HUD_MODE` 画面形态、干净母带持久化与复用 |

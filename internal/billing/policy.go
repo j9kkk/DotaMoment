@@ -1,0 +1,646 @@
+// Package billing 实现服务端权威权益裁决、原子积分账本、创作者订阅月卡与邀请首单返点。
+package billing
+
+import (
+	"fmt"
+	"net/http"
+	"os"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/j9kkk/dotamoment/internal/auth"
+)
+
+const (
+	PlanOpen       = "open"
+	PlanGuest      = "guest"
+	PlanCredits    = "credits"
+	PlanCreatorSub = "creator_sub"
+	PlanAdmin      = "admin"
+
+	BillingModeNone       = "none"
+	BillingModeGuestQuota = "guest_quota"
+	BillingModeSubQuota   = "sub_quota"
+	BillingModeCredits    = "credits"
+
+	PriorityGuest      = 0
+	PriorityCredits    = 5
+	PriorityCreatorSub = 10
+	PriorityAdmin      = 10
+
+	DenialFeatureRequiresLogin = "FEATURE_REQUIRES_LOGIN"
+	DenialGuestQuotaExceeded   = "GUEST_QUOTA_EXCEEDED"
+	DenialInsufficientCredits  = "INSUFFICIENT_CREDITS"
+
+	SKUKindCredits      = "credits"
+	SKUKindSubscription = "subscription"
+
+	PlanCodeCreatorMonthly   = "creator_monthly"
+	PlanCodeCreatorQuarterly = "creator_quarterly"
+
+	SubStatusActive    = "active"
+	SubStatusExpired   = "expired"
+	SubStatusCancelled = "cancelled"
+
+	defaultBaseRenderCredits      = 10
+	defaultMasterReuseCredits     = 3
+	defaultPremiumTemplateCredits = 2
+	defaultQualityHighCredits     = 5
+	defaultNoWatermarkCredits     = 3
+	defaultCustomTagCredits       = 3
+	defaultCustomClipsCredits     = 5
+	defaultSignupBonusCredits     = 20
+	defaultReferralInviterCredits = 20
+	defaultReferralInviteeCredits = 10
+	defaultPremiumTemplates       = "douyin-headline-9x16"
+
+	subRollingCycle = 30 * 24 * time.Hour
+)
+
+// APIError 表示前后端统一的错误响应体（见 phase2-spec §2.5.1）。
+type APIError struct {
+	Error            string          `json:"error"`
+	Code             string          `json:"code,omitempty"`
+	RequiredCredits  int             `json:"required_credits,omitempty"`
+	AvailableCredits int             `json:"available_credits,omitempty"`
+	Decision         *PolicyDecision `json:"decision,omitempty"`
+}
+
+// PricingConfig 控制积分定价、赠礼与高级模板集合。
+type PricingConfig struct {
+	BaseRenderCredits      int
+	MasterReuseCredits     int
+	PremiumTemplateCredits int
+	QualityHighCredits     int
+	NoWatermarkCredits     int
+	CustomTagCredits       int
+	CustomClipsCredits     int
+	SignupBonusCredits     int
+	ReferralInviterCredits int
+	ReferralInviteeCredits int
+	PremiumTemplateIDs     []string
+}
+
+// DefaultPricingConfig 返回默认定价基线配置。
+func DefaultPricingConfig() PricingConfig {
+	return PricingConfig{
+		BaseRenderCredits:      defaultBaseRenderCredits,
+		MasterReuseCredits:     defaultMasterReuseCredits,
+		PremiumTemplateCredits: defaultPremiumTemplateCredits,
+		QualityHighCredits:     defaultQualityHighCredits,
+		NoWatermarkCredits:     defaultNoWatermarkCredits,
+		CustomTagCredits:       defaultCustomTagCredits,
+		CustomClipsCredits:     defaultCustomClipsCredits,
+		SignupBonusCredits:     defaultSignupBonusCredits,
+		ReferralInviterCredits: defaultReferralInviterCredits,
+		ReferralInviteeCredits: defaultReferralInviteeCredits,
+		PremiumTemplateIDs:     []string{defaultPremiumTemplates},
+	}
+}
+
+// PricingConfigFromEnv 从环境变量加载定价配置（缺失时回落安全默认值）。
+func PricingConfigFromEnv() PricingConfig {
+	def := DefaultPricingConfig()
+	rawTemplates := strings.TrimSpace(os.Getenv("PREMIUM_TEMPLATE_IDS"))
+	var premiumIDs []string
+	if rawTemplates == "" {
+		premiumIDs = def.PremiumTemplateIDs
+	} else {
+		for _, part := range strings.Split(rawTemplates, ",") {
+			if s := strings.TrimSpace(part); s != "" {
+				premiumIDs = append(premiumIDs, s)
+			}
+		}
+	}
+	return PricingConfig{
+		BaseRenderCredits:      envIntNonNeg("PRICE_BASE_RENDER", def.BaseRenderCredits),
+		MasterReuseCredits:     envIntNonNeg("PRICE_MASTER_REUSE", def.MasterReuseCredits),
+		PremiumTemplateCredits: envIntNonNeg("PRICE_PREMIUM_TEMPLATE", def.PremiumTemplateCredits),
+		QualityHighCredits:     envIntNonNeg("PRICE_QUALITY_HIGH", def.QualityHighCredits),
+		NoWatermarkCredits:     envIntNonNeg("PRICE_NO_WATERMARK", def.NoWatermarkCredits),
+		CustomTagCredits:       envIntNonNeg("PRICE_CUSTOM_TAG", def.CustomTagCredits),
+		CustomClipsCredits:     envIntNonNeg("PRICE_CUSTOM_CLIPS", def.CustomClipsCredits),
+		SignupBonusCredits:     envIntNonNeg("SIGNUP_BONUS_CREDITS", def.SignupBonusCredits),
+		ReferralInviterCredits: envIntNonNeg("REFERRAL_REWARD_INVITER", def.ReferralInviterCredits),
+		ReferralInviteeCredits: envIntNonNeg("REFERRAL_REWARD_INVITEE", def.ReferralInviteeCredits),
+		PremiumTemplateIDs:     premiumIDs,
+	}
+}
+
+// PricingSummary 是 GET /api/billing/plans 返回的计费摘要（见 phase2-spec §2.5.4）。
+type PricingSummary struct {
+	BaseRenderCredits      int      `json:"base_render_credits"`
+	MasterReuseCredits     int      `json:"master_reuse_credits"`
+	PremiumTemplateCredits int      `json:"premium_template_credits"`
+	QualityHighCredits     int      `json:"quality_high_credits"`
+	NoWatermarkCredits     int      `json:"no_watermark_credits"`
+	CustomTagCredits       int      `json:"custom_tag_credits"`
+	CustomClipsCredits     int      `json:"custom_clips_credits"`
+	SignupBonusCredits     int      `json:"signup_bonus_credits"`
+	ReferralInviterCredits int      `json:"referral_inviter_credits"`
+	ReferralInviteeCredits int      `json:"referral_invitee_credits"`
+	PremiumTemplateIDs     []string `json:"premium_template_ids"`
+}
+
+// Summary 返回对外展示的定价摘要。
+func (c PricingConfig) Summary() PricingSummary {
+	ids := make([]string, len(c.PremiumTemplateIDs))
+	copy(ids, c.PremiumTemplateIDs)
+	return PricingSummary{
+		BaseRenderCredits:      c.BaseRenderCredits,
+		MasterReuseCredits:     c.MasterReuseCredits,
+		PremiumTemplateCredits: c.PremiumTemplateCredits,
+		QualityHighCredits:     c.QualityHighCredits,
+		NoWatermarkCredits:     c.NoWatermarkCredits,
+		CustomTagCredits:       c.CustomTagCredits,
+		CustomClipsCredits:     c.CustomClipsCredits,
+		SignupBonusCredits:     c.SignupBonusCredits,
+		ReferralInviterCredits: c.ReferralInviterCredits,
+		ReferralInviteeCredits: c.ReferralInviteeCredits,
+		PremiumTemplateIDs:     ids,
+	}
+}
+
+// SKU 描述可售积分包或订阅月卡/季卡商品（见 phase2-spec §2.5.4）。
+type SKU struct {
+	Code         string `json:"sku"`
+	Kind         string `json:"kind"` // "credits" | "subscription"
+	Name         string `json:"name"`
+	Description  string `json:"description"`
+	AmountFen    int    `json:"amount_fen"`
+	Currency     string `json:"currency"`          // "CNY"
+	Credits      int    `json:"credits,omitempty"` // 积分包到账积分或订阅额外赠积分
+	PlanCode     string `json:"plan_code,omitempty"`
+	DurationDays int    `json:"duration_days,omitempty"`
+	MonthlyQuota int    `json:"monthly_quota,omitempty"`
+	Badge        string `json:"badge,omitempty"`
+}
+
+// Subscription 表示用户的创作者月卡/季卡订阅视图（见 phase2-spec §2.5.3）。
+type Subscription struct {
+	ID             string    `json:"subscription_id"`
+	UserID         string    `json:"user_id"`
+	PlanCode       string    `json:"plan_code"` // "creator_monthly" | "creator_quarterly"
+	Status         string    `json:"status"`    // "active" | "expired" | "cancelled"
+	StartedAt      time.Time `json:"started_at"`
+	ExpiresAt      time.Time `json:"expires_at"`
+	MonthlyQuota   int       `json:"monthly_quota"`
+	UsedQuota      int       `json:"used_quota"`
+	QuotaRemaining int       `json:"quota_remaining"` // max(0, MonthlyQuota - UsedQuota)
+	QuotaResetAt   time.Time `json:"quota_reset_at"`
+	SourceOrderNo  string    `json:"source_order_no,omitempty"`
+}
+
+// IsActive 判断订阅在 now 时刻是否处于有效期内。
+func (s *Subscription) IsActive(now time.Time) bool {
+	if s == nil || s.Status != SubStatusActive {
+		return false
+	}
+	return now.Before(s.ExpiresAt)
+}
+
+// EffectiveAt 按 30 天滚动周期推导 now 时刻的订阅视图（不修改原对象）。
+func (s *Subscription) EffectiveAt(now time.Time) *Subscription {
+	if s == nil {
+		return nil
+	}
+	cp := *s
+	if cp.Status == SubStatusActive && now.Before(cp.ExpiresAt) {
+		if !cp.QuotaResetAt.IsZero() && !now.Before(cp.QuotaResetAt) {
+			cp.UsedQuota = 0
+			cp.QuotaResetAt = advanceQuotaResetAt(cp.QuotaResetAt, now, cp.ExpiresAt)
+		}
+	}
+	rem := cp.MonthlyQuota - cp.UsedQuota
+	if rem < 0 {
+		rem = 0
+	}
+	cp.QuotaRemaining = rem
+	return &cp
+}
+
+func advanceQuotaResetAt(resetAt, now, expiresAt time.Time) time.Time {
+	cur := resetAt
+	for !cur.After(now) {
+		cur = cur.Add(subRollingCycle)
+		if !cur.Before(expiresAt) {
+			return expiresAt
+		}
+	}
+	if cur.After(expiresAt) {
+		return expiresAt
+	}
+	return cur
+}
+
+// PolicyInput 是 EvaluatePolicy 的输入上下文（见 phase2-spec §2.2.4）。
+type PolicyInput struct {
+	AuthEnabled   bool
+	Identity      auth.Identity
+	Subscription  *Subscription // 有效期内订阅，无则为 nil
+	Balance       int           // 当前可用积分
+	GuestQuota    auth.GuestQuotaStatus
+	TemplateID    string
+	Quality       string // "social" | "high"
+	BGM           string
+	Watermark     *bool // nil 表示未显式指定
+	CustomTag     string
+	CustomClips   int  // 自定义片段数量
+	HasMasterTape bool // data/clips/{match}_{steam32} 是否已有干净母带
+}
+
+// CostBreakdownItem 描述单条计费明细项。
+type CostBreakdownItem struct {
+	Code    string `json:"code"` // "base_render" | "master_reuse" | "premium_template" | "quality_high" | "no_watermark" | "custom_tag" | "custom_clips" | "member_discount" | "sub_quota_cover"
+	Label   string `json:"label"`
+	Credits int    `json:"credits"`
+}
+
+// PolicyDecision 是服务端权威权益裁决结果（见 phase2-spec §2.2.4）。
+type PolicyDecision struct {
+	Allowed            bool                `json:"allowed"`
+	HTTPStatus         int                 `json:"-"` // 拒绝时 402 或 403
+	DenialCode         string              `json:"denial_code,omitempty"`
+	DenialMessage      string              `json:"denial_message,omitempty"`
+	PlanUsed           string              `json:"plan_used"`    // "open" | "guest" | "credits" | "creator_sub" | "admin"
+	BillingMode        string              `json:"billing_mode"` // "none" | "guest_quota" | "sub_quota" | "credits"
+	Priority           int                 `json:"priority"`     // 服务端强制：guest=0, credits=5, creator_sub/admin=10
+	CostCredits        int                 `json:"cost_credits"` // 本次需冻结积分
+	EffectiveQuality   string              `json:"effective_quality"`
+	EffectiveWatermark bool                `json:"effective_watermark"`
+	HasMasterTape      bool                `json:"has_master_tape"`
+	Breakdown          []CostBreakdownItem `json:"breakdown"`
+	AvailableCredits   int                 `json:"available_credits"`
+	SubQuotaRemaining  int                 `json:"sub_quota_remaining"`
+}
+
+// PolicyEngine 负责商品目录查询与服务端权益裁决。
+type PolicyEngine struct {
+	pricing          PricingConfig
+	premiumTemplates map[string]struct{}
+	catalog          []SKU
+	catalogIndex     map[string]SKU
+	now              func() time.Time
+}
+
+// NewPolicyEngine 根据定价配置构造策略引擎与默认商品目录。
+func NewPolicyEngine(pricing PricingConfig) *PolicyEngine {
+	prem := make(map[string]struct{}, len(pricing.PremiumTemplateIDs))
+	for _, id := range pricing.PremiumTemplateIDs {
+		if s := strings.TrimSpace(id); s != "" {
+			prem[s] = struct{}{}
+		}
+	}
+	catalog := defaultCatalog()
+	idx := make(map[string]SKU, len(catalog))
+	for _, sku := range catalog {
+		idx[sku.Code] = sku
+	}
+	return &PolicyEngine{
+		pricing:          pricing,
+		premiumTemplates: prem,
+		catalog:          catalog,
+		catalogIndex:     idx,
+		now:              time.Now,
+	}
+}
+
+// SetClock 覆盖当前时间源（单测用）。
+func (p *PolicyEngine) SetClock(fn func() time.Time) {
+	if fn == nil {
+		p.now = time.Now
+		return
+	}
+	p.now = fn
+}
+
+// Pricing 返回当前定价配置。
+func (p *PolicyEngine) Pricing() PricingConfig {
+	return p.pricing
+}
+
+// IsPremiumTemplate 判断模板 ID 是否属于高级模板。
+func (p *PolicyEngine) IsPremiumTemplate(templateID string) bool {
+	_, ok := p.premiumTemplates[strings.TrimSpace(templateID)]
+	return ok
+}
+
+// Catalog 返回全部可售商品 SKU 副本。
+func (p *PolicyEngine) Catalog() []SKU {
+	out := make([]SKU, len(p.catalog))
+	copy(out, p.catalog)
+	return out
+}
+
+// GetSKU 按 sku 代码查询商品。
+func (p *PolicyEngine) GetSKU(code string) (SKU, bool) {
+	sku, ok := p.catalogIndex[strings.TrimSpace(code)]
+	return sku, ok
+}
+
+// EvaluatePolicy 100% 在服务端强制裁决任务权限、规范化选项、队列优先级与所需积分。
+func (p *PolicyEngine) EvaluatePolicy(in PolicyInput) PolicyDecision {
+	reqQuality := strings.TrimSpace(in.Quality)
+	if reqQuality == "" {
+		reqQuality = "social"
+	}
+	isPremiumTpl := p.IsPremiumTemplate(in.TemplateID)
+	wantsHighQuality := reqQuality == "high"
+	wantsNoWatermark := in.Watermark != nil && !*in.Watermark
+	wantsCustomTag := strings.TrimSpace(in.CustomTag) != ""
+	wantsCustomClips := in.CustomClips > 0
+
+	// 1. 开放模式（AUTH_ENABLED=0）：零门槛放行，保持客户端选项原样
+	if !in.AuthEnabled {
+		effWM := true
+		if in.Watermark != nil {
+			effWM = *in.Watermark
+		}
+		return PolicyDecision{
+			Allowed:            true,
+			PlanUsed:           PlanOpen,
+			BillingMode:        BillingModeNone,
+			Priority:           0,
+			CostCredits:        0,
+			EffectiveQuality:   reqQuality,
+			EffectiveWatermark: effWM,
+			HasMasterTape:      in.HasMasterTape,
+			Breakdown:          []CostBreakdownItem{},
+			AvailableCredits:   in.Balance,
+		}
+	}
+
+	// 2. 管理员：全特权 0 扣点 + priority=10，Watermark==nil 时默认 false
+	if in.Identity.IsAdmin() {
+		effWM := false
+		if in.Watermark != nil {
+			effWM = *in.Watermark
+		}
+		return PolicyDecision{
+			Allowed:            true,
+			PlanUsed:           PlanAdmin,
+			BillingMode:        BillingModeNone,
+			Priority:           PriorityAdmin,
+			CostCredits:        0,
+			EffectiveQuality:   reqQuality,
+			EffectiveWatermark: effWM,
+			HasMasterTape:      in.HasMasterTape,
+			Breakdown:          []CostBreakdownItem{},
+			AvailableCredits:   in.Balance,
+		}
+	}
+
+	// 3. 访客（未登录）：禁止高级特权，强制 social + 水印，走每日免费配额
+	if !in.Identity.Authenticated {
+		dec := PolicyDecision{
+			PlanUsed:           PlanGuest,
+			BillingMode:        BillingModeGuestQuota,
+			Priority:           PriorityGuest,
+			CostCredits:        0,
+			EffectiveQuality:   "social",
+			EffectiveWatermark: true,
+			HasMasterTape:      in.HasMasterTape,
+			Breakdown:          []CostBreakdownItem{},
+		}
+		if isPremiumTpl || wantsHighQuality || wantsNoWatermark || wantsCustomTag || wantsCustomClips {
+			dec.Allowed = false
+			dec.HTTPStatus = http.StatusForbidden
+			dec.DenialCode = DenialFeatureRequiresLogin
+			dec.DenialMessage = "该高级功能需登录后使用"
+			return dec
+		}
+		if in.GuestQuota.Remaining <= 0 {
+			dec.Allowed = false
+			dec.HTTPStatus = http.StatusPaymentRequired
+			dec.DenialCode = DenialGuestQuotaExceeded
+			dec.DenialMessage = "今日免费体验配额已用完，登录后即可获得新手积分继续生成"
+			return dec
+		}
+		dec.Allowed = true
+		return dec
+	}
+
+	now := p.now()
+
+	// 4. 有效创作者月卡/季卡用户
+	if in.Subscription != nil && in.Subscription.IsActive(now) {
+		effSub := in.Subscription.EffectiveAt(now)
+		effWM := false
+		if in.Watermark != nil {
+			effWM = *in.Watermark
+		}
+		breakdown, standardTotal := p.computeStandardBreakdown(
+			in.HasMasterTape, isPremiumTpl, wantsHighQuality, !effWM, wantsCustomTag, wantsCustomClips,
+		)
+		dec := PolicyDecision{
+			PlanUsed:           PlanCreatorSub,
+			Priority:           PriorityCreatorSub,
+			EffectiveQuality:   reqQuality,
+			EffectiveWatermark: effWM,
+			HasMasterTape:      in.HasMasterTape,
+			AvailableCredits:   in.Balance,
+			SubQuotaRemaining:  effSub.QuotaRemaining,
+		}
+		if effSub.UsedQuota < effSub.MonthlyQuota {
+			breakdown = append(breakdown, CostBreakdownItem{
+				Code:    "sub_quota_cover",
+				Label:   "月卡额度免扣",
+				Credits: -standardTotal,
+			})
+			dec.Allowed = true
+			dec.BillingMode = BillingModeSubQuota
+			dec.CostCredits = 0
+			dec.Breakdown = breakdown
+			return dec
+		}
+
+		// 当月配额耗尽：标准公式 5 折向上取整
+		discounted := (standardTotal + 1) / 2
+		discount := standardTotal - discounted
+		if discount > 0 {
+			breakdown = append(breakdown, CostBreakdownItem{
+				Code:    "member_discount",
+				Label:   "会员超额 5 折优惠",
+				Credits: -discount,
+			})
+		}
+		dec.BillingMode = BillingModeCredits
+		dec.CostCredits = discounted
+		dec.Breakdown = breakdown
+		if in.Balance < discounted {
+			dec.Allowed = false
+			dec.HTTPStatus = http.StatusPaymentRequired
+			dec.DenialCode = DenialInsufficientCredits
+			dec.DenialMessage = fmt.Sprintf("积分不足：本次需要 %d 积分，当前可用 %d 积分", discounted, in.Balance)
+			return dec
+		}
+		dec.Allowed = true
+		return dec
+	}
+
+	// 5. 普通登录用户（积分模式）：Watermark==nil 时默认 true（保留水印，不加收去水印积分）
+	effWM := true
+	if in.Watermark != nil {
+		effWM = *in.Watermark
+	}
+	breakdown, total := p.computeStandardBreakdown(
+		in.HasMasterTape, isPremiumTpl, wantsHighQuality, !effWM, wantsCustomTag, wantsCustomClips,
+	)
+	dec := PolicyDecision{
+		PlanUsed:           PlanCredits,
+		BillingMode:        BillingModeCredits,
+		Priority:           PriorityCredits,
+		CostCredits:        total,
+		EffectiveQuality:   reqQuality,
+		EffectiveWatermark: effWM,
+		HasMasterTape:      in.HasMasterTape,
+		Breakdown:          breakdown,
+		AvailableCredits:   in.Balance,
+	}
+	if in.Balance < total {
+		dec.Allowed = false
+		dec.HTTPStatus = http.StatusPaymentRequired
+		dec.DenialCode = DenialInsufficientCredits
+		dec.DenialMessage = fmt.Sprintf("积分不足：本次需要 %d 积分，当前可用 %d 积分", total, in.Balance)
+		return dec
+	}
+	dec.Allowed = true
+	return dec
+}
+
+func (p *PolicyEngine) computeStandardBreakdown(
+	hasMasterTape, isPremiumTpl, wantsHighQuality, noWatermark, wantsCustomTag, wantsCustomClips bool,
+) ([]CostBreakdownItem, int) {
+	items := make([]CostBreakdownItem, 0, 6)
+	total := 0
+
+	if hasMasterTape {
+		items = append(items, CostBreakdownItem{
+			Code:    "master_reuse",
+			Label:   "母带复用重合成",
+			Credits: p.pricing.MasterReuseCredits,
+		})
+		total += p.pricing.MasterReuseCredits
+	} else {
+		items = append(items, CostBreakdownItem{
+			Code:    "base_render",
+			Label:   "基础录制合成",
+			Credits: p.pricing.BaseRenderCredits,
+		})
+		total += p.pricing.BaseRenderCredits
+	}
+
+	if isPremiumTpl && p.pricing.PremiumTemplateCredits > 0 {
+		items = append(items, CostBreakdownItem{
+			Code:    "premium_template",
+			Label:   "高级模板附加",
+			Credits: p.pricing.PremiumTemplateCredits,
+		})
+		total += p.pricing.PremiumTemplateCredits
+	}
+	if wantsHighQuality && p.pricing.QualityHighCredits > 0 {
+		items = append(items, CostBreakdownItem{
+			Code:    "quality_high",
+			Label:   "1080p60 原画",
+			Credits: p.pricing.QualityHighCredits,
+		})
+		total += p.pricing.QualityHighCredits
+	}
+	if noWatermark && p.pricing.NoWatermarkCredits > 0 {
+		items = append(items, CostBreakdownItem{
+			Code:    "no_watermark",
+			Label:   "去除品牌水印",
+			Credits: p.pricing.NoWatermarkCredits,
+		})
+		total += p.pricing.NoWatermarkCredits
+	}
+	if wantsCustomTag && p.pricing.CustomTagCredits > 0 {
+		items = append(items, CostBreakdownItem{
+			Code:    "custom_tag",
+			Label:   "主播自定义角标",
+			Credits: p.pricing.CustomTagCredits,
+		})
+		total += p.pricing.CustomTagCredits
+	}
+	if wantsCustomClips && p.pricing.CustomClipsCredits > 0 {
+		items = append(items, CostBreakdownItem{
+			Code:    "custom_clips",
+			Label:   "自定义高光片段",
+			Credits: p.pricing.CustomClipsCredits,
+		})
+		total += p.pricing.CustomClipsCredits
+	}
+	return items, total
+}
+
+func defaultCatalog() []SKU {
+	return []SKU{
+		{
+			Code:        "credits_50",
+			Kind:        SKUKindCredits,
+			Name:        "体验积分包（50 积分）",
+			Description: "到账 50 积分，长期有效",
+			AmountFen:   990,
+			Currency:    "CNY",
+			Credits:     50,
+		},
+		{
+			Code:        "credits_150",
+			Kind:        SKUKindCredits,
+			Name:        "开黑积分包（150 积分）",
+			Description: "到账 150 积分（含赠 30），长期有效",
+			AmountFen:   2490,
+			Currency:    "CNY",
+			Credits:     150,
+			Badge:       "最受欢迎",
+		},
+		{
+			Code:        "credits_400",
+			Kind:        SKUKindCredits,
+			Name:        "战队积分包（400 积分）",
+			Description: "到账 400 积分（含赠 100），长期有效",
+			AmountFen:   5990,
+			Currency:    "CNY",
+			Credits:     400,
+			Badge:       "超值",
+		},
+		{
+			Code:         "sub_creator_monthly",
+			Kind:         SKUKindSubscription,
+			Name:         "创作者月卡（30 天）",
+			Description:  "30 天内 60 次全特效免扣点 + VIP 优先插队 + 超额享 5 折",
+			AmountFen:    3990,
+			Currency:     "CNY",
+			PlanCode:     PlanCodeCreatorMonthly,
+			DurationDays: 30,
+			MonthlyQuota: 60,
+			Badge:        "最受欢迎",
+		},
+		{
+			Code:         "sub_creator_quarterly",
+			Kind:         SKUKindSubscription,
+			Name:         "创作者季卡（90 天）",
+			Description:  "90 天内每月 60 次全特效免扣点 + VIP 优先插队 + 额外赠 100 积分",
+			AmountFen:    9900,
+			Currency:     "CNY",
+			Credits:      100,
+			PlanCode:     PlanCodeCreatorQuarterly,
+			DurationDays: 90,
+			MonthlyQuota: 60,
+			Badge:        "超值",
+		},
+	}
+}
+
+func envIntNonNeg(key string, def int) int {
+	raw := strings.TrimSpace(os.Getenv(key))
+	if raw == "" {
+		return def
+	}
+	v, err := strconv.Atoi(raw)
+	if err != nil || v < 0 {
+		return def
+	}
+	return v
+}

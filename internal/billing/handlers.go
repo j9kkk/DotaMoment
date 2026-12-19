@@ -1,0 +1,192 @@
+package billing
+
+import (
+	"encoding/json"
+	"io"
+	"net/http"
+	"strconv"
+
+	"github.com/j9kkk/dotamoment/internal/auth"
+)
+
+const maxBillingBodyBytes = 64 << 10 // 64 KiB
+
+// HandlerDeps 注入计费接口所需的外部上下文依赖（由 Wave 2 装配）。
+type HandlerDeps struct {
+	AuthEnabled     bool
+	IdentityFromReq func(r *http.Request) auth.Identity
+	HasMasterTape   func(matchID, steam32ID int64) bool
+	GetGuestQuota   func(r *http.Request, id auth.Identity) (auth.GuestQuotaStatus, error)
+}
+
+// Handlers 提供 /api/billing/plans、/balance、/ledger、/estimate HTTP 接口。
+type Handlers struct {
+	store  *Store
+	policy *PolicyEngine
+	deps   HandlerDeps
+}
+
+// NewHandlers 构造计费与账本 HTTP 处理器。
+func NewHandlers(store *Store, policy *PolicyEngine, deps HandlerDeps) *Handlers {
+	return &Handlers{
+		store:  store,
+		policy: policy,
+		deps:   deps,
+	}
+}
+
+// Register 在 ServeMux 上注册计费与账本路由。
+func (h *Handlers) Register(mux *http.ServeMux) {
+	mux.HandleFunc("GET /api/billing/plans", h.handlePlans)
+	mux.HandleFunc("GET /api/billing/balance", h.handleBalance)
+	mux.HandleFunc("GET /api/billing/ledger", h.handleLedger)
+	mux.HandleFunc("POST /api/billing/estimate", h.handleEstimate)
+}
+
+func (h *Handlers) identity(r *http.Request) auth.Identity {
+	if h.deps.IdentityFromReq != nil {
+		return h.deps.IdentityFromReq(r)
+	}
+	return auth.IdentityFromContext(r.Context())
+}
+
+func (h *Handlers) handlePlans(w http.ResponseWriter, r *http.Request) {
+	writeBillingJSON(w, http.StatusOK, map[string]any{
+		"plans":   h.policy.Catalog(),
+		"pricing": h.policy.Pricing().Summary(),
+	})
+}
+
+func (h *Handlers) handleBalance(w http.ResponseWriter, r *http.Request) {
+	id := h.identity(r)
+	if !id.Authenticated || id.User == nil {
+		writeBillingErr(w, http.StatusUnauthorized, "请先登录", "UNAUTHORIZED")
+		return
+	}
+	acc, err := h.store.GetAccount(id.User.ID)
+	if err != nil {
+		writeBillingErr(w, http.StatusInternalServerError, "查询积分余额失败", "INTERNAL_ERROR")
+		return
+	}
+	sub, err := h.store.GetActiveSubscription(id.User.ID)
+	if err != nil {
+		writeBillingErr(w, http.StatusInternalServerError, "查询订阅状态失败", "INTERNAL_ERROR")
+		return
+	}
+	writeBillingJSON(w, http.StatusOK, map[string]any{
+		"user_id":      acc.UserID,
+		"balance":      acc.Balance,
+		"frozen":       acc.Frozen,
+		"total_earned": acc.TotalEarned,
+		"total_spent":  acc.TotalSpent,
+		"subscription": sub,
+	})
+}
+
+func (h *Handlers) handleLedger(w http.ResponseWriter, r *http.Request) {
+	id := h.identity(r)
+	if !id.Authenticated || id.User == nil {
+		writeBillingErr(w, http.StatusUnauthorized, "请先登录", "UNAUTHORIZED")
+		return
+	}
+	limit := parseQueryInt(r, "limit", 30)
+	if limit <= 0 {
+		limit = 30
+	}
+	if limit > 100 {
+		limit = 100
+	}
+	offset := parseQueryInt(r, "offset", 0)
+	if offset < 0 {
+		offset = 0
+	}
+	items, total, err := h.store.ListLedger(id.User.ID, limit, offset)
+	if err != nil {
+		writeBillingErr(w, http.StatusInternalServerError, "查询积分流水失败", "INTERNAL_ERROR")
+		return
+	}
+	writeBillingJSON(w, http.StatusOK, map[string]any{
+		"items":  items,
+		"total":  total,
+		"limit":  limit,
+		"offset": offset,
+	})
+}
+
+type estimateReq struct {
+	MatchID     int64             `json:"match_id"`
+	Steam32ID   int64             `json:"steam32_id"`
+	TemplateID  string            `json:"template_id"`
+	Quality     string            `json:"quality"`
+	BGM         string            `json:"bgm"`
+	Watermark   *bool             `json:"watermark"`
+	CustomTag   string            `json:"custom_tag"`
+	CustomClips []json.RawMessage `json:"custom_clips"`
+}
+
+func (h *Handlers) handleEstimate(w http.ResponseWriter, r *http.Request) {
+	defer r.Body.Close()
+	var req estimateReq
+	if err := json.NewDecoder(io.LimitReader(r.Body, maxBillingBodyBytes)).Decode(&req); err != nil {
+		writeBillingErr(w, http.StatusBadRequest, "请求 JSON 格式错误", "BAD_REQUEST")
+		return
+	}
+
+	id := h.identity(r)
+	in := PolicyInput{
+		AuthEnabled: h.deps.AuthEnabled,
+		Identity:    id,
+		TemplateID:  req.TemplateID,
+		Quality:     req.Quality,
+		BGM:         req.BGM,
+		Watermark:   req.Watermark,
+		CustomTag:   req.CustomTag,
+		CustomClips: len(req.CustomClips),
+	}
+	if h.deps.HasMasterTape != nil && req.MatchID > 0 && req.Steam32ID > 0 {
+		in.HasMasterTape = h.deps.HasMasterTape(req.MatchID, req.Steam32ID)
+	}
+
+	if h.deps.AuthEnabled {
+		if id.Authenticated && id.User != nil && h.store != nil {
+			if acc, err := h.store.GetAccount(id.User.ID); err == nil && acc != nil {
+				in.Balance = acc.Balance
+			}
+			if sub, err := h.store.GetActiveSubscription(id.User.ID); err == nil {
+				in.Subscription = sub
+			}
+		} else if !id.Authenticated && h.deps.GetGuestQuota != nil {
+			if q, err := h.deps.GetGuestQuota(r, id); err == nil {
+				in.GuestQuota = q
+			}
+		}
+	}
+
+	decision := h.policy.EvaluatePolicy(in)
+	writeBillingJSON(w, http.StatusOK, decision)
+}
+
+func parseQueryInt(r *http.Request, key string, def int) int {
+	raw := r.URL.Query().Get(key)
+	if raw == "" {
+		return def
+	}
+	v, err := strconv.Atoi(raw)
+	if err != nil {
+		return def
+	}
+	return v
+}
+
+func writeBillingJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(v)
+}
+
+func writeBillingErr(w http.ResponseWriter, status int, msg, code string) {
+	writeBillingJSON(w, status, APIError{
+		Error: msg,
+		Code:  code,
+	})
+}

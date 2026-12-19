@@ -2,12 +2,15 @@ package replay
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -522,5 +525,303 @@ func TestDownloadDoesNotRetry4xx(t *testing.T) {
 	}
 	if _, err := os.Stat(dest + ".part"); !os.IsNotExist(err) {
 		t.Fatalf("404 后不应残留 .part: %v", err)
+	}
+}
+
+func TestNewClientAndNewClientFromEnvDefaults(t *testing.T) {
+	// 零值 &Client{} 必须保持 60s 近期缓存与 0 次 API 重试，保障向后兼容。
+	zero := &Client{}
+	if zero.recentTTL() != 60*time.Second {
+		t.Fatalf("零值 Client recentTTL = %v，期望 60s", zero.recentTTL())
+	}
+	if len(zero.APIRetryBackoff) != 0 {
+		t.Fatalf("零值 Client APIRetryBackoff 应为空，实际 %v", zero.APIRetryBackoff)
+	}
+
+	// NewClient() 默认带 1s/2s 退避。
+	nc := NewClient()
+	if len(nc.APIRetryBackoff) != 2 || nc.APIRetryBackoff[0] != time.Second || nc.APIRetryBackoff[1] != 2*time.Second {
+		t.Fatalf("NewClient APIRetryBackoff = %v，期望 [1s 2s]", nc.APIRetryBackoff)
+	}
+
+	// NewClientFromEnv() 默认值（空环境变量）。
+	t.Setenv("OPENDOTA_API_KEY", "")
+	t.Setenv("OPENDOTA_RECENT_CACHE_TTL_SEC", "")
+	t.Setenv("OPENDOTA_MATCH_CACHE_TTL_HOURS", "")
+	defEnv := NewClientFromEnv()
+	if defEnv.APIKey != "" || defEnv.recentTTL() != 120*time.Second || defEnv.matchTTL() != 24*time.Hour {
+		t.Fatalf("NewClientFromEnv 默认值不符: key=%q recent=%v match=%v", defEnv.APIKey, defEnv.recentTTL(), defEnv.matchTTL())
+	}
+	if len(defEnv.APIRetryBackoff) != 2 {
+		t.Fatalf("NewClientFromEnv 应装配重试退避，实际 %v", defEnv.APIRetryBackoff)
+	}
+
+	// NewClientFromEnv() 自定义环境变量。
+	t.Setenv("OPENDOTA_API_KEY", "  test-od-key-42  ")
+	t.Setenv("OPENDOTA_RECENT_CACHE_TTL_SEC", "300")
+	t.Setenv("OPENDOTA_MATCH_CACHE_TTL_HOURS", "48")
+	custom := NewClientFromEnv()
+	if custom.APIKey != "test-od-key-42" {
+		t.Fatalf("APIKey = %q，期望 test-od-key-42", custom.APIKey)
+	}
+	if custom.recentTTL() != 300*time.Second {
+		t.Fatalf("recentTTL = %v，期望 300s", custom.recentTTL())
+	}
+	if custom.matchTTL() != 48*time.Hour {
+		t.Fatalf("matchTTL = %v，期望 48h", custom.matchTTL())
+	}
+}
+
+func TestAPIKeyAttachedAndRedactedInErrors(t *testing.T) {
+	const secret = "super-secret-opendota-key-999"
+	var (
+		mu       sync.Mutex
+		seenKeys = make(map[string]string)
+	)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		seenKeys[r.Method+" "+r.URL.Path] = r.URL.Query().Get("api_key")
+		mu.Unlock()
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/matches/10":
+			_ = json.NewEncoder(w).Encode(map[string]any{"match_id": 10, "cluster": 378, "replay_salt": 123})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/replays":
+			_ = json.NewEncoder(w).Encode([]map[string]any{{"match_id": 10, "cluster": 378, "replay_salt": 123}})
+		case r.Method == http.MethodPost && r.URL.Path == "/api/request/10":
+			_, _ = w.Write([]byte(`{"job":{"jobId":1}}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/api/matches/500":
+			// 模拟上游错误体回显 URL/secret，验证脱敏。
+			http.Error(w, "upstream failed for key="+secret+" url=https://api.opendota.com/api/matches/500?api_key="+secret, http.StatusInternalServerError)
+		case r.Method == http.MethodGet && r.URL.Path == "/cdn/file.dem.bz2":
+			_, _ = w.Write([]byte("valve-cdn-bytes"))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	c := &Client{
+		BaseURL: srv.URL + "/api",
+		HTTP:    srv.Client(),
+		APIKey:  secret,
+	}
+
+	if _, err := c.Match(10); err != nil {
+		t.Fatalf("Match 失败: %v", err)
+	}
+	if _, err := c.Replays(10); err != nil {
+		t.Fatalf("Replays 失败: %v", err)
+	}
+	if err := c.RequestParse(10); err != nil {
+		t.Fatalf("RequestParse 失败: %v", err)
+	}
+	if _, err := c.Download(srv.URL+"/cdn/file.dem.bz2", filepath.Join(t.TempDir(), "f.bz2")); err != nil {
+		t.Fatalf("Download 失败: %v", err)
+	}
+
+	mu.Lock()
+	for _, ep := range []string{"GET /api/matches/10", "GET /api/replays", "POST /api/request/10"} {
+		if seenKeys[ep] != secret {
+			t.Errorf("%s 未携带 api_key: got %q", ep, seenKeys[ep])
+		}
+	}
+	if seenKeys["GET /cdn/file.dem.bz2"] != "" {
+		t.Errorf("Valve CDN 下载绝不应携带 OpenDota api_key: got %q", seenKeys["GET /cdn/file.dem.bz2"])
+	}
+	mu.Unlock()
+
+	// HTTP 错误响应体不得泄漏 api_key。
+	_, httpErr := c.Match(500)
+	if httpErr == nil {
+		t.Fatal("500 应返回错误")
+	}
+	if strings.Contains(httpErr.Error(), secret) {
+		t.Fatalf("HTTP 错误字符串泄漏了 api_key: %s", httpErr.Error())
+	}
+
+	// 网络层错误（*url.Error）不得泄漏 api_key。
+	dead := httptest.NewServer(http.NotFoundHandler())
+	deadURL := dead.URL
+	dead.Close()
+	cDead := &Client{BaseURL: deadURL + "/api", HTTP: &http.Client{Timeout: time.Second}, APIKey: secret}
+	_, netErr := cDead.Match(10)
+	if netErr == nil {
+		t.Fatal("不可达服务应返回网络错误")
+	}
+	if strings.Contains(netErr.Error(), secret) {
+		t.Fatalf("网络错误字符串泄漏了 api_key: %s", netErr.Error())
+	}
+	if !strings.Contains(netErr.Error(), "api_key=REDACTED") {
+		t.Fatalf("网络错误 URL 应脱敏为 api_key=REDACTED，实际: %s", netErr.Error())
+	}
+}
+
+func TestAPIRetryOn429WithRetryAfterAnd5xx(t *testing.T) {
+	var (
+		mu       sync.Mutex
+		attempts int
+		slept    []time.Duration
+	)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		attempts++
+		n := attempts
+		mu.Unlock()
+		switch n {
+		case 1:
+			w.Header().Set("Retry-After", "2")
+			http.Error(w, "rate limit 1", http.StatusTooManyRequests)
+		case 2:
+			// 超大 Retry-After 应封顶到 10s。
+			w.Header().Set("Retry-After", "60")
+			http.Error(w, "rate limit 2", http.StatusTooManyRequests)
+		default:
+			_ = json.NewEncoder(w).Encode(map[string]any{"match_id": 88, "cluster": 378, "replay_salt": 555})
+		}
+	}))
+	defer srv.Close()
+
+	c := &Client{
+		BaseURL:         srv.URL + "/api",
+		HTTP:            srv.Client(),
+		APIRetryBackoff: []time.Duration{time.Second, 2 * time.Second},
+		sleepFunc: func(ctx context.Context, d time.Duration) error {
+			mu.Lock()
+			slept = append(slept, d)
+			mu.Unlock()
+			return ctx.Err()
+		},
+	}
+
+	mi, err := c.Match(88)
+	if err != nil {
+		t.Fatalf("429 重试后应成功，实际 %v", err)
+	}
+	if mi.ReplaySalt != 555 {
+		t.Fatalf("解析结果不符: %+v", mi)
+	}
+	if attempts != 3 {
+		t.Fatalf("应请求 3 次，实际 %d", attempts)
+	}
+	if len(slept) != 2 || slept[0] != 2*time.Second || slept[1] != 10*time.Second {
+		t.Fatalf("Retry-After 等待序列 = %v，期望 [2s 10s]", slept)
+	}
+
+	// 429 重试耗尽应返回包装 ErrRateLimited 的错误。
+	always429 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "too many requests", http.StatusTooManyRequests)
+	}))
+	defer always429.Close()
+
+	c429 := &Client{
+		BaseURL:         always429.URL + "/api",
+		HTTP:            always429.Client(),
+		APIRetryBackoff: []time.Duration{0, 0},
+	}
+	_, err = c429.Match(88)
+	if !errors.Is(err, ErrRateLimited) {
+		t.Fatalf("429 耗尽应返回 ErrRateLimited，实际 %v", err)
+	}
+
+	// 非 429 的 502 重试耗尽不得包装 ErrRateLimited。
+	always502 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "bad gateway", http.StatusBadGateway)
+	}))
+	defer always502.Close()
+
+	c502 := &Client{
+		BaseURL:         always502.URL + "/api",
+		HTTP:            always502.Client(),
+		APIRetryBackoff: []time.Duration{0},
+	}
+	_, err = c502.Match(88)
+	if err == nil {
+		t.Fatal("502 应返回错误")
+	}
+	if errors.Is(err, ErrRateLimited) {
+		t.Fatalf("502 错误不应匹配 ErrRateLimited: %v", err)
+	}
+
+	// ctx 取消应立即中断 Retry-After 等待。
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	cCancel := &Client{
+		BaseURL:         always429.URL + "/api",
+		HTTP:            always429.Client(),
+		APIRetryBackoff: []time.Duration{5 * time.Second},
+	}
+	if _, err := cCancel.getJSON(ctx, always429.URL+"/api/matches/88", "OpenDota"); !errors.Is(err, context.Canceled) {
+		t.Fatalf("已取消 ctx 应立即返回 context.Canceled，实际 %v", err)
+	}
+}
+
+func TestMatchReplaySQLiteCachePersistence(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "opendota_cache.db")
+	fixedNow := time.Date(2026, 6, 15, 12, 0, 0, 0, time.UTC)
+
+	var (
+		mu    sync.Mutex
+		calls int
+	)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		calls++
+		mu.Unlock()
+		if r.URL.Path == "/api/matches/42" {
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"match_id":    42,
+				"cluster":     378,
+				"replay_salt": 777,
+				"duration":    1800,
+			})
+			return
+		}
+		http.Error(w, "server error", http.StatusInternalServerError)
+	}))
+	defer srv.Close()
+
+	cache1, err := OpenCache(dbPath)
+	if err != nil {
+		t.Fatalf("OpenCache 失败: %v", err)
+	}
+	c1 := &Client{
+		BaseURL: srv.URL + "/api",
+		HTTP:    srv.Client(),
+		nowFunc: func() time.Time { return fixedNow },
+	}
+	c1.SetCache(cache1)
+
+	mi1, err := c1.MatchReplay(42)
+	if err != nil || mi1.ReplaySalt != 777 {
+		t.Fatalf("首次 MatchReplay 失败: mi=%+v err=%v", mi1, err)
+	}
+	// 错误结果绝不写入缓存。
+	if _, err := c1.MatchReplay(999); err == nil {
+		t.Fatal("500 比赛应返回错误")
+	}
+	if _, ok, err := cache1.Get(matchReplayCacheKey(999), fixedNow); err != nil || ok {
+		t.Fatalf("错误结果不应写入持久化缓存: ok=%v err=%v", ok, err)
+	}
+	if err := cache1.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	// 模拟进程重启：重新打开缓存，24h 内直接命中 SQLite，不再访问 OpenDota。
+	cache2, err := OpenCache(dbPath)
+	if err != nil {
+		t.Fatalf("重启后 OpenCache 失败: %v", err)
+	}
+	defer cache2.Close()
+
+	c2 := &Client{
+		BaseURL: "http://127.0.0.1:1/api", // 不可达地址，确保完全走缓存
+		HTTP:    &http.Client{Timeout: time.Second},
+		nowFunc: func() time.Time { return fixedNow.Add(12 * time.Hour) },
+	}
+	c2.SetCache(cache2)
+
+	mi2, err := c2.MatchReplay(42)
+	if err != nil || mi2.ReplaySalt != 777 || mi2.Cluster != 378 {
+		t.Fatalf("重启后应命中 SQLite 比赛缓存: mi=%+v err=%v", mi2, err)
 	}
 }

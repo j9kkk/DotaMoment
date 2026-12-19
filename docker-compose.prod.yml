@@ -1,0 +1,92 @@
+# DotaMoment production overlay (Phase 1 / v0.3-alpha).
+#
+# Usage:
+#   cp .env.example .env      # set DOMAIN, WORKER_TOKEN, OPENDOTA_API_KEY, S3_*, ALERT_*
+#   docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d
+#
+# Security & steady-state defaults layered on top of docker-compose.yml:
+#   * server binds strictly to loopback (127.0.0.1:${DOTAMOMENT_PORT:-8080}) so host
+#     networking never exposes the control plane directly to the public internet;
+#   * Caddy terminates TLS (automatic Let's Encrypt), blocks external access to
+#     /api/worker/* (403), caches template samples/posters, and probes /healthz
+#     (note: server image is `FROM scratch` without curl/shell, so Caddy handles probing);
+#   * worker Bearer auth (WORKER_TOKEN), per-IP rate limiting, proxy header trust,
+#     structured JSON logging, Lease Reaper, S3/OSS/COS storage, and webhook alerts
+#     are all wired via environment variables.
+services:
+  server:
+    environment:
+      # Network binding & public share URL
+      LISTEN_ADDR: 127.0.0.1:${DOTAMOMENT_PORT:-8080}
+      PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-}
+
+      # Structured logging & readiness probes
+      LOG_FORMAT: ${LOG_FORMAT:-json}
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+      READY_REQUIRE_WORKER: ${READY_REQUIRE_WORKER:-1}
+      WORKER_OFFLINE_SEC: ${WORKER_OFFLINE_SEC:-120}
+
+      # Worker Bearer auth & public API rate limiting
+      # Set a strong random WORKER_TOKEN in .env for production deployments.
+      WORKER_TOKEN: ${WORKER_TOKEN:-}
+      RATE_LIMIT_ENABLED: ${RATE_LIMIT_ENABLED:-1}
+      RATE_LIMIT_READ_RPM: ${RATE_LIMIT_READ_RPM:-120}
+      RATE_LIMIT_WRITE_RPM: ${RATE_LIMIT_WRITE_RPM:-20}
+      MAX_INFLIGHT_JOBS_PER_IP: ${MAX_INFLIGHT_JOBS_PER_IP:-3}
+      TRUST_PROXY_HEADERS: ${TRUST_PROXY_HEADERS:-1}
+
+      # Queue Lease Reaper
+      RENDER_LEASE_TIMEOUT_SEC: ${RENDER_LEASE_TIMEOUT_SEC:-180}
+      ANALYZE_TIMEOUT_SEC: ${ANALYZE_TIMEOUT_SEC:-900}
+      JOB_MAX_RETRIES: ${JOB_MAX_RETRIES:-1}
+      REAPER_INTERVAL_SEC: ${REAPER_INTERVAL_SEC:-30}
+
+      # OpenDota resilience & isolated SQLite cache
+      OPENDOTA_API_KEY: ${OPENDOTA_API_KEY:-}
+      OPENDOTA_CACHE_DB: ${OPENDOTA_CACHE_DB:-/data/opendota_cache.db}
+      OPENDOTA_RECENT_CACHE_TTL_SEC: ${OPENDOTA_RECENT_CACHE_TTL_SEC:-120}
+      OPENDOTA_MATCH_CACHE_TTL_HOURS: ${OPENDOTA_MATCH_CACHE_TTL_HOURS:-24}
+
+      # Media storage provider (local | s3)
+      STORAGE_BACKEND: ${STORAGE_BACKEND:-local}
+      S3_ENDPOINT: ${S3_ENDPOINT:-}
+      S3_REGION: ${S3_REGION:-}
+      S3_BUCKET: ${S3_BUCKET:-}
+      S3_ACCESS_KEY_ID: ${S3_ACCESS_KEY_ID:-}
+      S3_SECRET_ACCESS_KEY: ${S3_SECRET_ACCESS_KEY:-}
+      S3_KEY_PREFIX: ${S3_KEY_PREFIX:-}
+      S3_PATH_STYLE: ${S3_PATH_STYLE:-0}
+      S3_PUBLIC_BASE_URL: ${S3_PUBLIC_BASE_URL:-}
+      S3_PRESIGN_TTL_SEC: ${S3_PRESIGN_TTL_SEC:-3600}
+      STORAGE_KEEP_LOCAL_COPY: ${STORAGE_KEEP_LOCAL_COPY:-0}
+
+      # Webhook alerting (generic | feishu | wecom)
+      ALERT_WEBHOOK_URL: ${ALERT_WEBHOOK_URL:-}
+      ALERT_WEBHOOK_FORMAT: ${ALERT_WEBHOOK_FORMAT:-generic}
+      ALERT_COOLDOWN_SEC: ${ALERT_COOLDOWN_SEC:-600}
+      ALERT_CONSECUTIVE_FAILURES: ${ALERT_CONSECUTIVE_FAILURES:-3}
+
+  renderer:
+    environment:
+      WORKER_TOKEN: ${WORKER_TOKEN:-}
+      WORKER_ID: ${WORKER_ID:-gpu-host-1}
+
+  caddy:
+    image: ${CADDY_IMAGE:-caddy:2-alpine}
+    network_mode: host
+    depends_on:
+      - server
+    environment:
+      DOMAIN: ${DOMAIN:-localhost}
+      DOTAMOMENT_PORT: ${DOTAMOMENT_PORT:-8080}
+    volumes:
+      - ./docker/Caddyfile:/etc/caddy/Caddyfile:ro
+      - ./data/caddy/data:/data
+      - ./data/caddy/config:/config
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:${DOTAMOMENT_PORT:-8080}/healthz >/dev/null 2>&1 || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    restart: unless-stopped

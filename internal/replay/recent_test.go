@@ -3,8 +3,10 @@ package replay
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"sync"
 	"testing"
 	"time"
@@ -245,9 +247,9 @@ func TestRecentMatchesEmptyAndErrorsNotCached(t *testing.T) {
 
 func TestPlayerProfileAndRefreshInvalidatesCache(t *testing.T) {
 	var (
-		mu          sync.Mutex
-		matchCalls  int
-		refreshed   bool
+		mu         sync.Mutex
+		matchCalls int
+		refreshed  bool
 	)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
@@ -308,5 +310,283 @@ func TestPlayerProfileAndRefreshInvalidatesCache(t *testing.T) {
 	got2, err := c.RecentMatches(172287252)
 	if err != nil || len(got2) != 1 || got2[0].GameMode != 23 || got2[0].HeroCN != "祈求者" {
 		t.Fatalf("刷新后重查不符: got=%+v err=%v", got2, err)
+	}
+}
+
+func TestRecentMatchesSQLitePersistenceAndRefreshEviction(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "recent_cache.db")
+	fixedNow := time.Date(2026, 6, 15, 12, 0, 0, 0, time.UTC)
+
+	var (
+		mu            sync.Mutex
+		matchCalls    int
+		refreshAPIKey string
+		profileAPIKey string
+	)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/players/555/matches":
+			mu.Lock()
+			matchCalls++
+			n := matchCalls
+			mu.Unlock()
+			_ = json.NewEncoder(w).Encode([]map[string]any{
+				{
+					"match_id":    int64(5000 + n),
+					"player_slot": 0,
+					"radiant_win": true,
+					"hero_id":     11,
+					"start_time":  fixedNow.Add(-time.Hour).Unix(),
+				},
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/players/556/matches":
+			_, _ = w.Write([]byte("[]"))
+		case r.Method == http.MethodGet && r.URL.Path == "/api/players/555":
+			mu.Lock()
+			profileAPIKey = r.URL.Query().Get("api_key")
+			mu.Unlock()
+			_ = json.NewEncoder(w).Encode(map[string]any{"profile": map[string]any{"account_id": 555, "personaname": "SF"}})
+		case r.Method == http.MethodPost && r.URL.Path == "/api/players/555/refresh":
+			mu.Lock()
+			refreshAPIKey = r.URL.Query().Get("api_key")
+			mu.Unlock()
+			_, _ = w.Write([]byte("{}"))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	cache1, err := OpenCache(dbPath)
+	if err != nil {
+		t.Fatalf("OpenCache 失败: %v", err)
+	}
+	c1 := &Client{
+		BaseURL: srv.URL + "/api",
+		HTTP:    srv.Client(),
+		APIKey:  "my-recent-key",
+		nowFunc: func() time.Time { return fixedNow },
+	}
+	c1.SetCache(cache1)
+
+	got1, err := c1.RecentMatches(555)
+	if err != nil || len(got1) != 1 || got1[0].MatchID != 5001 {
+		t.Fatalf("首次查询不符: got=%+v err=%v", got1, err)
+	}
+	// 空结果绝不写入持久化缓存。
+	empty, err := c1.RecentMatches(556)
+	if err != nil || len(empty) != 0 {
+		t.Fatalf("空结果查询不符: got=%+v err=%v", empty, err)
+	}
+	if _, ok, err := cache1.Get(recentCacheKey(556), fixedNow); err != nil || ok {
+		t.Fatalf("空结果不应写入 SQLite 缓存: ok=%v err=%v", ok, err)
+	}
+	if err := cache1.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	// 重启后用新 Client 打开同一个 SQLite 缓存：应直接命中缓存（不触发第 2 次 HTTP）。
+	cache2, err := OpenCache(dbPath)
+	if err != nil {
+		t.Fatalf("重启 OpenCache 失败: %v", err)
+	}
+	defer cache2.Close()
+
+	c2 := &Client{
+		BaseURL: srv.URL + "/api",
+		HTTP:    srv.Client(),
+		APIKey:  "my-recent-key",
+		nowFunc: func() time.Time { return fixedNow.Add(30 * time.Second) },
+	}
+	c2.SetCache(cache2)
+
+	got2, err := c2.RecentMatches(555)
+	if err != nil || len(got2) != 1 || got2[0].MatchID != 5001 {
+		t.Fatalf("重启后应命中 SQLite 缓存: got=%+v err=%v", got2, err)
+	}
+	mu.Lock()
+	callsBeforeRefresh := matchCalls
+	mu.Unlock()
+	if callsBeforeRefresh != 1 {
+		t.Fatalf("重启命中缓存不应再请求上游，实际 %d 次", callsBeforeRefresh)
+	}
+
+	// 顺带验证 PlayerProfileContext 与 RefreshPlayerContext 都携带 APIKey，且 Refresh 同步清掉 SQLite 缓存。
+	if _, err := c2.PlayerProfileContext(context.Background(), 555); err != nil {
+		t.Fatalf("PlayerProfileContext 失败: %v", err)
+	}
+	if err := c2.RefreshPlayerContext(context.Background(), 555); err != nil {
+		t.Fatalf("RefreshPlayerContext 失败: %v", err)
+	}
+	mu.Lock()
+	gotProfKey, gotRefKey := profileAPIKey, refreshAPIKey
+	mu.Unlock()
+	if gotProfKey != "my-recent-key" || gotRefKey != "my-recent-key" {
+		t.Fatalf("profile/refresh 应携带 api_key: profile=%q refresh=%q", gotProfKey, gotRefKey)
+	}
+	if _, _, ok, err := cache2.GetStale(recentCacheKey(555), fixedNow.Add(30*time.Second), 30*time.Minute); err != nil || ok {
+		t.Fatalf("RefreshPlayerContext 后 SQLite 缓存应已删除: ok=%v err=%v", ok, err)
+	}
+
+	got3, err := c2.RecentMatches(555)
+	if err != nil || len(got3) != 1 || got3[0].MatchID != 5002 {
+		t.Fatalf("Refresh 后应重新拉取最新数据 5002: got=%+v err=%v", got3, err)
+	}
+}
+
+func TestRecentMatches429StaleCacheGraceFallback(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "stale_cache.db")
+	cache, err := OpenCache(dbPath)
+	if err != nil {
+		t.Fatalf("OpenCache 失败: %v", err)
+	}
+	defer cache.Close()
+
+	var (
+		mu       sync.Mutex
+		mode     = "ok"
+		clockNow = time.Date(2026, 6, 15, 12, 0, 0, 0, time.UTC)
+	)
+	nowFn := func() time.Time {
+		mu.Lock()
+		defer mu.Unlock()
+		return clockNow
+	}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		cur := mode
+		mu.Unlock()
+		switch cur {
+		case "ok":
+			_ = json.NewEncoder(w).Encode([]map[string]any{
+				{
+					"match_id":    77001,
+					"player_slot": 0,
+					"radiant_win": true,
+					"hero_id":     74,
+					"start_time":  clockNow.Add(-time.Hour).Unix(),
+				},
+			})
+		case "429":
+			http.Error(w, "rate limited", http.StatusTooManyRequests)
+		case "500":
+			http.Error(w, "upstream 500", http.StatusInternalServerError)
+		}
+	}))
+	defer srv.Close()
+
+	c := &Client{
+		BaseURL: srv.URL + "/api",
+		HTTP:    srv.Client(),
+		nowFunc: nowFn,
+	}
+	c.SetCache(cache)
+
+	// T=0: 首次拉取成功并写入内存与 SQLite（60s TTL）。
+	m0, stale0, err := c.RecentMatchesWithMeta(context.Background(), 888)
+	if err != nil || stale0 || len(m0) != 1 || m0[0].MatchID != 77001 {
+		t.Fatalf("首次查询应命中上游且非陈旧: m=%+v stale=%v err=%v", m0, stale0, err)
+	}
+
+	// T=+90s（已过 60s TTL，但在 30 分钟宽限期内），上游 429：应降级返回陈旧缓存且 stale=true。
+	mu.Lock()
+	clockNow = clockNow.Add(90 * time.Second)
+	mode = "429"
+	mu.Unlock()
+
+	m1, stale1, err := c.RecentMatchesWithMeta(context.Background(), 888)
+	if err != nil || !stale1 || len(m1) != 1 || m1[0].MatchID != 77001 {
+		t.Fatalf("429 且在宽限期内应降级返回陈旧缓存: m=%+v stale=%v err=%v", m1, stale1, err)
+	}
+
+	// 模拟进程重启（空内存缓存），但 SQLite 仍有宽限期内陈旧缓存 + 上游 429：同样应降级成功。
+	cRestarted := &Client{
+		BaseURL: srv.URL + "/api",
+		HTTP:    srv.Client(),
+		nowFunc: nowFn,
+	}
+	cRestarted.SetCache(cache)
+	m2, stale2, err := cRestarted.RecentMatchesWithMeta(context.Background(), 888)
+	if err != nil || !stale2 || len(m2) != 1 || m2[0].MatchID != 77001 {
+		t.Fatalf("重启后 429 宽限期内应从 SQLite 降级返回: m=%+v stale=%v err=%v", m2, stale2, err)
+	}
+
+	// 非 429 的 500 错误不走 429 陈旧降级，应直接返回错误（且不匹配 ErrRateLimited）。
+	mu.Lock()
+	mode = "500"
+	mu.Unlock()
+	if _, _, err := c.RecentMatchesWithMeta(context.Background(), 888); err == nil || errors.Is(err, ErrRateLimited) {
+		t.Fatalf("500 应直接返回非限流错误，实际 %v", err)
+	}
+
+	// 超过 30 分钟宽限期（过期后 +31m），上游 429 应返回 ErrRateLimited。
+	mu.Lock()
+	clockNow = time.Date(2026, 6, 15, 12, 32, 0, 0, time.UTC)
+	mode = "429"
+	mu.Unlock()
+	if _, _, err := c.RecentMatchesWithMeta(context.Background(), 888); !errors.Is(err, ErrRateLimited) {
+		t.Fatalf("超出 30 分钟宽限期遇到 429 应返回 ErrRateLimited，实际 %v", err)
+	}
+}
+
+func TestRecentMatchesFromEnvUses120sTTLAndAPIKey(t *testing.T) {
+	t.Setenv("OPENDOTA_API_KEY", "env-key-123")
+	t.Setenv("OPENDOTA_RECENT_CACHE_TTL_SEC", "")
+
+	var (
+		mu       sync.Mutex
+		calls    int
+		seenKey  string
+		clockNow = time.Date(2026, 6, 15, 12, 0, 0, 0, time.UTC)
+	)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		calls++
+		seenKey = r.URL.Query().Get("api_key")
+		n := calls
+		mu.Unlock()
+		_ = json.NewEncoder(w).Encode([]map[string]any{
+			{"match_id": int64(2000 + n), "player_slot": 0, "radiant_win": true, "hero_id": 1, "start_time": clockNow.Add(-time.Hour).Unix()},
+		})
+	}))
+	defer srv.Close()
+
+	c := NewClientFromEnv()
+	c.BaseURL = srv.URL + "/api"
+	c.HTTP = srv.Client()
+	c.nowFunc = func() time.Time {
+		mu.Lock()
+		defer mu.Unlock()
+		return clockNow
+	}
+
+	if _, err := c.RecentMatches(321); err != nil {
+		t.Fatalf("首次查询失败: %v", err)
+	}
+	if seenKey != "env-key-123" {
+		t.Fatalf("未附加 OPENDOTA_API_KEY: got %q", seenKey)
+	}
+
+	// +90s 仍在 NewClientFromEnv 默认 120s TTL 内，应命中缓存。
+	mu.Lock()
+	clockNow = clockNow.Add(90 * time.Second)
+	mu.Unlock()
+	if _, err := c.RecentMatches(321); err != nil {
+		t.Fatalf("90s 查询失败: %v", err)
+	}
+	if calls != 1 {
+		t.Fatalf("120s TTL 内应命中缓存仅请求 1 次，实际 %d", calls)
+	}
+
+	// +121s 超出 120s TTL，重新请求上游。
+	mu.Lock()
+	clockNow = clockNow.Add(31 * time.Second)
+	mu.Unlock()
+	if _, err := c.RecentMatches(321); err != nil {
+		t.Fatalf("121s 查询失败: %v", err)
+	}
+	if calls != 2 {
+		t.Fatalf("120s 过期后应请求 2 次，实际 %d", calls)
 	}
 }

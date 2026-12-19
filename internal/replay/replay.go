@@ -8,13 +8,18 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 )
+
+// ErrRateLimited 表示 OpenDota 上游触发 429 限流（重试耗尽后返回）。
+var ErrRateLimited = errors.New("OpenDota 接口限流，请 1 分钟后重试")
 
 // OpenDotaBaseURL 是 OpenDota API 根地址，测试时可替换。
 const OpenDotaBaseURL = "https://api.opendota.com/api"
@@ -32,6 +37,12 @@ const (
 	downloadStallTimeout = 120 * time.Second
 	// maxMetadataBytes 是元数据响应体的读取上限。
 	maxMetadataBytes = 8 << 20
+	// defaultMatchCacheTTL 是比赛回放元数据持久化缓存默认时长（24 小时）。
+	defaultMatchCacheTTL = 24 * time.Hour
+	// envRecentCacheTTL 是 NewClientFromEnv 装配的近期战绩默认缓存时长（120 秒）。
+	envRecentCacheTTL = 120 * time.Second
+	// maxRetryAfter 限制遵循 OpenDota Retry-After 响应头的单次最长等待时长。
+	maxRetryAfter = 10 * time.Second
 )
 
 // MatchInfo 是 OpenDota 比赛详情（或 /replays 条目）中本卡需要的字段。
@@ -55,6 +66,11 @@ func (m *MatchInfo) ReplayURL() (string, error) {
 type Client struct {
 	BaseURL string
 	HTTP    *http.Client
+	// APIKey 是可选的 OpenDota API Key；非空时自动附加到所有 OpenDota 请求查询参数。
+	APIKey string
+	// APIRetryBackoff 覆盖 OpenDota 元数据请求遇到 429/502/503/504 时的重试退避序列。
+	// 为空（含零值 &Client{}）时不重试以保持向后兼容；NewClient/NewClientFromEnv 默认 1s/2s。
+	APIRetryBackoff []time.Duration
 	// ValvePattern 可覆盖 Valve 直链模板（模板参数：cluster、match_id、salt）。
 	ValvePattern string
 	// downloadBackoff 覆盖下载重试的退避序列（测试用；为空时使用默认 1s/2s/4s）。
@@ -62,12 +78,22 @@ type Client struct {
 	// parsePollDelays 覆盖触发 OpenDota POST /request/{id} 后轮询 /matches/{id} 的等待间隔（测试用）。
 	parsePollDelays []time.Duration
 
-	// recentMu 保护近期战绩的 60 秒内存缓存，防止频繁查询触发 OpenDota 限流。
-	recentMu       sync.Mutex
-	recentCache    map[int64]recentCacheEntry
-	recentCacheTTL time.Duration
-	nowFunc        func() time.Time
+	// recentMu 保护近期战绩的内存缓存，防止频繁查询触发 OpenDota 限流。
+	recentMu         sync.Mutex
+	recentCache      map[int64]recentCacheEntry
+	recentCacheTTL   time.Duration
+	recentStaleGrace time.Duration
+	matchCacheTTL    time.Duration
+	nowFunc          func() time.Time
+	sleepFunc        func(ctx context.Context, d time.Duration) error
+
+	// cacheMu 保护可选的持久化 SQLite 缓存。
+	cacheMu sync.RWMutex
+	cache   *SQLiteCache
 }
+
+// defaultAPIRetryBackoff 是 OpenDota API 遇到 429/5xx 时的默认退避序列：最多重试 2 次（1s → 2s）。
+var defaultAPIRetryBackoff = []time.Duration{time.Second, 2 * time.Second}
 
 // downloadRetryBackoff 是回放下载失败后的指数退避序列：最多重试 3 次，间隔 1s / 2s / 4s。
 var downloadRetryBackoff = []time.Duration{time.Second, 2 * time.Second, 4 * time.Second}
@@ -75,17 +101,74 @@ var downloadRetryBackoff = []time.Duration{time.Second, 2 * time.Second, 4 * tim
 // defaultParsePollDelays 是触发 OpenDota POST /request/{match_id} 后轮询等待 replay_salt 的间隔。
 var defaultParsePollDelays = []time.Duration{2 * time.Second, 3 * time.Second, 4 * time.Second, 5 * time.Second, 6 * time.Second}
 
-// NewClient 构造默认客户端。
+var apiKeyQueryRe = regexp.MustCompile(`(?i)([?&]api_key=)[^&\s"'<>]*`)
+
+// NewClient 构造默认客户端（带 429/5xx 退避重试与 24h 比赛元数据缓存 TTL）。
 //
 // 注意：不能给 http.Client 设 Timeout —— 大回放下载会被全局超时掐断。
 // 这里只限制「等首字节」时间，元数据查询另加 context 超时，下载过程中由 stallReader 兜住卡死。
 func NewClient() *Client {
 	tr := http.DefaultTransport.(*http.Transport).Clone()
 	tr.ResponseHeaderTimeout = downloadHeaderTimeout
+	backoff := make([]time.Duration, len(defaultAPIRetryBackoff))
+	copy(backoff, defaultAPIRetryBackoff)
 	return &Client{
-		BaseURL: OpenDotaBaseURL,
-		HTTP:    &http.Client{Transport: tr},
+		BaseURL:         OpenDotaBaseURL,
+		HTTP:            &http.Client{Transport: tr},
+		APIRetryBackoff: backoff,
+		matchCacheTTL:   defaultMatchCacheTTL,
 	}
+}
+
+// NewClientFromEnv 从环境变量装配生产配置：
+//   - OPENDOTA_API_KEY
+//   - OPENDOTA_RECENT_CACHE_TTL_SEC（默认 120）
+//   - OPENDOTA_MATCH_CACHE_TTL_HOURS（默认 24）
+//   - APIRetryBackoff 默认 1s / 2s
+func NewClientFromEnv() *Client {
+	c := NewClient()
+	c.APIKey = strings.TrimSpace(os.Getenv("OPENDOTA_API_KEY"))
+
+	recentTTL := envRecentCacheTTL
+	if raw := strings.TrimSpace(os.Getenv("OPENDOTA_RECENT_CACHE_TTL_SEC")); raw != "" {
+		if sec, err := strconv.Atoi(raw); err == nil && sec > 0 {
+			recentTTL = time.Duration(sec) * time.Second
+		}
+	}
+	c.recentCacheTTL = recentTTL
+
+	matchTTL := defaultMatchCacheTTL
+	if raw := strings.TrimSpace(os.Getenv("OPENDOTA_MATCH_CACHE_TTL_HOURS")); raw != "" {
+		if hrs, err := strconv.Atoi(raw); err == nil && hrs > 0 {
+			matchTTL = time.Duration(hrs) * time.Hour
+		}
+	}
+	c.matchCacheTTL = matchTTL
+	return c
+}
+
+// SetCache 注入独立的 SQLite 持久化缓存；传 nil 可关闭持久化缓存。
+func (c *Client) SetCache(cache *SQLiteCache) {
+	c.cacheMu.Lock()
+	c.cache = cache
+	c.cacheMu.Unlock()
+}
+
+func (c *Client) getCache() *SQLiteCache {
+	c.cacheMu.RLock()
+	defer c.cacheMu.RUnlock()
+	return c.cache
+}
+
+func (c *Client) matchTTL() time.Duration {
+	if c.matchCacheTTL > 0 {
+		return c.matchCacheTTL
+	}
+	return defaultMatchCacheTTL
+}
+
+func matchReplayCacheKey(matchID int64) string {
+	return fmt.Sprintf("match_replay:%d", matchID)
 }
 
 func (c *Client) baseURL() string {
@@ -166,31 +249,35 @@ func (c *Client) RequestParse(matchID int64) error {
 	defer cancel()
 
 	u := fmt.Sprintf("%s/request/%d", c.baseURL(), matchID)
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, u, nil)
-	if err != nil {
-		return err
-	}
-	resp, err := c.httpClient().Do(req)
-	if err != nil {
-		return fmt.Errorf("请求 OpenDota /request 失败: %w", err)
-	}
-	defer resp.Body.Close()
-	body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return fmt.Errorf("OpenDota /request 返回 %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
-	}
-	return nil
+	_, err := c.postJSON(ctx, u, "OpenDota /request")
+	return err
 }
 
 // MatchReplay 取比赛的回放直链信息：
-//  1. 优先查 /matches/{id}；
-//  2. 详情存在但缺 replay_salt/replay_url（常见于未解析的国服局、快速模式或新对局）时，
+//  1. 优先查持久化 SQLite 缓存（若已注入）；
+//  2. 查 /matches/{id}；
+//  3. 详情存在但缺 replay_salt/replay_url（常见于未解析的国服局、快速模式或新对局）时，
 //     自动调用 POST /request/{id} 向 OpenDota 请求拿盐并短暂轮询 /matches/{id}；
-//  3. 若仍未拿到，再兼容回落查 /replays?match_id=。
+//  4. 若仍未拿到，再兼容回落查 /replays?match_id=。
 func (c *Client) MatchReplay(matchID int64) (*MatchInfo, error) {
+	if cache := c.getCache(); cache != nil {
+		if raw, ok, err := cache.Get(matchReplayCacheKey(matchID), c.now()); err == nil && ok {
+			var cached MatchInfo
+			if json.Unmarshal(raw, &cached) == nil {
+				if cached.MatchID == 0 {
+					cached.MatchID = matchID
+				}
+				if _, uErr := c.replayURL(&cached); uErr == nil {
+					return &cached, nil
+				}
+			}
+		}
+	}
+
 	mi, mErr := c.Match(matchID)
 	if mErr == nil {
 		if _, err := c.replayURL(mi); err == nil {
+			c.cacheMatchReplay(matchID, mi)
 			return mi, nil
 		}
 		// 比赛存在但尚无 replay_salt/replay_url：尝试向 OpenDota 触发一次解析请求并轮询等待拿盐。
@@ -206,12 +293,16 @@ func (c *Client) MatchReplay(matchID int64) (*MatchInfo, error) {
 				polled, pErr := c.Match(matchID)
 				if pErr == nil {
 					if _, err := c.replayURL(polled); err == nil {
+						c.cacheMatchReplay(matchID, polled)
 						return polled, nil
 					}
 				}
 			}
 		}
+	} else if errors.Is(mErr, ErrRateLimited) {
+		return nil, mErr
 	}
+
 	list, lErr := c.Replays(matchID)
 	if lErr == nil {
 		for i := range list {
@@ -222,6 +313,7 @@ func (c *Client) MatchReplay(matchID int64) (*MatchInfo, error) {
 				continue
 			}
 			if _, err := c.replayURL(&list[i]); err == nil {
+				c.cacheMatchReplay(matchID, &list[i])
 				return &list[i], nil
 			}
 		}
@@ -235,25 +327,190 @@ func (c *Client) MatchReplay(matchID int64) (*MatchInfo, error) {
 	return nil, fmt.Errorf("比赛 %d 没有可用的回放直链信息（cluster/replay_salt 缺失）", matchID)
 }
 
-// getJSON 发一次 GET 并返回响应体（大小上限 maxMetadataBytes）。
-func (c *Client) getJSON(ctx context.Context, url, what string) ([]byte, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+func (c *Client) cacheMatchReplay(matchID int64, mi *MatchInfo) {
+	cache := c.getCache()
+	if cache == nil || mi == nil {
+		return
+	}
+	if _, err := c.replayURL(mi); err != nil {
+		return
+	}
+	if data, err := json.Marshal(mi); err == nil {
+		_ = cache.Set(matchReplayCacheKey(matchID), data, c.now().Add(c.matchTTL()))
+	}
+}
+
+// getJSON 发一次 GET 并返回响应体（大小上限 maxMetadataBytes），按 APIRetryBackoff 处理 429/5xx 重试。
+func (c *Client) getJSON(ctx context.Context, rawURL, what string) ([]byte, error) {
+	return c.doAPIRequest(ctx, http.MethodGet, rawURL, what, maxMetadataBytes)
+}
+
+// postJSON 发一次 POST 并返回响应体，按 APIRetryBackoff 处理 429/5xx 重试。
+func (c *Client) postJSON(ctx context.Context, rawURL, what string) ([]byte, error) {
+	return c.doAPIRequest(ctx, http.MethodPost, rawURL, what, 4096)
+}
+
+func (c *Client) doAPIRequest(ctx context.Context, method, rawURL, what string, maxBody int64) ([]byte, error) {
+	targetURL, err := c.withAPIKey(rawURL)
 	if err != nil {
-		return nil, err
+		return nil, c.sanitizeErr(err)
 	}
-	resp, err := c.httpClient().Do(req)
+
+	for attempt := 0; ; attempt++ {
+		if err := ctx.Err(); err != nil {
+			return nil, fmt.Errorf("请求 %s 失败: %w", what, err)
+		}
+
+		req, err := http.NewRequestWithContext(ctx, method, targetURL, nil)
+		if err != nil {
+			return nil, c.sanitizeErr(err)
+		}
+
+		resp, err := c.httpClient().Do(req)
+		if err != nil {
+			return nil, fmt.Errorf("请求 %s 失败: %w", what, c.sanitizeErr(err))
+		}
+
+		body, readErr := io.ReadAll(io.LimitReader(resp.Body, maxBody))
+		_ = resp.Body.Close()
+		if readErr != nil {
+			return nil, fmt.Errorf("读取 %s 响应失败: %w", what, c.sanitizeErr(readErr))
+		}
+
+		if (method == http.MethodGet && resp.StatusCode == http.StatusOK) ||
+			(method != http.MethodGet && resp.StatusCode >= 200 && resp.StatusCode < 300) {
+			return body, nil
+		}
+
+		if isRetryableAPIStatus(resp.StatusCode) && attempt < len(c.APIRetryBackoff) {
+			wait := c.APIRetryBackoff[attempt]
+			if ra, ok := parseRetryAfter(resp.Header.Get("Retry-After"), c.now()); ok {
+				wait = ra
+			}
+			if err := c.sleepWithContext(ctx, wait); err != nil {
+				return nil, fmt.Errorf("请求 %s 失败: %w", what, err)
+			}
+			continue
+		}
+
+		snippet := redactSecretString(strings.TrimSpace(string(body[:min(len(body), 512)])), c.APIKey)
+		if resp.StatusCode == http.StatusTooManyRequests {
+			return nil, fmt.Errorf("%w (%s 返回 429: %s)", ErrRateLimited, what, snippet)
+		}
+		return nil, fmt.Errorf("%s 返回 %d: %s", what, resp.StatusCode, snippet)
+	}
+}
+
+func (c *Client) withAPIKey(rawURL string) (string, error) {
+	key := strings.TrimSpace(c.APIKey)
+	if key == "" {
+		return rawURL, nil
+	}
+	u, err := url.Parse(rawURL)
 	if err != nil {
-		return nil, fmt.Errorf("请求 %s 失败: %w", what, err)
+		return "", err
 	}
-	defer resp.Body.Close()
-	body, err := io.ReadAll(io.LimitReader(resp.Body, maxMetadataBytes))
-	if err != nil {
-		return nil, fmt.Errorf("读取 %s 响应失败: %w", what, err)
+	q := u.Query()
+	q.Set("api_key", key)
+	u.RawQuery = q.Encode()
+	return u.String(), nil
+}
+
+func redactURL(rawURL string) string {
+	if rawURL == "" {
+		return ""
 	}
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("%s 返回 %d: %s", what, resp.StatusCode, strings.TrimSpace(string(body[:min(len(body), 512)])))
+	if u, err := url.Parse(rawURL); err == nil {
+		q := u.Query()
+		if q.Has("api_key") {
+			q.Set("api_key", "REDACTED")
+			u.RawQuery = q.Encode()
+			return u.String()
+		}
 	}
-	return body, nil
+	return apiKeyQueryRe.ReplaceAllString(rawURL, "${1}REDACTED")
+}
+
+func redactSecretString(s, apiKey string) string {
+	out := apiKeyQueryRe.ReplaceAllString(s, "${1}REDACTED")
+	if key := strings.TrimSpace(apiKey); key != "" {
+		out = strings.ReplaceAll(out, key, "REDACTED")
+		if esc := url.QueryEscape(key); esc != key {
+			out = strings.ReplaceAll(out, esc, "REDACTED")
+		}
+	}
+	return out
+}
+
+func (c *Client) sanitizeErr(err error) error {
+	if err == nil {
+		return nil
+	}
+	var urlErr *url.Error
+	if errors.As(err, &urlErr) {
+		return &url.Error{
+			Op:  urlErr.Op,
+			URL: redactURL(urlErr.URL),
+			Err: c.sanitizeErr(urlErr.Err),
+		}
+	}
+	key := strings.TrimSpace(c.APIKey)
+	if key != "" && (strings.Contains(err.Error(), key) || strings.Contains(err.Error(), url.QueryEscape(key))) {
+		return errors.New(redactSecretString(err.Error(), key))
+	}
+	return err
+}
+
+func isRetryableAPIStatus(code int) bool {
+	return code == http.StatusTooManyRequests ||
+		code == http.StatusBadGateway ||
+		code == http.StatusServiceUnavailable ||
+		code == http.StatusGatewayTimeout
+}
+
+func parseRetryAfter(header string, now time.Time) (time.Duration, bool) {
+	s := strings.TrimSpace(header)
+	if s == "" {
+		return 0, false
+	}
+	if sec, err := strconv.Atoi(s); err == nil {
+		if sec < 0 {
+			return 0, false
+		}
+		d := time.Duration(sec) * time.Second
+		if d > maxRetryAfter {
+			d = maxRetryAfter
+		}
+		return d, true
+	}
+	if t, err := http.ParseTime(s); err == nil {
+		d := t.Sub(now)
+		if d < 0 {
+			d = 0
+		}
+		if d > maxRetryAfter {
+			d = maxRetryAfter
+		}
+		return d, true
+	}
+	return 0, false
+}
+
+func (c *Client) sleepWithContext(ctx context.Context, d time.Duration) error {
+	if c.sleepFunc != nil {
+		return c.sleepFunc(ctx, d)
+	}
+	if d <= 0 {
+		return ctx.Err()
+	}
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
+	}
 }
 
 // retryableDownloadError 标记一次下载失败是否值得重试（网络瞬断 / 5xx / 响应截断）。

@@ -3,16 +3,16 @@ package replay
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
-	"io"
-	"net/http"
-	"strings"
 	"time"
 )
 
 const (
-	// defaultRecentCacheTTL 是近期战绩内存缓存的默认过期时长（防 OpenDota 限流）。
+	// defaultRecentCacheTTL 是近期战绩内存缓存的默认过期时长（零值 &Client{} 保持 60s 向后兼容）。
 	defaultRecentCacheTTL = 60 * time.Second
+	// defaultRecentStaleGrace 是遭遇 OpenDota 429 限流时允许降级返回陈旧战绩的最大宽限期（30 分钟）。
+	defaultRecentStaleGrace = 30 * time.Minute
 	// replayExpireWindow 是 Valve 回放 CDN 的近似保留窗口（超过 10 天标记可能已过期）。
 	replayExpireWindow = 10 * 24 * time.Hour
 	// openDotaMatchesLimit 是默认拉取的近期对局上限（包含快速模式 Turbo 等非 significant 模式）。
@@ -77,20 +77,42 @@ func (c *Client) recentTTL() time.Duration {
 	return defaultRecentCacheTTL
 }
 
-// RecentMatches 查询指定玩家（Steam32 好友代码）在 OpenDota 的近期战绩，并做 60 秒内存缓存。
+func (c *Client) staleGrace() time.Duration {
+	if c.recentStaleGrace > 0 {
+		return c.recentStaleGrace
+	}
+	return defaultRecentStaleGrace
+}
+
+func recentCacheKey(steam32ID int64) string {
+	return fmt.Sprintf("recent:%d", steam32ID)
+}
+
+// RecentMatches 查询指定玩家（Steam32 好友代码）在 OpenDota 的近期战绩，并做缓存。
 func (c *Client) RecentMatches(steam32ID int64) ([]RecentMatch, error) {
 	return c.RecentMatchesContext(context.Background(), steam32ID)
 }
 
 // RecentMatchesContext 是带 Context 的近期战绩查询。
 func (c *Client) RecentMatchesContext(ctx context.Context, steam32ID int64) ([]RecentMatch, error) {
+	matches, _, err := c.RecentMatchesWithMeta(ctx, steam32ID)
+	return matches, err
+}
+
+// RecentMatchesWithMeta 查询近期战绩并标明是否命中了 429 限流宽限期内的陈旧缓存（stale=true）。
+// 调用方（如 HTTP API）可据此设置 X-Cache-Stale: true 响应头。
+func (c *Client) RecentMatchesWithMeta(ctx context.Context, steam32ID int64) ([]RecentMatch, bool, error) {
 	if steam32ID <= 0 {
-		return nil, fmt.Errorf("非法的 steam32_id: %d", steam32ID)
+		return nil, false, fmt.Errorf("非法的 steam32_id: %d", steam32ID)
 	}
 
 	now := c.now()
 	if cached, ok := c.getRecentCache(steam32ID, now); ok {
-		return cached, nil
+		return cached, false, nil
+	}
+	if cached, exp, ok := c.getRecentSQLiteCache(steam32ID, now); ok {
+		c.putRecentCache(steam32ID, cached, now, exp)
+		return cached, false, nil
 	}
 
 	reqCtx, cancel := context.WithTimeout(ctx, metadataTimeout)
@@ -101,12 +123,17 @@ func (c *Client) RecentMatchesContext(ctx context.Context, steam32ID int64) ([]R
 	u := fmt.Sprintf("%s/players/%d/matches?limit=%d&significant=0", c.baseURL(), steam32ID, openDotaMatchesLimit)
 	body, err := c.getJSON(reqCtx, u, "OpenDota /matches")
 	if err != nil {
-		return nil, err
+		if errors.Is(err, ErrRateLimited) {
+			if staleMatches, ok := c.getStaleRecentCache(steam32ID, c.now()); ok {
+				return staleMatches, true, nil
+			}
+		}
+		return nil, false, err
 	}
 
 	var raw []openDotaRecentMatch
 	if err := json.Unmarshal(body, &raw); err != nil {
-		return nil, fmt.Errorf("解析 OpenDota 近期战绩失败: %w", err)
+		return nil, false, fmt.Errorf("解析 OpenDota 近期战绩失败: %w", err)
 	}
 
 	fetchNow := c.now()
@@ -132,16 +159,29 @@ func (c *Client) RecentMatchesContext(ctx context.Context, steam32ID int64) ([]R
 		})
 	}
 
-	c.putRecentCache(steam32ID, matches, fetchNow)
-	return cloneRecentMatches(matches), nil
+	// 空结果绝不写入内存或持久化缓存，避免新开公开战绩的玩家被旧空结果卡住。
+	if len(matches) > 0 {
+		expiresAt := fetchNow.Add(c.recentTTL())
+		c.putRecentCache(steam32ID, matches, fetchNow, expiresAt)
+		if cache := c.getCache(); cache != nil {
+			if payload, mErr := json.Marshal(matches); mErr == nil {
+				_ = cache.Set(recentCacheKey(steam32ID), payload, expiresAt)
+			}
+		}
+	}
+	return cloneRecentMatches(matches), false, nil
 }
 
-// InvalidateRecentCache 主动清除指定玩家的近期战绩缓存（用于刷新同步后立刻重查）。
+// InvalidateRecentCache 主动清除指定玩家的近期战绩缓存（内存 + SQLite，用于刷新同步后立刻重查）。
 func (c *Client) InvalidateRecentCache(steam32ID int64) {
 	c.recentMu.Lock()
-	defer c.recentMu.Unlock()
 	if c.recentCache != nil {
 		delete(c.recentCache, steam32ID)
+	}
+	c.recentMu.Unlock()
+
+	if cache := c.getCache(); cache != nil {
+		_ = cache.Delete(recentCacheKey(steam32ID))
 	}
 }
 
@@ -167,7 +207,7 @@ func (c *Client) PlayerProfileContext(ctx context.Context, steam32ID int64) (*Pl
 	return raw.Profile, nil
 }
 
-// RefreshPlayerContext 调用 OpenDota POST /players/{id}/refresh 触发战绩同步，并清除本地缓存。
+// RefreshPlayerContext 调用 OpenDota POST /players/{id}/refresh 触发战绩同步，并清除内存与 SQLite 缓存。
 func (c *Client) RefreshPlayerContext(ctx context.Context, steam32ID int64) error {
 	if steam32ID <= 0 {
 		return fmt.Errorf("非法的 steam32_id: %d", steam32ID)
@@ -176,18 +216,8 @@ func (c *Client) RefreshPlayerContext(ctx context.Context, steam32ID int64) erro
 	defer cancel()
 
 	u := fmt.Sprintf("%s/players/%d/refresh", c.baseURL(), steam32ID)
-	req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, u, nil)
-	if err != nil {
+	if _, err := c.postJSON(reqCtx, u, "OpenDota /refresh"); err != nil {
 		return err
-	}
-	resp, err := c.httpClient().Do(req)
-	if err != nil {
-		return fmt.Errorf("请求 OpenDota /refresh 失败: %w", err)
-	}
-	defer resp.Body.Close()
-	body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return fmt.Errorf("OpenDota /refresh 返回 %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
 	}
 	c.InvalidateRecentCache(steam32ID)
 	return nil
@@ -200,29 +230,86 @@ func (c *Client) getRecentCache(steam32ID int64, now time.Time) ([]RecentMatch, 
 		return nil, false
 	}
 	entry, ok := c.recentCache[steam32ID]
-	if !ok || !now.Before(entry.expiresAt) {
-		delete(c.recentCache, steam32ID)
+	if !ok {
 		return nil, false
 	}
-	out := cloneRecentMatches(entry.matches)
-	for i := range out {
-		if out[i].StartTime > 0 {
-			out[i].ReplayExpired = now.Sub(time.Unix(out[i].StartTime, 0)) > replayExpireWindow
+	if !now.Before(entry.expiresAt) {
+		// 若已超过陈旧降级宽限期则顺手清理；宽限期内保留供 429 降级兜底。
+		if now.After(entry.expiresAt.Add(c.staleGrace())) {
+			delete(c.recentCache, steam32ID)
 		}
+		return nil, false
 	}
-	return out, true
+	return refreshReplayExpired(entry.matches, now), true
 }
 
-func (c *Client) putRecentCache(steam32ID int64, matches []RecentMatch, now time.Time) {
+func (c *Client) getRecentSQLiteCache(steam32ID int64, now time.Time) ([]RecentMatch, time.Time, bool) {
+	cache := c.getCache()
+	if cache == nil {
+		return nil, time.Time{}, false
+	}
+	raw, exp, ok, err := cache.getEntry(recentCacheKey(steam32ID))
+	if err != nil || !ok || now.Unix() >= exp.Unix() {
+		return nil, time.Time{}, false
+	}
+	var matches []RecentMatch
+	if err := json.Unmarshal(raw, &matches); err != nil || len(matches) == 0 {
+		return nil, time.Time{}, false
+	}
+	return refreshReplayExpired(matches, now), exp, true
+}
+
+func (c *Client) getStaleRecentCache(steam32ID int64, now time.Time) ([]RecentMatch, bool) {
+	grace := c.staleGrace()
+
+	c.recentMu.Lock()
+	if c.recentCache != nil {
+		if entry, ok := c.recentCache[steam32ID]; ok {
+			if len(entry.matches) > 0 && !now.After(entry.expiresAt.Add(grace)) {
+				out := refreshReplayExpired(entry.matches, now)
+				c.recentMu.Unlock()
+				return out, true
+			}
+			if now.After(entry.expiresAt.Add(grace)) {
+				delete(c.recentCache, steam32ID)
+			}
+		}
+	}
+	c.recentMu.Unlock()
+
+	cache := c.getCache()
+	if cache == nil {
+		return nil, false
+	}
+	raw, _, ok, err := cache.GetStale(recentCacheKey(steam32ID), now, grace)
+	if err != nil || !ok {
+		return nil, false
+	}
+	var matches []RecentMatch
+	if err := json.Unmarshal(raw, &matches); err != nil || len(matches) == 0 {
+		return nil, false
+	}
+	return refreshReplayExpired(matches, now), true
+}
+
+func (c *Client) putRecentCache(steam32ID int64, matches []RecentMatch, now, expiresAt time.Time) {
 	c.recentMu.Lock()
 	defer c.recentMu.Unlock()
 	if c.recentCache == nil {
 		c.recentCache = make(map[int64]recentCacheEntry)
 	}
 	if len(c.recentCache) >= maxRecentCacheEntries {
+		grace := c.staleGrace()
 		for k, v := range c.recentCache {
-			if !now.Before(v.expiresAt) {
+			if now.After(v.expiresAt.Add(grace)) {
 				delete(c.recentCache, k)
+			}
+		}
+		if len(c.recentCache) >= maxRecentCacheEntries {
+			for k, v := range c.recentCache {
+				if !now.Before(v.expiresAt) {
+					delete(c.recentCache, k)
+				}
 			}
 		}
 		if len(c.recentCache) >= maxRecentCacheEntries {
@@ -241,9 +328,19 @@ func (c *Client) putRecentCache(steam32ID int64, matches []RecentMatch, now time
 		}
 	}
 	c.recentCache[steam32ID] = recentCacheEntry{
-		expiresAt: now.Add(c.recentTTL()),
+		expiresAt: expiresAt,
 		matches:   cloneRecentMatches(matches),
 	}
+}
+
+func refreshReplayExpired(src []RecentMatch, now time.Time) []RecentMatch {
+	out := cloneRecentMatches(src)
+	for i := range out {
+		if out[i].StartTime > 0 {
+			out[i].ReplayExpired = now.Sub(time.Unix(out[i].StartTime, 0)) > replayExpireWindow
+		}
+	}
+	return out
 }
 
 func cloneRecentMatches(src []RecentMatch) []RecentMatch {

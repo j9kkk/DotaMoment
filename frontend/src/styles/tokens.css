@@ -1634,6 +1634,136 @@ video {
   font-weight: 600;
 }
 
+/* ==================== Admin 转化漏斗面板 ==================== */
+.funnel-toolbar {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 14px;
+}
+
+.funnel-meta {
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.funnel-range-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.funnel-steps {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.funnel-step-row {
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  padding: 11px 14px;
+}
+
+.funnel-step-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 8px;
+}
+
+.funnel-step-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.funnel-step-index {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 22px;
+  border-radius: 6px;
+  background: var(--panel-2);
+  border: 1px solid var(--line);
+  font-size: 11px;
+  font-weight: 700;
+  color: #79c0ff;
+  font-variant-numeric: tabular-nums;
+}
+
+.funnel-step-label {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.funnel-step-key {
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.funnel-step-metrics {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.funnel-metric {
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.funnel-metric strong {
+  color: var(--text);
+  font-weight: 700;
+}
+
+.funnel-rate-pill {
+  font-variant-numeric: tabular-nums;
+}
+
+.funnel-bar-track {
+  width: 100%;
+  height: 10px;
+  border-radius: 999px;
+  background: #1b222c;
+  border: 1px solid rgba(48, 54, 61, 0.8);
+  overflow: hidden;
+}
+
+.funnel-bar-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #2f81f7 0%, #58a6ff 100%);
+  transition: width 0.35s ease;
+}
+
+.funnel-bar-fill.step-4 {
+  background: linear-gradient(90deg, #2ea043 0%, #3fb950 100%);
+}
+
+.funnel-bar-fill.step-5 {
+  background: linear-gradient(90deg, #8957e5 0%, #bc8cff 100%);
+}
+
+.funnel-bar-fill.step-6 {
+  background: linear-gradient(90deg, #b08800 0%, #e3b341 100%);
+}
+
+.funnel-bar-fill.step-7 {
+  background: linear-gradient(90deg, #d97706 0%, #fbbf24 100%);
+}
+
 /* ==================== 响应式断点 ==================== */
 @media (max-width: 900px) {
   .kpi-grid {

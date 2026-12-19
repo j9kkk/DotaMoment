@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
+import { trackEvent } from '../api/analytics';
 import { estimateJobCost, getBillingPlans } from '../api/billing';
 import { ApiError } from '../api/client';
 import {
@@ -55,6 +56,7 @@ export function Studio() {
   const [quality, setQuality] = useState<'social' | 'high'>('social');
   const [bgm, setBgm] = useState<string>('');
   const [customTag, setCustomTag] = useState<string>('');
+  const [customTagWarning, setCustomTagWarning] = useState<string>('');
   const [removeWatermark, setRemoveWatermark] = useState<boolean>(false);
 
   // 近期战绩
@@ -92,6 +94,11 @@ export function Studio() {
   const [notice, setNotice] = useState('');
   const [noticeKind, setNoticeKind] = useState<'' | 'ok' | 'error'>('');
   const [pollError, setPollError] = useState('');
+
+  // 页面访问埋点
+  useEffect(() => {
+    trackEvent({ event_name: 'page_view', source: 'web' });
+  }, []);
 
   // 当已登录用户绑定了 Steam32 时自动填充输入框
   useEffect(() => {
@@ -259,6 +266,11 @@ export function Studio() {
       const res = await getRecentMatches(steam32);
       setMatches(res.matches);
       setMatchesLoaded(true);
+      trackEvent({
+        event_name: 'recent_lookup',
+        source: 'web',
+        meta: { match_count: res.matches.length },
+      });
 
       if (res.matches.length === 0) {
         if (res.historyUnavailable) {
@@ -314,6 +326,15 @@ export function Studio() {
 
   const handleJobSubmitError = (prefix: string, err: unknown) => {
     if (err instanceof ApiError) {
+      if (err.code === 'CONTENT_UNSAFE') {
+        const detail = err.message || '自定义角标包含违规内容，请修改后重试';
+        setCustomTagWarning(detail);
+        showNotice(
+          `${prefix}自定义角标内容安全审核未通过：${detail}（请修改或清空自定义角标后重试）`,
+          'error',
+        );
+        return;
+      }
       if (err.code === 'FEATURE_REQUIRES_LOGIN' || err.code === 'GUEST_QUOTA_EXCEEDED') {
         showNotice(`${prefix}${err.message}（请登录后继续）`, 'error');
         return;
@@ -332,6 +353,7 @@ export function Studio() {
 
   const handleOneClickMatch = async (matchId: number, steam32: number) => {
     setSubmittingMatchId(matchId);
+    setCustomTagWarning('');
     try {
       const trimmedTag = Array.from(customTag.trim()).slice(0, 32).join('');
       const res = await createJob({
@@ -434,6 +456,7 @@ export function Studio() {
     if (!steamQuery.trim()) setSteamQuery(steamStr);
 
     setManualSubmitting(true);
+    setCustomTagWarning('');
     try {
       const trimmedTag = Array.from(customTag.trim()).slice(0, 32).join('');
       const res = await createJob({
@@ -479,6 +502,7 @@ export function Studio() {
   };
 
   const handleReRenderJob = async (job: Job, targetTemplateId: string) => {
+    setCustomTagWarning('');
     try {
       const ro = job.render_options;
       const res = await createJob({
@@ -584,10 +608,19 @@ export function Studio() {
               id="custom-tag"
               name="custom_tag"
               maxLength={32}
+              aria-invalid={Boolean(customTagWarning)}
               value={customTag}
-              onChange={(e) => setCustomTag(e.target.value)}
+              onChange={(e) => {
+                setCustomTag(e.target.value);
+                if (customTagWarning) setCustomTagWarning('');
+              }}
               placeholder="如：抖音@刀塔老哥（限32字）"
             />
+            {customTagWarning && (
+              <div className="err" role="alert" data-testid="custom-tag-warning">
+                {customTagWarning}
+              </div>
+            )}
           </div>
         </div>
 

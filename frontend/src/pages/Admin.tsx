@@ -1,6 +1,7 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   adjustAdminUserCredits,
+  getAdminFunnel,
   getAdminJobs,
   getAdminOrders,
   getAdminOverview,
@@ -8,7 +9,13 @@ import {
 } from '../api/admin';
 import { ApiError } from '../api/client';
 import { useAuth } from '../context/AuthContext';
-import type { AdminJobItem, AdminOverview, AdminUserItem, Order } from '../types/api';
+import type {
+  AdminJobItem,
+  AdminOverview,
+  AdminUserItem,
+  FunnelReport,
+  Order,
+} from '../types/api';
 import {
   BILLING_STATE_TEXT,
   ORDER_STATUS_TEXT,
@@ -17,7 +24,19 @@ import {
   statusText,
 } from '../utils/format';
 
-type AdminTab = 'jobs' | 'orders' | 'users';
+type AdminTab = 'jobs' | 'orders' | 'users' | 'funnel';
+
+const SOURCE_LABELS: Record<string, string> = {
+  web: 'Web 网页端',
+  miniprogram: '微信小程序',
+  share: '分享页裂变',
+};
+
+function fmtRate(rate: number): string {
+  const n = Number(rate);
+  if (!Number.isFinite(n) || n <= 0) return '0.0%';
+  return `${(n * 100).toFixed(1)}%`;
+}
 
 export function Admin() {
   const { auth, openAuthModal } = useAuth();
@@ -36,6 +55,13 @@ export function Admin() {
   const [authError, setAuthError] = useState<{ status: number; message: string } | null>(null);
   const [notice, setNotice] = useState('');
   const [noticeKind, setNoticeKind] = useState<'' | 'ok' | 'error'>('');
+
+  // 转化漏斗
+  const [funnelDays, setFunnelDays] = useState<7 | 30>(7);
+  const [funnel, setFunnel] = useState<FunnelReport | null>(null);
+  const [funnelLoading, setFunnelLoading] = useState(false);
+  const [funnelError, setFunnelError] = useState('');
+  const funnelReqIdRef = useRef(0);
 
   // 人工调账弹窗
   const [adjustUser, setAdjustUser] = useState<AdminUserItem | null>(null);
@@ -74,6 +100,43 @@ export function Admin() {
   useEffect(() => {
     void loadAll();
   }, [loadAll, auth.authenticated, auth.user?.role]);
+
+  const loadFunnel = useCallback(async (days: 7 | 30) => {
+    const reqId = ++funnelReqIdRef.current;
+    setFunnelLoading(true);
+    setFunnelError('');
+    try {
+      const report = await getAdminFunnel(days);
+      if (reqId !== funnelReqIdRef.current) return;
+      setFunnel(report);
+    } catch (e) {
+      if (reqId !== funnelReqIdRef.current) return;
+      if (e instanceof ApiError && (e.status === 401 || e.status === 403)) {
+        setAuthError({ status: e.status, message: e.message });
+      } else {
+        setFunnelError(`加载转化漏斗失败：${e instanceof Error ? e.message : '未知错误'}`);
+      }
+    } finally {
+      if (reqId === funnelReqIdRef.current) {
+        setFunnelLoading(false);
+      }
+    }
+  }, []);
+
+  useEffect(() => {
+    if (tab !== 'funnel') return;
+    void loadFunnel(funnelDays);
+  }, [tab, funnelDays, loadFunnel, auth.authenticated, auth.user?.role]);
+
+  const sortedTemplates = useMemo(() => {
+    const list = funnel?.templates ?? [];
+    return [...list].sort((a, b) => b.submits - a.submits || b.paid_orders - a.paid_orders);
+  }, [funnel?.templates]);
+
+  const maxFunnelActors = useMemo(() => {
+    const steps = funnel?.steps ?? [];
+    return Math.max(1, ...steps.map((s) => Number(s.distinct_actors) || 0));
+  }, [funnel?.steps]);
 
   const handleAdjustSubmit = async (ev: React.FormEvent) => {
     ev.preventDefault();
@@ -143,7 +206,16 @@ export function Admin() {
           <h1>运营管理后台</h1>
           <p className="page-sub">监控全站渲染队列、付费订单收入、用户资产与人工积分调账。</p>
         </div>
-        <button type="button" className="secondary sm" onClick={() => void loadAll()}>
+        <button
+          type="button"
+          className="secondary sm"
+          onClick={() => {
+            void loadAll();
+            if (tab === 'funnel') {
+              void loadFunnel(funnelDays);
+            }
+          }}
+        >
           刷新数据
         </button>
       </div>
@@ -221,6 +293,13 @@ export function Admin() {
           onClick={() => setTab('users')}
         >
           用户与调账 ({users.length})
+        </button>
+        <button
+          type="button"
+          className={`filter-tab${tab === 'funnel' ? ' active' : ''}`}
+          onClick={() => setTab('funnel')}
+        >
+          转化漏斗
         </button>
       </div>
 
@@ -332,7 +411,7 @@ export function Admin() {
             </table>
           </div>
         </section>
-      ) : (
+      ) : tab === 'users' ? (
         <section className="card">
           <div className="card-title">
             <span>用户列表与积分调账</span>
@@ -391,6 +470,237 @@ export function Admin() {
             </table>
           </div>
         </section>
+      ) : (
+        <div className="funnel-panel" data-testid="admin-funnel-panel">
+          <section className="card">
+            <div className="funnel-toolbar">
+              <div>
+                <div className="card-title" style={{ marginBottom: 4 }}>
+                  <span>核心 7 步转化漏斗</span>
+                  {funnel && (
+                    <span className="pill info">
+                      {funnel.from_day} 至 {funnel.to_day}
+                    </span>
+                  )}
+                </div>
+                <div className="funnel-meta">
+                  按独立用户 / 匿名会话去重统计，追踪从访问曝光到订单成交的全链路转化率。
+                  {funnel?.generated_at ? ` · 生成于 ${fmtISOTime(funnel.generated_at)}` : ''}
+                </div>
+              </div>
+              <div className="funnel-range-group" role="group" aria-label="转化漏斗时间窗口">
+                <button
+                  type="button"
+                  className={`filter-tab${funnelDays === 7 ? ' active' : ''}`}
+                  aria-pressed={funnelDays === 7}
+                  onClick={() => setFunnelDays(7)}
+                >
+                  近 7 天
+                </button>
+                <button
+                  type="button"
+                  className={`filter-tab${funnelDays === 30 ? ' active' : ''}`}
+                  aria-pressed={funnelDays === 30}
+                  onClick={() => setFunnelDays(30)}
+                >
+                  近 30 天
+                </button>
+              </div>
+            </div>
+
+            {funnelError && (
+              <div className="notice error" role="alert">
+                <span>{funnelError}</span>
+                <button
+                  type="button"
+                  className="secondary sm"
+                  onClick={() => void loadFunnel(funnelDays)}
+                >
+                  重试
+                </button>
+              </div>
+            )}
+
+            {funnelLoading && !funnel ? (
+              <div className="empty">正在加载转化漏斗数据…</div>
+            ) : !funnel ? (
+              <div className="empty">暂无漏斗统计数据。</div>
+            ) : (
+              <div className="funnel-steps" aria-label="7步转化漏斗">
+                {(funnel.steps || []).map((step, idx) => {
+                  const pct =
+                    step.distinct_actors > 0
+                      ? Math.max(4, Math.min(100, (step.distinct_actors / maxFunnelActors) * 100))
+                      : 0;
+                  return (
+                    <div key={step.key} className="funnel-step-row" data-testid={`funnel-step-${step.key}`}>
+                      <div className="funnel-step-head">
+                        <div className="funnel-step-title">
+                          <span className="funnel-step-index">
+                            {String(idx + 1).padStart(2, '0')}
+                          </span>
+                          <span className="funnel-step-label">{step.label}</span>
+                          <span className="funnel-step-key mono">{step.key}</span>
+                        </div>
+                        <div className="funnel-step-metrics">
+                          <span className="funnel-metric">
+                            独立人数 <strong>{step.distinct_actors}</strong>
+                          </span>
+                          <span className="funnel-metric">
+                            事件数 <strong>{step.count}</strong>
+                          </span>
+                          <span className="pill info funnel-rate-pill">
+                            步进 {fmtRate(step.step_conversion_rate)}
+                          </span>
+                          <span className="pill gold funnel-rate-pill">
+                            累计 {fmtRate(step.total_conversion_rate)}
+                          </span>
+                        </div>
+                      </div>
+                      <div className="funnel-bar-track" aria-hidden="true">
+                        <div
+                          className={`funnel-bar-fill step-${idx + 1}`}
+                          style={{ width: `${pct.toFixed(2)}%` }}
+                        />
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </section>
+
+          {funnel && (
+            <>
+              <section className="card">
+                <div className="card-title">
+                  <span>渠道来源分布</span>
+                  <span className="hint">Web / 微信小程序 / 分享页裂变对比</span>
+                </div>
+                {funnel.sources && funnel.sources.length > 0 ? (
+                  <div className="table-wrap">
+                    <table>
+                      <thead>
+                        <tr>
+                          <th>渠道来源</th>
+                          <th>总事件数</th>
+                          <th>独立人数</th>
+                          <th>提交渲染</th>
+                          <th>分享打开</th>
+                          <th>成交订单</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {funnel.sources.map((src) => (
+                          <tr key={src.source}>
+                            <td>
+                              <span>{SOURCE_LABELS[src.source] || src.source}</span>{' '}
+                              <span className="pill neutral mono">{src.source}</span>
+                            </td>
+                            <td className="num">{src.events}</td>
+                            <td className="num">
+                              <strong>{src.distinct_actors}</strong>
+                            </td>
+                            <td className="num">{src.job_submits}</td>
+                            <td className="num">{src.share_opens}</td>
+                            <td className="num">{src.paid_orders}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                ) : (
+                  <div className="empty">该周期内暂无渠道来源数据。</div>
+                )}
+              </section>
+
+              <section className="card">
+                <div className="card-title">
+                  <span>模板转化表现排行</span>
+                  <span className="hint">按提交渲染量排序 · 含成片率与归因订单</span>
+                </div>
+                {sortedTemplates.length > 0 ? (
+                  <div className="table-wrap">
+                    <table>
+                      <thead>
+                        <tr>
+                          <th>模板 ID</th>
+                          <th>提交数</th>
+                          <th>出片数</th>
+                          <th>出片率</th>
+                          <th>分享打开数</th>
+                          <th>归因成交订单</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {sortedTemplates.map((tpl) => {
+                          const doneRate = tpl.submits > 0 ? tpl.done / tpl.submits : 0;
+                          return (
+                            <tr key={tpl.template_id}>
+                              <td className="mono">{tpl.template_id}</td>
+                              <td className="num">
+                                <strong>{tpl.submits}</strong>
+                              </td>
+                              <td className="num">{tpl.done}</td>
+                              <td className="num">{fmtRate(doneRate)}</td>
+                              <td className="num">{tpl.share_opens}</td>
+                              <td className="num">{tpl.paid_orders}</td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                ) : (
+                  <div className="empty">该周期内暂无模板提交与转化数据。</div>
+                )}
+              </section>
+
+              <section className="card">
+                <div className="card-title">
+                  <span>每日趋势明细</span>
+                  <span className="hint">UTC+8 自然日统计</span>
+                </div>
+                {funnel.daily && funnel.daily.length > 0 ? (
+                  <div className="table-wrap">
+                    <table>
+                      <thead>
+                        <tr>
+                          <th>日期</th>
+                          <th>访问曝光</th>
+                          <th>查战绩</th>
+                          <th>提交渲染</th>
+                          <th>成片交付</th>
+                          <th>分享打开</th>
+                          <th>账号注册</th>
+                          <th>订单成交</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {funnel.daily.map((d) => (
+                          <tr key={d.day}>
+                            <td className="mono">{d.day}</td>
+                            <td className="num">{d.page_views}</td>
+                            <td className="num">{d.recent_lookups}</td>
+                            <td className="num">{d.job_submits}</td>
+                            <td className="num">{d.job_done}</td>
+                            <td className="num">{d.share_opens}</td>
+                            <td className="num">{d.registers}</td>
+                            <td className="num">
+                              <strong>{d.paid_orders}</strong>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                ) : (
+                  <div className="empty">该周期内暂无每日趋势数据。</div>
+                )}
+              </section>
+            </>
+          )}
+        </div>
       )}
 
       {/* 人工积分调账弹窗 */}

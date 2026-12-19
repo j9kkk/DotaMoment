@@ -4,6 +4,7 @@ import type {
   AdminJobItem,
   AdminOverview,
   AdminUserItem,
+  FunnelReport,
   Order,
 } from '../types/api';
 import { apiRequest } from './client';
@@ -63,4 +64,10 @@ export function adjustAdminUserCredits(
       body: JSON.stringify(req),
     },
   );
+}
+
+export function getAdminFunnel(days = 7): Promise<FunnelReport> {
+  const sp = new URLSearchParams();
+  sp.set('days', String(days));
+  return apiRequest<FunnelReport>(`/api/admin/funnel?${sp.toString()}`);
 }

@@ -1,6 +1,7 @@
 export interface APIErrorPayload {
   error: string;
   code?:
+    | 'CONTENT_UNSAFE'
     | 'FEATURE_REQUIRES_LOGIN'
     | 'GUEST_QUOTA_EXCEEDED'
     | 'INSUFFICIENT_CREDITS'
@@ -37,6 +38,8 @@ export interface AuthFeatures {
   wechat_web_enabled: boolean;
   wechat_mp_enabled: boolean;
   payment_provider: 'sandbox' | 'wechat_v3' | string;
+  notify_provider?: string;
+  subscribe_template_id?: string;
 }
 
 export interface Subscription {
@@ -455,4 +458,73 @@ export interface AdminCreditAdjustResult {
   balance: number;
   frozen: number;
   ledger_id: number;
+}
+
+export type AnalyticsSource = 'web' | 'miniprogram' | 'share';
+
+export type ClientAnalyticsEventName =
+  | 'page_view'
+  | 'recent_lookup'
+  | 'template_preview'
+  | 'subscribe_prompt'
+  | 'subscribe_accept'
+  | 'share_open'
+  | 'share_cta_click'
+  | 'save_album';
+
+export interface AnalyticsEventInput {
+  event_name: ClientAnalyticsEventName | string;
+  session_key?: string;
+  source?: AnalyticsSource | string;
+  template_id?: string;
+  job_id?: string;
+  meta?: Record<string, unknown>;
+}
+
+export interface FunnelStep {
+  key: string;
+  label: string;
+  count: number;
+  distinct_actors: number;
+  step_conversion_rate: number;
+  total_conversion_rate: number;
+}
+
+export interface TemplatePerfItem {
+  template_id: string;
+  submits: number;
+  done: number;
+  share_opens: number;
+  paid_orders: number;
+}
+
+export interface DailyBucket {
+  day: string;
+  page_views: number;
+  recent_lookups: number;
+  job_submits: number;
+  job_done: number;
+  share_opens: number;
+  registers: number;
+  paid_orders: number;
+}
+
+export interface SourceBreakdownItem {
+  source: AnalyticsSource | string;
+  events: number;
+  distinct_actors: number;
+  job_submits: number;
+  share_opens: number;
+  paid_orders: number;
+}
+
+export interface FunnelReport {
+  days: number;
+  from_day: string;
+  to_day: string;
+  generated_at: string;
+  steps: FunnelStep[];
+  templates: TemplatePerfItem[];
+  daily: DailyBucket[];
+  sources: SourceBreakdownItem[];
 }

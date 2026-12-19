@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useParams, useSearchParams } from 'react-router-dom';
+import { trackEvent } from '../api/analytics';
 import { ApiError } from '../api/client';
 import { getJob, listTemplates } from '../api/jobs';
 import type { Job, Template } from '../types/api';
@@ -28,6 +29,7 @@ export function Share() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [copied, setCopied] = useState(false);
+  const trackedOpenJobIdRef = useRef('');
 
   useEffect(() => {
     let cancelled = false;
@@ -84,6 +86,18 @@ export function Share() {
     const kda = formatKDA(job.highlights);
     document.title = `${hero}${kda ? ` ${kda}` : ''} · DotaMoment`;
   }, [job]);
+
+  useEffect(() => {
+    if (!job?.job_id || trackedOpenJobIdRef.current === job.job_id) return;
+    trackedOpenJobIdRef.current = job.job_id;
+    trackEvent({
+      event_name: 'share_open',
+      source: 'share',
+      job_id: job.job_id,
+      template_id: job.template_id || undefined,
+      meta: { has_ref: Boolean(refCode) },
+    });
+  }, [job?.job_id, job?.template_id, refCode]);
 
   const matchedTpl = job ? templates.find((t) => t.id === job.template_id) : undefined;
   const isVertical = Boolean(
@@ -218,6 +232,14 @@ export function Share() {
                     className="btn share-download-btn"
                     href={videoUrl}
                     download={`${job.job_id || 'dotamoment'}.mp4`}
+                    onClick={() => {
+                      trackEvent({
+                        event_name: 'save_album',
+                        source: 'share',
+                        job_id: job.job_id,
+                        template_id: job.template_id || undefined,
+                      });
+                    }}
                   >
                     下载保存视频
                   </a>
@@ -240,7 +262,19 @@ export function Share() {
       <section className="share-conv-card">
         <h2>想要同款高光视频？</h2>
         <p>输入你的 Dota 2 好友代码，自动识别暴走 / 四杀 / 三杀 / 团战 / 抢盾，一键生成个人集锦。</p>
-        <Link className="btn share-conv-btn" to={studioHref}>
+        <Link
+          className="btn share-conv-btn"
+          to={studioHref}
+          onClick={() => {
+            trackEvent({
+              event_name: 'share_cta_click',
+              source: 'share',
+              job_id: job?.job_id || id || undefined,
+              template_id: job?.template_id || undefined,
+              meta: { has_ref: Boolean(refCode) },
+            });
+          }}
+        >
           一键做同款高光视频
         </Link>
       </section>

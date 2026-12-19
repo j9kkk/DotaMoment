@@ -209,12 +209,13 @@ func TestRateLimiterReadWriteTiersAndRetryAfter(t *testing.T) {
 		t.Fatalf("expected write Retry-After around 5s, got %d", wRetry)
 	}
 
-	// 3. 豁免路径不受公网 IP 限流影响
+	// 3. 豁免路径不受公网 IP 限流影响（含微信支付 V3 回调）
 	for _, exempt := range []struct{ method, path string }{
 		{http.MethodGet, "/healthz"},
 		{http.MethodGet, "/readyz"},
 		{http.MethodPost, "/api/worker/claim"},
 		{http.MethodPost, "/api/worker/jobs/1/heartbeat"},
+		{http.MethodPost, "/api/billing/webhooks/wechat"},
 		{http.MethodGet, "/"},
 		{http.MethodGet, "/share/abc123"},
 	} {

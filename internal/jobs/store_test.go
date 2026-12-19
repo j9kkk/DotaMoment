@@ -1,11 +1,13 @@
 package jobs
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/j9kkk/dotamoment/internal/analyzer"
 )
@@ -735,5 +737,229 @@ CREATE TABLE jobs (
 	}
 	if _, err := os.Stat(s.PosterPath("ip1")); !os.IsNotExist(err) {
 		t.Fatalf("删除任务后本地封面文件应被清理: err=%v", err)
+	}
+}
+
+func TestStorePhase2MigrationAndDB(t *testing.T) {
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "jobs.db")
+
+	// 构造不含 Phase 2 4 列的旧库，验证幂等增量迁移与索引创建。
+	legacyDB, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = legacyDB.Exec(`CREATE TABLE jobs (
+		id TEXT PRIMARY KEY,
+		match_id INTEGER NOT NULL,
+		steam32_id INTEGER NOT NULL,
+		status TEXT NOT NULL,
+		stage TEXT NOT NULL DEFAULT '',
+		progress INTEGER NOT NULL DEFAULT 0,
+		error TEXT NOT NULL DEFAULT '',
+		highlights TEXT NOT NULL DEFAULT '',
+		replay_path TEXT NOT NULL DEFAULT '',
+		created_at INTEGER NOT NULL,
+		updated_at INTEGER NOT NULL
+	)`)
+	if err != nil {
+		legacyDB.Close()
+		t.Fatal(err)
+	}
+	_, err = legacyDB.Exec(`INSERT INTO jobs (id, match_id, steam32_id, status, created_at, updated_at) VALUES ('old1', 100, 200, 'done', 1000, 1000)`)
+	legacyDB.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	s, err := Open(dir)
+	if err != nil {
+		t.Fatalf("迁移旧库失败: %v", err)
+	}
+	defer s.Close()
+
+	if s.DB() == nil {
+		t.Fatal("DB() 不应为 nil")
+	}
+	for _, col := range []string{"user_id", "cost_credits", "billing_state", "share_token"} {
+		has, err := s.hasColumn("jobs", col)
+		if err != nil || !has {
+			t.Fatalf("缺少 Phase 2 迁移列 jobs.%s: has=%v err=%v", col, has, err)
+		}
+	}
+	for _, idx := range []string{"idx_jobs_user_created", "idx_jobs_share_token", "idx_jobs_billing_frozen"} {
+		var name string
+		if err := s.DB().QueryRow(`SELECT name FROM sqlite_master WHERE type='index' AND name=?`, idx).Scan(&name); err != nil {
+			t.Fatalf("缺少索引 %s: %v", idx, err)
+		}
+	}
+
+	oldJob, err := s.Get("old1")
+	if err != nil {
+		t.Fatalf("读取旧库记录失败: %v", err)
+	}
+	if oldJob.UserID != "" || oldJob.CostCredits != 0 || oldJob.BillingState != BillingStateNone || oldJob.ShareToken != "" {
+		t.Fatalf("旧库默认值不符: %+v", oldJob)
+	}
+}
+
+func TestStorePhase2MultiTenantAndAdminHelpers(t *testing.T) {
+	s := newTestStore(t)
+
+	// 1. CreateWithBillingTx 原子回滚：beforeInsert 返回错误时 jobs 表不落库
+	boom := errors.New("insufficient credits")
+	if _, err := s.CreateWithBillingTx(CreateParams{
+		ID: "rollback1", MatchID: 1, Steam32ID: 2, UserID: "u_a", BillingState: BillingStateFrozen, CostCredits: 10,
+	}, func(tx *sql.Tx) error { return boom }); !errors.Is(err, boom) {
+		t.Fatalf("期望返回 boom，实际 %v", err)
+	}
+	if _, err := s.Get("rollback1"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("事务回滚后任务不应存在，实际 %v", err)
+	}
+
+	// 2. 多用户去重、按用户列表、访客迁移
+	wmTrue := true
+	opts := &RenderOptions{Quality: QualitySocial, Watermark: &wmTrue}
+	jA, err := s.CreateWithBillingTx(CreateParams{
+		ID: "ja1", MatchID: 9001, Steam32ID: 1001, TemplateID: DefaultTemplateID,
+		Priority: 5, Options: opts, UserID: "guest:g1", CostCredits: 0,
+		BillingState: BillingStateGuestQuota, ShareToken: "tok_a1",
+	}, nil)
+	if err != nil || jA.ShareToken != "tok_a1" || jA.UserID != "guest:g1" {
+		t.Fatalf("创建 guest 任务失败: %+v err=%v", jA, err)
+	}
+	if _, err := s.CreateWithBillingTx(CreateParams{
+		ID: "jb1", MatchID: 9001, Steam32ID: 1001, TemplateID: DefaultTemplateID,
+		Priority: 5, Options: opts, UserID: "u_b", CostCredits: 10,
+		BillingState: BillingStateFrozen, ShareToken: "tok_b1",
+	}, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	if got, err := s.FindReusableWithOptionsByUser("guest:g1", 9001, 1001, DefaultTemplateID, opts); err != nil || got == nil || got.ID != "ja1" {
+		t.Fatalf("guest:g1 去重应命中 ja1，实际 %+v err=%v", got, err)
+	}
+	if got, err := s.FindReusableWithOptionsByUser("u_c", 9001, 1001, DefaultTemplateID, opts); err != nil || got != nil {
+		t.Fatalf("u_c 不应命中其他用户任务，实际 %+v err=%v", got, err)
+	}
+
+	migrated, err := s.MigrateGuestJobs(context.Background(), "guest:g1", "u_a")
+	if err != nil || migrated != 1 {
+		t.Fatalf("MigrateGuestJobs 应迁移 1 条，实际 %d err=%v", migrated, err)
+	}
+	listA, err := s.ListByUser("u_a", 10)
+	if err != nil || len(listA) != 1 || listA[0].ID != "ja1" {
+		t.Fatalf("u_a 列表应仅含 ja1: %+v err=%v", listA, err)
+	}
+
+	// 3. AdminListJobs & AdminJobStats
+	allJobs, total, err := s.AdminListJobs("", "", 10, 0)
+	if err != nil || total != 2 || len(allJobs) != 2 {
+		t.Fatalf("AdminListJobs 全部应返回 2 条，实际 total=%d len=%d err=%v", total, len(allJobs), err)
+	}
+	filtered, fTotal, err := s.AdminListJobs(StatusAnalyzing, "u_b", 10, 0)
+	if err != nil || fTotal != 1 || len(filtered) != 1 || filtered[0].ID != "jb1" {
+		t.Fatalf("AdminListJobs 过滤结果不符: total=%d items=%+v err=%v", fTotal, filtered, err)
+	}
+	jTotal, jToday, byStatus, err := s.AdminJobStats(time.Now())
+	if err != nil || jTotal != 2 || jToday != 2 || byStatus[StatusAnalyzing] != 2 {
+		t.Fatalf("AdminJobStats 不符: total=%d today=%d byStatus=%v err=%v", jTotal, jToday, byStatus, err)
+	}
+
+	// 4. HasMasterTape
+	if s.HasMasterTape(9001, 1001) {
+		t.Fatal("无母带目录时 HasMasterTape 应为 false")
+	}
+	clipDir := filepath.Join(s.ClipsDir(), "9001_1001")
+	if err := os.MkdirAll(clipDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(clipDir, "timeline.json"), []byte(`{"clips":[]}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if !s.HasMasterTape(9001, 1001) {
+		t.Fatal("存在 timeline.json 时 HasMasterTape 应为 true")
+	}
+}
+
+func TestStoreLifecycleHooksSingleTxAtomicity(t *testing.T) {
+	s := newTestStore(t)
+
+	var doneCalls, failCalls []string
+	var injectFailErr error
+	s.SetLifecycleHooks(&LifecycleHooks{
+		OnJobDoneTx: func(tx *sql.Tx, info JobBillingInfo) (string, error) {
+			doneCalls = append(doneCalls, info.JobID)
+			if injectFailErr != nil {
+				return "", injectFailErr
+			}
+			return BillingStateSettled, nil
+		},
+		OnJobFailedTx: func(tx *sql.Tx, info JobBillingInfo) (string, error) {
+			failCalls = append(failCalls, info.JobID)
+			if injectFailErr != nil {
+				return "", injectFailErr
+			}
+			return BillingStateRefunded, nil
+		},
+	})
+
+	h := &analyzer.Highlights{MatchID: 1, Steam32ID: 2, Clips: []analyzer.Clip{{ID: "c1"}}}
+
+	// 1. SetError 钩子报错时状态必须回滚保持 analyzing
+	if _, err := s.CreateWithBillingTx(CreateParams{
+		ID: "hook_err", MatchID: 1, Steam32ID: 2, UserID: "u_1", CostCredits: 10, BillingState: BillingStateFrozen,
+	}, nil); err != nil {
+		t.Fatal(err)
+	}
+	injectFailErr = errors.New("hook failed")
+	if err := s.SetError("hook_err", "boom"); err == nil {
+		t.Fatal("钩子失败时 SetError 应返回错误")
+	}
+	if j, _ := s.Get("hook_err"); j.Status != StatusAnalyzing || j.BillingState != BillingStateFrozen {
+		t.Fatalf("事务回滚失败，任务状态被污染: %+v", j)
+	}
+	injectFailErr = nil
+	if err := s.SetError("hook_err", "boom"); err != nil {
+		t.Fatalf("SetError 应成功: %v", err)
+	}
+	if j, _ := s.Get("hook_err"); j.Status != StatusFailed || j.BillingState != BillingStateRefunded {
+		t.Fatalf("SetError 后应为 failed+refunded: %+v", j)
+	}
+
+	// 2. FinishWithMedia done 触发 OnJobDoneTx 置 settled
+	if _, err := s.CreateWithBillingTx(CreateParams{
+		ID: "hook_done", MatchID: 2, Steam32ID: 2, UserID: "u_1", CostCredits: 10, BillingState: BillingStateFrozen,
+	}, nil); err != nil {
+		t.Fatal(err)
+	}
+	_ = s.SetReadyToRender("hook_done", h, s.DemPath(2))
+	_, _ = s.ClaimNextWithWorkerID("w1")
+	if err := s.FinishWithMedia("hook_done", "w1", StatusDone, "", "outputs/hook_done.mp4", ""); err != nil {
+		t.Fatal(err)
+	}
+	if j, _ := s.Get("hook_done"); j.BillingState != BillingStateSettled {
+		t.Fatalf("FinishWithMedia done 后应为 settled: %+v", j)
+	}
+	if len(doneCalls) != 1 || doneCalls[0] != "hook_done" {
+		t.Fatalf("OnJobDoneTx 调用记录不符: %v", doneCalls)
+	}
+
+	// 3. DeleteReturningMedia 仅在 ready_to_render 时调用 OnJobFailedTx（删除 done 不触发）
+	if _, _, err := s.DeleteReturningMedia("hook_done"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.CreateWithBillingTx(CreateParams{
+		ID: "hook_del", MatchID: 3, Steam32ID: 2, UserID: "u_1", CostCredits: 10, BillingState: BillingStateFrozen,
+	}, nil); err != nil {
+		t.Fatal(err)
+	}
+	_ = s.SetReadyToRender("hook_del", h, s.DemPath(3))
+	beforeDel := len(failCalls)
+	if _, _, err := s.DeleteReturningMedia("hook_del"); err != nil {
+		t.Fatal(err)
+	}
+	if len(failCalls) != beforeDel+1 || failCalls[len(failCalls)-1] != "hook_del" {
+		t.Fatalf("删除 ready_to_render 应触发一次 OnJobFailedTx: %v", failCalls)
 	}
 }

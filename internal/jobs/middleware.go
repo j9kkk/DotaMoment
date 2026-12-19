@@ -328,6 +328,10 @@ func classifyRateLimitTier(method, path string) rateLimitTier {
 	if path == "/api/worker" || strings.HasPrefix(path, "/api/worker/") {
 		return tierNone
 	}
+	// 微信支付 V3 异步回调豁免公网 IP 写限流，完全依赖 RSA-SHA256 验签保护。
+	if path == "/api/billing/webhooks/wechat" {
+		return tierNone
+	}
 	if !strings.HasPrefix(path, "/api/") {
 		return tierNone
 	}

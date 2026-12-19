@@ -34,7 +34,9 @@
 		}
 	}
 
-	# Proxy all remaining web UI, share pages, and public API traffic to control plane.
+	# Proxy all remaining React SPA routes (/, /studio, /jobs, /billing, /admin, /share/*),
+	# hashed Vite /assets/* (Go sets immutable Cache-Control only on 200 regular files),
+	# public API traffic, and WeChat Pay V3 webhooks (/api/billing/webhooks/wechat) to control plane.
 	# Caddy automatically sets X-Forwarded-For and X-Forwarded-Proto for TRUST_PROXY_HEADERS=1.
 	handle {
 		reverse_proxy 127.0.0.1:{$DOTAMOMENT_PORT:8080} {

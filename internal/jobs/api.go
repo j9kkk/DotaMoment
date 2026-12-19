@@ -1,19 +1,24 @@
 package jobs
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/subtle"
+	"database/sql"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"math"
 	"mime"
 	"net/http"
 	"net/url"
 	"os"
+	"path"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -21,7 +26,10 @@ import (
 	"time"
 
 	"github.com/j9kkk/dotamoment/internal/analyzer"
+	"github.com/j9kkk/dotamoment/internal/auth"
+	"github.com/j9kkk/dotamoment/internal/billing"
 	"github.com/j9kkk/dotamoment/internal/obs"
+	"github.com/j9kkk/dotamoment/internal/payment"
 	"github.com/j9kkk/dotamoment/internal/replay"
 	"github.com/j9kkk/dotamoment/internal/storage"
 )
@@ -64,6 +72,26 @@ type Server struct {
 	Alerter *obs.Alerter
 	// Logger 是结构化日志实例（为空时回退 slog.Default()）。
 	Logger *slog.Logger
+	// WebFS 是可选的 React SPA 构建产物文件系统（web.DistFS()）；为 nil 时保持经典单页模式。
+	WebFS fs.FS
+	// AuthEnabled 控制是否启用 Phase 2 账号、多租户隔离、权益裁决与积分计费闭环（默认 false）。
+	AuthEnabled bool
+	// AuthMiddleware 负责解析 Bearer / dm_session / dm_guest 身份上下文。
+	AuthMiddleware *auth.Middleware
+	// AuthStore 供访客每日配额查询与单事务扣减使用。
+	AuthStore *auth.Store
+	// AuthHandlers 注册 /api/auth/* 与 /api/me/* 路由。
+	AuthHandlers *auth.Handlers
+	// BillingStore 供积分账户、订阅查询与单事务冻结/扣配额使用。
+	BillingStore *billing.Store
+	// PolicyEngine 负责服务端权威权益裁决（EvaluatePolicy）。
+	PolicyEngine *billing.PolicyEngine
+	// BillingHandlers 注册 /api/billing/{plans,balance,ledger,estimate} 路由。
+	BillingHandlers *billing.Handlers
+	// PaymentHandlers 注册 /api/billing/orders*、沙箱支付与微信支付回调路由。
+	PaymentHandlers *payment.Handlers
+	// AdminHandlers 注册 /api/admin/* 管理后台路由。
+	AdminHandlers *payment.AdminHandlers
 	// analyzeSlots 限制同时进行的回放解析数（每个解析约占数百 MB 内存）。
 	analyzeSlots chan struct{}
 	// finishMu 串行化「状态复核 → 本地 rename → Finish」临界区（与 Reaper 共享，绝不跨 S3 上传持锁）：
@@ -140,9 +168,72 @@ func (s *Server) storagePresignTTL() time.Duration {
 	return storage.DefaultPresignTTL
 }
 
+// NewBillingLifecycleHooks 构造 Phase 2 单事务计费结算与退款钩子，
+// 供 cmd/server 与端到端测试统一复用（在 AUTH_ENABLED=1 时注入 Store.SetLifecycleHooks）。
+func NewBillingLifecycleHooks(authStore *auth.Store, billingStore *billing.Store) *LifecycleHooks {
+	return &LifecycleHooks{
+		OnJobDoneTx: func(tx *sql.Tx, info JobBillingInfo) (string, error) {
+			newState := info.BillingState
+			if billingStore != nil && info.BillingState == BillingStateFrozen && info.CostCredits > 0 && info.UserID != "" {
+				if err := billingStore.SettleTx(tx, info.UserID, info.CostCredits, info.JobID); err != nil {
+					return "", err
+				}
+				newState = BillingStateSettled
+			}
+			if billingStore != nil && info.UserID != "" && !strings.HasPrefix(info.UserID, "guest:") {
+				if _, err := billingStore.TriggerReferralRewardTx(tx, info.UserID, info.JobID); err != nil {
+					return "", err
+				}
+			}
+			return newState, nil
+		},
+		OnJobFailedTx: func(tx *sql.Tx, info JobBillingInfo) (string, error) {
+			switch info.BillingState {
+			case BillingStateFrozen:
+				if billingStore != nil && info.CostCredits > 0 && info.UserID != "" {
+					if err := billingStore.RefundTx(tx, info.UserID, info.CostCredits, info.JobID); err != nil {
+						return "", err
+					}
+				}
+				return BillingStateRefunded, nil
+			case BillingStateSubQuota:
+				if billingStore != nil && info.UserID != "" {
+					if err := billingStore.RefundSubQuotaTx(tx, info.UserID); err != nil {
+						return "", err
+					}
+				}
+				return BillingStateRefunded, nil
+			case BillingStateGuestQuota:
+				if authStore != nil {
+					day := ""
+					if !info.CreatedAt.IsZero() {
+						day = auth.BeijingDay(info.CreatedAt)
+					}
+					// 防止访客登录后 jobs.user_id 已归集为 u_... 时写出脏 gid:u_... 键：
+					// 仅当 user_id 仍以 guest: 开头时回退 gid，同时若 client_ip 非空则回退 ip 维度。
+					guestID := ""
+					if strings.HasPrefix(info.UserID, "guest:") {
+						guestID = info.UserID
+					}
+					if guestID != "" || strings.TrimSpace(info.ClientIP) != "" {
+						if err := authStore.RefundGuestQuotaTx(tx, guestID, info.ClientIP, day); err != nil {
+							return "", err
+						}
+					}
+				}
+				return BillingStateRefunded, nil
+			default:
+				// settled / refunded / none -> 幂等 no-op
+				return info.BillingState, nil
+			}
+		},
+	}
+}
+
 // decorateJobMediaURLs 为已完成任务填充对外展示的 video_url / poster_url：
 // local 模式与预签名 S3 模式输出控制面端点（302 跳转避免过期）；配置固定 CDN 域名时直接输出 CDN URL。
-func (s *Server) decorateJobMediaURLs(job *Job) {
+// 当 shareToken 非空时，仅对控制面相对路径（/api/jobs/...）自动附加 ?share_token=<token>，绝不污染外链 CDN URL。
+func (s *Server) decorateJobMediaURLs(job *Job, shareToken string) {
 	if job == nil || job.Status != StatusDone {
 		return
 	}
@@ -160,6 +251,15 @@ func (s *Server) decorateJobMediaURLs(job *Job) {
 			if u, err := s.Storage.PublicURL(job.PosterKey, s.storagePresignTTL()); err == nil && u != "" {
 				job.PosterURL = u
 			}
+		}
+	}
+	if tok := strings.TrimSpace(shareToken); tok != "" {
+		q := "?share_token=" + url.QueryEscape(tok)
+		if strings.HasPrefix(job.VideoURL, "/api/jobs/") {
+			job.VideoURL += q
+		}
+		if strings.HasPrefix(job.PosterURL, "/api/jobs/") {
+			job.PosterURL += q
 		}
 	}
 }
@@ -205,7 +305,7 @@ func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	workerAuth := WorkerAuthMiddleware(s.WorkerToken)
 
-	mux.HandleFunc("GET /", s.handleIndex)
+	mux.HandleFunc("GET /{$}", s.handleIndex)
 	mux.HandleFunc("GET /share/{id}", s.handleShare)
 	mux.HandleFunc("GET /healthz", s.handleHealthz)
 	mux.HandleFunc("GET /readyz", s.handleReadyz)
@@ -226,7 +326,48 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("POST /api/worker/jobs/{id}/heartbeat", workerAuth(http.HandlerFunc(s.handleHeartbeat)))
 	mux.Handle("POST /api/worker/jobs/{id}/result", workerAuth(http.HandlerFunc(s.handleResult)))
 
+	if s.AuthHandlers != nil {
+		s.AuthHandlers.Register(mux)
+	}
+	if s.BillingHandlers != nil {
+		s.BillingHandlers.Register(mux)
+	}
+	if s.PaymentHandlers != nil {
+		s.PaymentHandlers.Register(mux)
+	}
+	if s.AdminHandlers != nil {
+		s.AdminHandlers.Register(mux)
+	}
+
+	if s.WebFS != nil {
+		mux.HandleFunc("GET /assets/{path...}", s.handleAsset)
+		mux.HandleFunc("GET /studio", s.handleSPAIndex)
+		mux.HandleFunc("GET /jobs", s.handleSPAIndex)
+		mux.HandleFunc("GET /billing", s.handleSPAIndex)
+		mux.HandleFunc("GET /admin", s.handleSPAIndex)
+	}
+
+	// 任意 HTTP Method 的未知 /api/* 路由一律返回 404 JSON，绝不回落 SPA HTML。
+	mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {
+		writeErr(w, http.StatusNotFound, "接口不存在")
+	})
+
 	var h http.Handler = mux
+	if s.AuthMiddleware != nil {
+		inner := h
+		authed := s.AuthMiddleware.Wrap(inner)
+		h = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			p := r.URL.Path
+			if p == "/healthz" || p == "/readyz" ||
+				strings.HasPrefix(p, "/assets/") ||
+				strings.HasPrefix(p, "/api/worker/") ||
+				p == "/api/billing/webhooks/wechat" {
+				inner.ServeHTTP(w, r)
+				return
+			}
+			authed.ServeHTTP(w, r)
+		})
+	}
 	if s.RateLimiter != nil {
 		h = s.RateLimiter.Middleware(h)
 	}
@@ -301,19 +442,78 @@ func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	if s.WebFS != nil {
+		w.Header().Set("Cache-Control", "no-cache")
+	}
 	_, _ = w.Write(s.Web())
+}
+
+func (s *Server) handleSPAIndex(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-cache")
+	_, _ = w.Write(s.Web())
+}
+
+func (s *Server) handleAsset(w http.ResponseWriter, r *http.Request) {
+	if s.WebFS == nil {
+		http.NotFound(w, r)
+		return
+	}
+	rawSub := r.PathValue("path")
+	if rawSub == "" ||
+		strings.Contains(rawSub, "..") ||
+		strings.Contains(rawSub, "\\") ||
+		strings.Contains(r.URL.Path, "..") ||
+		strings.Contains(r.URL.RawPath, "..") {
+		http.NotFound(w, r)
+		return
+	}
+	clean := strings.TrimPrefix(path.Clean("/assets/"+rawSub), "/")
+	if clean == "" || clean == "assets" || !strings.HasPrefix(clean, "assets/") || strings.Contains(clean, "..") {
+		http.NotFound(w, r)
+		return
+	}
+	info, err := fs.Stat(s.WebFS, clean)
+	if err != nil || info.IsDir() {
+		http.NotFound(w, r)
+		return
+	}
+	f, err := s.WebFS.Open(clean)
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	defer f.Close()
+
+	w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+	if rs, ok := f.(io.ReadSeeker); ok {
+		http.ServeContent(w, r, info.Name(), info.ModTime(), rs)
+		return
+	}
+	data, err := io.ReadAll(f)
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	http.ServeContent(w, r, info.Name(), info.ModTime(), bytes.NewReader(data))
 }
 
 func (s *Server) handleShare(w http.ResponseWriter, r *http.Request) {
 	htmlBytes := s.Web()
 	if id := strings.TrimSpace(r.PathValue("id")); id != "" && s.Store != nil {
 		if job, err := s.Store.Get(id); err == nil && job != nil {
-			s.decorateJobMediaURLs(job)
-			publicBase := ResolvePublicBaseURL(r, s.PublicBaseURL, s.TrustProxyHeaders)
-			htmlBytes = InjectShareMeta(htmlBytes, job, publicBase, job.PosterURL)
+			allowed, _, shareTok := s.authorizeJobRead(r, job)
+			if !s.AuthEnabled || job.ShareToken == "" || allowed {
+				s.decorateJobMediaURLs(job, shareTok)
+				publicBase := ResolvePublicBaseURL(r, s.PublicBaseURL, s.TrustProxyHeaders)
+				htmlBytes = InjectShareMeta(htmlBytes, job, publicBase, job.PosterURL)
+			}
 		}
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	if s.WebFS != nil {
+		w.Header().Set("Cache-Control", "no-cache")
+	}
 	_, _ = w.Write(htmlBytes)
 }
 
@@ -458,6 +658,11 @@ func (s *Server) handleCreateJob(w http.ResponseWriter, r *http.Request) {
 
 	clientIP := ClientIP(r, s.TrustProxyHeaders)
 
+	if s.AuthEnabled {
+		s.handleCreateJobAuthed(w, r, req, opts, templateID, clientIP)
+		return
+	}
+
 	s.createMu.Lock()
 	if !req.Force {
 		existing, err := s.Store.FindReusableWithOptions(req.MatchID, req.Steam32ID, templateID, opts)
@@ -521,6 +726,306 @@ func (s *Server) createJob(matchID, steam32ID int64, templateID string, opts *Re
 	return job, 0, ""
 }
 
+func (s *Server) evaluateCreatePolicy(
+	id auth.Identity,
+	matchID, steam32ID int64,
+	templateID string,
+	opts *RenderOptions,
+	clientIP string,
+) (billing.PolicyDecision, *billing.Subscription, error) {
+	engine := s.PolicyEngine
+	if engine == nil {
+		engine = billing.NewPolicyEngine(billing.DefaultPricingConfig())
+	}
+	in := billing.PolicyInput{
+		AuthEnabled:   true,
+		Identity:      id,
+		TemplateID:    templateID,
+		Quality:       opts.Quality,
+		BGM:           opts.BGM,
+		Watermark:     opts.Watermark,
+		CustomTag:     opts.CustomTag,
+		CustomClips:   len(opts.CustomClips),
+		HasMasterTape: s.Store.HasMasterTape(matchID, steam32ID),
+	}
+	var activeSub *billing.Subscription
+	if id.Authenticated && id.User != nil {
+		if s.BillingStore != nil {
+			acc, err := s.BillingStore.GetAccount(id.User.ID)
+			if err != nil {
+				return billing.PolicyDecision{}, nil, err
+			}
+			in.Balance = acc.Balance
+			sub, err := s.BillingStore.GetActiveSubscription(id.User.ID)
+			if err != nil {
+				return billing.PolicyDecision{}, nil, err
+			}
+			in.Subscription = sub
+			activeSub = sub
+		}
+	} else if s.AuthStore != nil {
+		q, err := s.AuthStore.GetGuestQuota(id.GuestID, clientIP, time.Now())
+		if err != nil {
+			return billing.PolicyDecision{}, nil, err
+		}
+		in.GuestQuota = q
+	}
+	return engine.EvaluatePolicy(in), activeSub, nil
+}
+
+func (s *Server) handleCreateJobAuthed(
+	w http.ResponseWriter,
+	r *http.Request,
+	req createJobReq,
+	opts *RenderOptions,
+	templateID string,
+	clientIP string,
+) {
+	id := auth.IdentityFromContext(r.Context())
+	ownerKey := id.OwnerKey()
+
+	// 1. 先执行服务端权威策略裁决：访客越权请求（403）直接拒绝，同时构造规范化 effectiveOpts 用于去重。
+	decision, _, err := s.evaluateCreatePolicy(id, req.MatchID, req.Steam32ID, templateID, opts, clientIP)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "评估任务权益失败: "+err.Error())
+		return
+	}
+	if !decision.Allowed && decision.HTTPStatus == http.StatusForbidden {
+		writeJSON(w, http.StatusForbidden, billing.APIError{
+			Error:            decision.DenialMessage,
+			Code:             decision.DenialCode,
+			RequiredCredits:  decision.CostCredits,
+			AvailableCredits: decision.AvailableCredits,
+			Decision:         &decision,
+		})
+		return
+	}
+
+	effectiveOpts := opts.Normalize()
+	effectiveOpts.Quality = decision.EffectiveQuality
+	wm := decision.EffectiveWatermark
+	effectiveOpts.Watermark = &wm
+
+	// 2. 持 createMu：先按规范化 effectiveOpts 执行同用户去重（命中直接 200 reused:true，0 扣点/0 配额）。
+	s.createMu.Lock()
+	if !req.Force {
+		existing, err := s.Store.FindReusableWithOptionsByUser(ownerKey, req.MatchID, req.Steam32ID, templateID, effectiveOpts)
+		if err != nil {
+			s.createMu.Unlock()
+			writeErr(w, http.StatusInternalServerError, "查询已有任务失败: "+err.Error())
+			return
+		}
+		if existing != nil {
+			s.createMu.Unlock()
+			writeJSON(w, http.StatusOK, map[string]any{
+				"job_id":         existing.ID,
+				"status":         existing.Status,
+				"template_id":    existing.TemplateID,
+				"render_options": existing.RenderOptions,
+				"reused":         true,
+				"priority":       existing.Priority,
+				"cost_credits":   0,
+				"billing_state":  existing.BillingState,
+				"share_token":    existing.ShareToken,
+			})
+			return
+		}
+	}
+
+	// 3. 校验单 IP 在途任务上限（429），随后在锁内刷新余额/月卡/访客配额做最终准入校验（402/403）。
+	if s.MaxInFlightPerIP > 0 && clientIP != "" {
+		inFlight, err := s.Store.CountInFlightByIP(clientIP)
+		if err != nil {
+			s.createMu.Unlock()
+			writeErr(w, http.StatusInternalServerError, "查询在途任务数失败: "+err.Error())
+			return
+		}
+		if inFlight >= s.MaxInFlightPerIP {
+			s.createMu.Unlock()
+			writeErr(w, http.StatusTooManyRequests, "当前排队任务数已达上限，请等待已有任务完成后再提交")
+			return
+		}
+	}
+
+	decision, activeSub, err := s.evaluateCreatePolicy(id, req.MatchID, req.Steam32ID, templateID, opts, clientIP)
+	if err != nil {
+		s.createMu.Unlock()
+		writeErr(w, http.StatusInternalServerError, "校验任务余额与配额失败: "+err.Error())
+		return
+	}
+	if !decision.Allowed {
+		s.createMu.Unlock()
+		statusCode := decision.HTTPStatus
+		if statusCode == 0 {
+			statusCode = http.StatusPaymentRequired
+		}
+		writeJSON(w, statusCode, billing.APIError{
+			Error:            decision.DenialMessage,
+			Code:             decision.DenialCode,
+			RequiredCredits:  decision.CostCredits,
+			AvailableCredits: decision.AvailableCredits,
+			Decision:         &decision,
+		})
+		return
+	}
+
+	effectiveOpts.Quality = decision.EffectiveQuality
+	wm = decision.EffectiveWatermark
+	effectiveOpts.Watermark = &wm
+
+	// 4. 在单个 SQLite 事务内原子冻结积分/扣减月卡配额/扣减访客配额 + INSERT jobs。
+	jobID, err := newJobID()
+	if err != nil {
+		s.createMu.Unlock()
+		writeErr(w, http.StatusInternalServerError, "生成任务 ID 失败")
+		return
+	}
+	shareToken, err := newShareToken()
+	if err != nil {
+		s.createMu.Unlock()
+		writeErr(w, http.StatusInternalServerError, "生成分享令牌失败")
+		return
+	}
+
+	billingState := BillingStateNone
+	switch decision.BillingMode {
+	case billing.BillingModeCredits:
+		if decision.CostCredits > 0 {
+			billingState = BillingStateFrozen
+		}
+	case billing.BillingModeSubQuota:
+		billingState = BillingStateSubQuota
+	case billing.BillingModeGuestQuota:
+		billingState = BillingStateGuestQuota
+	}
+
+	job, err := s.Store.CreateWithBillingTx(CreateParams{
+		ID:           jobID,
+		MatchID:      req.MatchID,
+		Steam32ID:    req.Steam32ID,
+		TemplateID:   templateID,
+		Priority:     decision.Priority,
+		Options:      effectiveOpts,
+		ClientIP:     clientIP,
+		UserID:       ownerKey,
+		CostCredits:  decision.CostCredits,
+		BillingState: billingState,
+		ShareToken:   shareToken,
+	}, func(tx *sql.Tx) error {
+		switch decision.BillingMode {
+		case billing.BillingModeCredits:
+			if decision.CostCredits > 0 && s.BillingStore != nil && id.User != nil {
+				return s.BillingStore.FreezeTx(tx, id.User.ID, decision.CostCredits, jobID)
+			}
+		case billing.BillingModeSubQuota:
+			if s.BillingStore != nil && activeSub != nil {
+				return s.BillingStore.ConsumeSubQuotaTx(tx, activeSub.ID)
+			}
+		case billing.BillingModeGuestQuota:
+			if s.AuthStore != nil {
+				return s.AuthStore.ConsumeGuestQuotaTx(tx, id.GuestID, clientIP, time.Now())
+			}
+		}
+		return nil
+	})
+	s.createMu.Unlock()
+	if err != nil {
+		switch {
+		case errors.Is(err, billing.ErrInsufficientCredits):
+			writeJSON(w, http.StatusPaymentRequired, billing.APIError{
+				Error:            "积分不足，请先充值后再提交任务",
+				Code:             billing.DenialInsufficientCredits,
+				RequiredCredits:  decision.CostCredits,
+				AvailableCredits: decision.AvailableCredits,
+				Decision:         &decision,
+			})
+		case errors.Is(err, auth.ErrGuestQuotaExceeded):
+			writeJSON(w, http.StatusPaymentRequired, billing.APIError{
+				Error:    "今日免费体验配额已用完，登录后即可获得新手积分继续生成",
+				Code:     billing.DenialGuestQuotaExceeded,
+				Decision: &decision,
+			})
+		case errors.Is(err, billing.ErrSubQuotaExceeded):
+			writeJSON(w, http.StatusPaymentRequired, billing.APIError{
+				Error:    "当月订阅配额已用完，请刷新重试",
+				Code:     billing.DenialInsufficientCredits,
+				Decision: &decision,
+			})
+		default:
+			writeErr(w, http.StatusInternalServerError, "创建任务失败: "+err.Error())
+		}
+		return
+	}
+
+	go s.analyze(job.ID, job.MatchID, job.Steam32ID, job.RenderOptions)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"job_id":         job.ID,
+		"status":         job.Status,
+		"template_id":    job.TemplateID,
+		"render_options": job.RenderOptions,
+		"priority":       job.Priority,
+		"cost_credits":   job.CostCredits,
+		"billing_state":  job.BillingState,
+		"share_token":    job.ShareToken,
+	})
+}
+
+func extractShareToken(r *http.Request) string {
+	if r == nil {
+		return ""
+	}
+	if tok := strings.TrimSpace(r.URL.Query().Get("share_token")); tok != "" {
+		return tok
+	}
+	return strings.TrimSpace(r.URL.Query().Get("t"))
+}
+
+// authorizeJobRead 校验当前请求是否可读取任务及其媒体资源。
+// 返回 (allowed, isShareVisitor, matchedShareToken)。
+func (s *Server) authorizeJobRead(r *http.Request, job *Job) (bool, bool, string) {
+	if !s.AuthEnabled {
+		return true, false, ""
+	}
+	if job == nil {
+		return false, false, ""
+	}
+	// 历史无归属任务兼容公开只读
+	if job.UserID == "" {
+		return true, false, ""
+	}
+	id := auth.IdentityFromContext(r.Context())
+	if id.IsAdmin() {
+		return true, false, ""
+	}
+	if owner := id.OwnerKey(); owner != "" && owner == job.UserID {
+		return true, false, ""
+	}
+	tok := extractShareToken(r)
+	if tok != "" && job.ShareToken != "" && subtle.ConstantTimeCompare([]byte(tok), []byte(job.ShareToken)) == 1 {
+		return true, true, tok
+	}
+	return false, false, ""
+}
+
+// authorizeJobWrite 校验当前请求是否可删除任务（仅归属者/管理员/历史无归属任务允许；share_token 不可删除）。
+func (s *Server) authorizeJobWrite(r *http.Request, job *Job) bool {
+	if !s.AuthEnabled {
+		return true
+	}
+	if job == nil {
+		return false
+	}
+	if job.UserID == "" {
+		return true
+	}
+	id := auth.IdentityFromContext(r.Context())
+	if id.IsAdmin() {
+		return true
+	}
+	owner := id.OwnerKey()
+	return owner != "" && owner == job.UserID
+}
+
 func (s *Server) handleListJobs(w http.ResponseWriter, r *http.Request) {
 	limit := 50
 	if v := r.URL.Query().Get("limit"); v != "" {
@@ -528,13 +1033,26 @@ func (s *Server) handleListJobs(w http.ResponseWriter, r *http.Request) {
 			limit = n
 		}
 	}
-	list, err := s.Store.List(limit)
+	var (
+		list []*Job
+		err  error
+	)
+	if s.AuthEnabled {
+		ownerKey := auth.IdentityFromContext(r.Context()).OwnerKey()
+		if ownerKey == "" {
+			list = make([]*Job, 0)
+		} else {
+			list, err = s.Store.ListByUser(ownerKey, limit)
+		}
+	} else {
+		list, err = s.Store.List(limit)
+	}
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, "读取任务列表失败: "+err.Error())
 		return
 	}
 	for _, job := range list {
-		s.decorateJobMediaURLs(job)
+		s.decorateJobMediaURLs(job, "")
 	}
 	writeJSON(w, http.StatusOK, list)
 }
@@ -549,12 +1067,45 @@ func (s *Server) handleGetJob(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, "读取任务失败: "+err.Error())
 		return
 	}
-	s.decorateJobMediaURLs(job)
+	allowed, isShareVisitor, shareTok := s.authorizeJobRead(r, job)
+	if !allowed {
+		writeJSON(w, http.StatusForbidden, billing.APIError{
+			Error: "无权访问该任务",
+			Code:  "FORBIDDEN",
+		})
+		return
+	}
+	s.decorateJobMediaURLs(job, shareTok)
+	if isShareVisitor {
+		job.CostCredits = 0
+		job.BillingState = ""
+		job.WorkerID = ""
+		job.UserID = ""
+		job.ShareToken = ""
+	}
 	writeJSON(w, http.StatusOK, job)
 }
 
 func (s *Server) handleDeleteJob(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
+	if s.AuthEnabled {
+		job, err := s.Store.Get(id)
+		if errors.Is(err, ErrNotFound) {
+			writeErr(w, http.StatusNotFound, "任务不存在")
+			return
+		}
+		if err != nil {
+			writeErr(w, http.StatusInternalServerError, "读取任务失败: "+err.Error())
+			return
+		}
+		if !s.authorizeJobWrite(r, job) {
+			writeJSON(w, http.StatusForbidden, billing.APIError{
+				Error: "无权删除该任务",
+				Code:  "FORBIDDEN",
+			})
+			return
+		}
+	}
 	videoKey, posterKey, err := s.Store.DeleteReturningMedia(id)
 	if err != nil {
 		switch {
@@ -582,6 +1133,13 @@ func (s *Server) handleVideo(w http.ResponseWriter, r *http.Request) {
 	}
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, "读取任务失败: "+err.Error())
+		return
+	}
+	if allowed, _, _ := s.authorizeJobRead(r, job); !allowed {
+		writeJSON(w, http.StatusForbidden, billing.APIError{
+			Error: "无权访问该成片",
+			Code:  "FORBIDDEN",
+		})
 		return
 	}
 	if job.Status != StatusDone {
@@ -620,6 +1178,13 @@ func (s *Server) handlePoster(w http.ResponseWriter, r *http.Request) {
 	}
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, "读取任务失败: "+err.Error())
+		return
+	}
+	if allowed, _, _ := s.authorizeJobRead(r, job); !allowed {
+		writeJSON(w, http.StatusForbidden, billing.APIError{
+			Error: "无权访问该封面",
+			Code:  "FORBIDDEN",
+		})
 		return
 	}
 	if job.Status != StatusDone {
@@ -1097,7 +1662,7 @@ func (s *Server) handleResult(w http.ResponseWriter, r *http.Request) {
 
 			s.recordRenderSuccess()
 			doneJob := &Job{ID: id, Status: StatusDone, VideoKey: videoKey, PosterKey: posterKey}
-			s.decorateJobMediaURLs(doneJob)
+			s.decorateJobMediaURLs(doneJob, "")
 			resp := map[string]any{
 				"ok":        true,
 				"video_url": doneJob.VideoURL,
@@ -1298,6 +1863,14 @@ func toAnalyzerCustomClips(customClips []CustomClipReq) []analyzer.CustomClipInp
 
 func newJobID() (string, error) {
 	b := make([]byte, 8)
+	if _, err := rand.Read(b); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(b), nil
+}
+
+func newShareToken() (string, error) {
+	b := make([]byte, 16)
 	if _, err := rand.Read(b); err != nil {
 		return "", err
 	}

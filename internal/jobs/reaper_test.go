@@ -2,6 +2,7 @@ package jobs
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -11,6 +12,8 @@ import (
 	"time"
 
 	"github.com/j9kkk/dotamoment/internal/analyzer"
+	"github.com/j9kkk/dotamoment/internal/auth"
+	"github.com/j9kkk/dotamoment/internal/billing"
 	"github.com/j9kkk/dotamoment/internal/obs"
 )
 
@@ -249,5 +252,96 @@ func TestReaperRunStopsOnContextCancel(t *testing.T) {
 	case <-done:
 	case <-time.After(2 * time.Second):
 		t.Fatal("Reaper.Run 未在 context 取消后及时退出")
+	}
+}
+
+func TestReaperSingleTxRefundOnTimeoutNotOnRequeue(t *testing.T) {
+	s := newTestStore(t)
+	authStore, err := auth.NewStore(s.DB(), auth.Config{Enabled: true, SessionSecret: "test-secret"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	billingStore, err := billing.NewStore(s.DB(), billing.DefaultPricingConfig())
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.SetLifecycleHooks(NewBillingLifecycleHooks(authStore, billingStore))
+
+	userID := "u_reaper_test"
+	if err := billingStore.Grant(userID, 30, billing.LedgerKindTopup, billing.RefTypeOrder, "ord1", "ord1", "test"); err != nil {
+		t.Fatal(err)
+	}
+
+	now := time.Now()
+	// 1. 创建一个冻结 10 积分的 rendering 任务 + 一个冻结 10 积分的 analyzing 任务
+	if _, err := s.CreateWithBillingTx(CreateParams{
+		ID: "rd_bill", MatchID: 5001, Steam32ID: 100, UserID: userID, CostCredits: 10, BillingState: BillingStateFrozen,
+	}, func(tx *sql.Tx) error {
+		return billingStore.FreezeTx(tx, userID, 10, "rd_bill")
+	}); err != nil {
+		t.Fatal(err)
+	}
+	h := &analyzer.Highlights{MatchID: 5001, Steam32ID: 100, Clips: []analyzer.Clip{{ID: "c1"}}}
+	if err := s.SetReadyToRender("rd_bill", h, s.DemPath(5001)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.ClaimNextWithWorkerID("gpu-1"); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := s.CreateWithBillingTx(CreateParams{
+		ID: "an_bill", MatchID: 5002, Steam32ID: 100, UserID: userID, CostCredits: 10, BillingState: BillingStateFrozen,
+	}, func(tx *sql.Tx) error {
+		return billingStore.FreezeTx(tx, userID, 10, "an_bill")
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 初始余额：30 - 20 = 10，冻结 20
+	acc, _ := billingStore.GetAccount(userID)
+	if acc.Balance != 10 || acc.Frozen != 20 {
+		t.Fatalf("初始余额应为 (10, 20)，实际 (%d, %d)", acc.Balance, acc.Frozen)
+	}
+
+	// 回拨时间戳触发超时
+	_, _ = s.db.Exec(`UPDATE jobs SET updated_at = ? WHERE id = ?`, now.Add(-200*time.Second).Unix(), "rd_bill")
+	_, _ = s.db.Exec(`UPDATE jobs SET updated_at = ? WHERE id = ?`, now.Add(-1000*time.Second).Unix(), "an_bill")
+
+	cfg := DefaultReaperConfig()
+	cfg.RenderLeaseTimeout = 180 * time.Second
+	cfg.AnalyzeTimeout = 900 * time.Second
+	cfg.MaxRetries = 1
+	reaper := NewReaper(s, cfg)
+	reaper.nowFunc = func() time.Time { return now }
+
+	// 第 1 次扫描：an_bill 失败并同事务退款 (+10)；rd_bill 重排（不退款！）
+	if _, err := reaper.RunOnce(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	acc, _ = billingStore.GetAccount(userID)
+	if acc.Balance != 20 || acc.Frozen != 10 {
+		t.Fatalf("第 1 次扫描后余额应为 (20, 10)，实际 (%d, %d)", acc.Balance, acc.Frozen)
+	}
+	if anJob, _ := s.Get("an_bill"); anJob.BillingState != BillingStateRefunded {
+		t.Fatalf("an_bill billing_state 应为 refunded，实际 %s", anJob.BillingState)
+	}
+	if rdJob, _ := s.Get("rd_bill"); rdJob.BillingState != BillingStateFrozen || rdJob.Status != StatusReadyToRender {
+		t.Fatalf("rd_bill 重排后应保持 frozen+ready_to_render: %+v", rdJob)
+	}
+
+	// 第 2 次扫描：rd_bill 再次超时超过 MaxRetries -> failed 并同事务退款 (+10)
+	if _, err := s.ClaimNextWithWorkerID("gpu-2"); err != nil {
+		t.Fatal(err)
+	}
+	_, _ = s.db.Exec(`UPDATE jobs SET updated_at = ? WHERE id = ?`, now.Add(-200*time.Second).Unix(), "rd_bill")
+	if _, err := reaper.RunOnce(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	acc, _ = billingStore.GetAccount(userID)
+	if acc.Balance != 30 || acc.Frozen != 0 {
+		t.Fatalf("第 2 次扫描后余额应全额退还为 (30, 0)，实际 (%d, %d)", acc.Balance, acc.Frozen)
+	}
+	if rdJob, _ := s.Get("rd_bill"); rdJob.Status != StatusFailed || rdJob.BillingState != BillingStateRefunded {
+		t.Fatalf("rd_bill 最终应为 failed+refunded: %+v", rdJob)
 	}
 }

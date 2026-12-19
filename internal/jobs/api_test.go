@@ -2164,3 +2164,31 @@ func TestAnalyzeExitsCleanlyOnErrNotAnalyzing(t *testing.T) {
 		t.Fatalf("迟到的 analyze 不得覆盖 Reaper 判超时的状态或错误信息，实际: %+v", got)
 	}
 }
+
+func TestUnknownAPIReturns404JSONForAllMethods(t *testing.T) {
+	_, ts, _ := newTestServer(t)
+
+	for _, method := range []string{http.MethodGet, http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete} {
+		req, err := http.NewRequest(method, ts.URL+"/api/does-not-exist", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp, err := ts.Client().Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+
+		if resp.StatusCode != http.StatusNotFound {
+			t.Fatalf("%s /api/does-not-exist 应返回 404，实际 %d (body=%s)", method, resp.StatusCode, string(body))
+		}
+		if ct := resp.Header.Get("Content-Type"); !strings.HasPrefix(ct, "application/json") {
+			t.Fatalf("%s /api/does-not-exist 应返回 JSON，实际 Content-Type=%q", method, ct)
+		}
+		var payload map[string]string
+		if err := json.Unmarshal(body, &payload); err != nil || payload["error"] == "" {
+			t.Fatalf("%s /api/does-not-exist 应返回错误 JSON，实际 %s", method, string(body))
+		}
+	}
+}

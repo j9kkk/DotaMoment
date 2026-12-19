@@ -1,4 +1,4 @@
-# 构建上下文瘦身：Go 源码 + 内嵌单页 + renderer/（Python worker）+ Dockerfile。
+# 构建上下文瘦身：Go 源码 + 内嵌单页 + 前端源码 + renderer/（Python worker）+ Dockerfile。
 # renderer/ 必须进上下文：docker/Dockerfile.renderer 要 COPY 它进镜像。
 .git
 .gitignore
@@ -8,6 +8,9 @@
 data
 probe
 docs
+frontend/node_modules
+web/dist/*
+!web/dist/.keep
 **/__pycache__
 **/*.pyc
 **/*.dem

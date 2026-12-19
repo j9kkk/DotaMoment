@@ -1,4 +1,17 @@
+ARG NODE_IMAGE=node:22-alpine
 ARG GO_IMAGE=golang:1.23
+
+FROM ${NODE_IMAGE} AS web-build
+
+ARG NPM_REGISTRY=https://registry.npmjs.org
+WORKDIR /frontend
+
+COPY frontend/package.json frontend/package-lock.json* ./
+RUN npm config set registry ${NPM_REGISTRY} \
+ && if [ -f package-lock.json ]; then npm ci; else npm install; fi
+
+COPY frontend/ ./
+RUN VITE_OUT_DIR=/out/web-dist npm run build
 
 FROM ${GO_IMAGE} AS build
 
@@ -14,6 +27,10 @@ COPY go.mod go.sum ./
 RUN go mod download
 
 COPY . .
+
+# 先清理可能带入的旧静态产物，再拷入本轮刚构建的 web-dist，杜绝旧哈希文件残留。
+RUN rm -rf ./web/dist
+COPY --from=web-build /out/web-dist ./web/dist
 
 RUN go vet ./... \
  && CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o /out/server ./cmd/server \

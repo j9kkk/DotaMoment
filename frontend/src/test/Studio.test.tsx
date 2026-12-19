@@ -1,0 +1,184 @@
+import { render, screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { MemoryRouter } from 'react-router-dom';
+import { describe, expect, it, vi } from 'vitest';
+import { AuthProvider } from '../context/AuthContext';
+import { Studio } from '../pages/Studio';
+
+function jsonResponse(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { 'Content-Type': 'application/json' },
+  });
+}
+
+describe('Studio page', () => {
+  it('syncs form options with /api/billing/estimate, shows guest lock hint, and preserves #force + reused notice', async () => {
+    const user = userEvent.setup();
+    const estimateCalls: Array<Record<string, unknown>> = [];
+    const createJobCalls: Array<Record<string, unknown>> = [];
+
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      const method = (init?.method || 'GET').toUpperCase();
+
+      if (url === '/api/auth/me') {
+        return jsonResponse({
+          auth_enabled: true,
+          authenticated: false,
+          is_guest: true,
+          guest_id: 'guest123',
+          user: null,
+          balance: 0,
+          frozen: 0,
+          subscription: null,
+          guest_quota: { day: '2026-12-19', used: 0, limit: 2, remaining: 2 },
+          features: {
+            dev_login_enabled: true,
+            wechat_web_enabled: false,
+            wechat_mp_enabled: false,
+            payment_provider: 'sandbox',
+          },
+        });
+      }
+
+      if (url === '/api/templates') {
+        return jsonResponse({
+          default_template_id: 'esports-clean-16x9',
+          templates: [
+            {
+              id: 'esports-clean-16x9',
+              name: '电竞简洁风 (16:9)',
+              description: '16:9 横屏电竞简洁风',
+              aspect: '16:9',
+              width: 1920,
+              height: 1080,
+              fps: 60,
+              is_default: true,
+            },
+            {
+              id: 'douyin-headline-9x16',
+              name: '抖音爆款大字报 (9:16)',
+              description: '9:16 竖屏爆款模板',
+              aspect: '9:16',
+              width: 1080,
+              height: 1920,
+              fps: 60,
+              is_default: false,
+            },
+          ],
+        });
+      }
+
+      if (url === '/api/billing/plans') {
+        return jsonResponse({
+          plans: [],
+          pricing: {
+            base_render_credits: 10,
+            master_reuse_credits: 3,
+            premium_template_credits: 2,
+            quality_high_credits: 5,
+            no_watermark_credits: 3,
+            custom_tag_credits: 3,
+            custom_clips_credits: 5,
+            signup_bonus_credits: 20,
+            referral_inviter_credits: 20,
+            referral_invitee_credits: 10,
+            premium_template_ids: ['douyin-headline-9x16'],
+          },
+        });
+      }
+
+      if (url === '/api/billing/estimate' && method === 'POST') {
+        const body = JSON.parse(String(init?.body || '{}')) as Record<string, unknown>;
+        estimateCalls.push(body);
+        if (body.quality === 'high') {
+          return jsonResponse({
+            allowed: false,
+            denial_code: 'FEATURE_REQUIRES_LOGIN',
+            denial_message: '1080p60 原画需登录后使用',
+            plan_used: 'guest',
+            billing_mode: 'guest_quota',
+            priority: 0,
+            cost_credits: 0,
+            effective_quality: 'social',
+            effective_watermark: true,
+            has_master_tape: false,
+            breakdown: [],
+            available_credits: 0,
+            sub_quota_remaining: 0,
+          });
+        }
+        return jsonResponse({
+          allowed: true,
+          plan_used: 'guest',
+          billing_mode: 'guest_quota',
+          priority: 0,
+          cost_credits: 0,
+          effective_quality: 'social',
+          effective_watermark: true,
+          has_master_tape: false,
+          breakdown: [{ code: 'base_render', label: '访客体验', credits: 0 }],
+          available_credits: 0,
+          sub_quota_remaining: 0,
+        });
+      }
+
+      if (url.startsWith('/api/jobs?')) {
+        return jsonResponse([]);
+      }
+
+      if (url === '/api/jobs' && method === 'POST') {
+        const body = JSON.parse(String(init?.body || '{}')) as Record<string, unknown>;
+        createJobCalls.push(body);
+        return jsonResponse({
+          job_id: 'job_reuse_001',
+          status: 'done',
+          template_id: 'esports-clean-16x9',
+          reused: true,
+        });
+      }
+
+      return jsonResponse({});
+    });
+
+    render(
+      <MemoryRouter initialEntries={['/studio']}>
+        <AuthProvider>
+          <Studio />
+        </AuthProvider>
+      </MemoryRouter>,
+    );
+
+    // 初始计费预估条加载
+    await waitFor(() => {
+      expect(screen.getByTestId('cost-preview-bar')).toHaveTextContent('访客免费体验');
+    });
+
+    // 切换画质为 1080p60 原画，触发 estimate 并显示访客锁定提示
+    await user.selectOptions(screen.getByLabelText('画质档位'), 'high');
+    await waitFor(() => {
+      expect(screen.getByTestId('cost-preview-bar')).toHaveTextContent('1080p60 原画需登录后使用');
+      expect(screen.getByRole('button', { name: '立即登录解锁' })).toBeInTheDocument();
+    });
+    expect(estimateCalls.some((c) => c.quality === 'high')).toBe(true);
+
+    // 校验 id="force" 复选框存在，并提交手动任务验证 reused 提示
+    const forceCheckbox = document.getElementById('force') as HTMLInputElement;
+    expect(forceCheckbox).not.toBeNull();
+    expect(forceCheckbox.type).toBe('checkbox');
+
+    await user.click(screen.getByText(/高级选项：手动输入/));
+    await user.type(screen.getByLabelText('比赛 ID（match_id）'), '8123456789');
+    await user.type(screen.getByLabelText('玩家好友代码（steam32_id）'), '170896543');
+    await user.click(forceCheckbox);
+    await user.click(screen.getByRole('button', { name: '提交手动任务' }));
+
+    await waitFor(() => {
+      expect(screen.getByTestId('notice-bar')).toHaveTextContent('已复用相同任务 job_reuse_001');
+    });
+    expect(createJobCalls).toHaveLength(1);
+    expect(createJobCalls[0].force).toBe(true);
+    expect(fetchMock).toHaveBeenCalled();
+  });
+});

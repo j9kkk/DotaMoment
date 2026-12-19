@@ -1,0 +1,458 @@
+export interface APIErrorPayload {
+  error: string;
+  code?:
+    | 'FEATURE_REQUIRES_LOGIN'
+    | 'GUEST_QUOTA_EXCEEDED'
+    | 'INSUFFICIENT_CREDITS'
+    | 'FORBIDDEN'
+    | 'UNAUTHORIZED'
+    | string;
+  required_credits?: number;
+  available_credits?: number;
+  decision?: PolicyDecision;
+}
+
+export interface User {
+  user_id: string;
+  role: 'user' | 'admin' | string;
+  nickname: string;
+  avatar_url?: string;
+  steam32_id: number;
+  referral_code: string;
+  referred_by?: string;
+  status: 'active' | 'banned' | string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface GuestQuotaStatus {
+  day: string;
+  used: number;
+  limit: number;
+  remaining: number;
+}
+
+export interface AuthFeatures {
+  dev_login_enabled: boolean;
+  wechat_web_enabled: boolean;
+  wechat_mp_enabled: boolean;
+  payment_provider: 'sandbox' | 'wechat_v3' | string;
+}
+
+export interface Subscription {
+  subscription_id: string;
+  user_id: string;
+  plan_code: 'creator_monthly' | 'creator_quarterly' | string;
+  status: 'active' | 'expired' | 'cancelled' | string;
+  started_at: string;
+  expires_at: string;
+  monthly_quota: number;
+  used_quota: number;
+  quota_remaining: number;
+  quota_reset_at: string;
+  source_order_no?: string;
+}
+
+export interface AuthMeResponse {
+  auth_enabled: boolean;
+  authenticated: boolean;
+  is_guest: boolean;
+  guest_id: string;
+  user: User | null;
+  balance: number;
+  frozen: number;
+  subscription: Subscription | null;
+  guest_quota: GuestQuotaStatus;
+  features: AuthFeatures;
+}
+
+export interface DevLoginRequest {
+  username: string;
+  nickname?: string;
+  role?: 'user' | 'admin';
+  steam32_id?: number;
+  initial_credits?: number;
+}
+
+export interface DevLoginResponse {
+  token: string;
+  expires_at: string;
+  user: User;
+}
+
+export interface WeChatQRResponse {
+  authorize_url: string;
+  state: string;
+  expires_in: number;
+}
+
+export interface ReferralStats {
+  invited_count: number;
+  rewarded_count: number;
+  total_earned_credits: number;
+}
+
+export interface ReferralInfoResponse {
+  referral_code: string;
+  share_url: string;
+  referred_by: string;
+  reward_inviter: number;
+  reward_invitee: number;
+  stats: ReferralStats;
+}
+
+export interface BindReferralResponse {
+  ok: boolean;
+  inviter_user_id: string;
+  inviter_nickname: string;
+}
+
+export interface Template {
+  id: string;
+  name: string;
+  description: string;
+  aspect: '16:9' | '9:16' | string;
+  width: number;
+  height: number;
+  fps: number;
+  is_default: boolean;
+  has_sample?: boolean;
+  sample_url?: string;
+  poster_url?: string;
+}
+
+export interface TemplatesResponse {
+  default_template_id: string;
+  templates: Template[];
+}
+
+export interface RecentMatch {
+  match_id: number;
+  hero_id: number;
+  hero_cn: string;
+  win: boolean;
+  kills: number;
+  deaths: number;
+  assists: number;
+  duration: number;
+  start_time: number;
+  game_mode: number;
+  replay_expired: boolean;
+}
+
+export interface RecentMatchesResult {
+  matches: RecentMatch[];
+  playerName: string;
+  historyUnavailable: boolean;
+  cacheStale: boolean;
+}
+
+export interface CustomClipReq {
+  start_sec: number;
+  end_sec: number;
+  label?: string;
+}
+
+export interface RenderOptions {
+  quality?: 'social' | 'high' | string;
+  bgm?: string;
+  watermark?: boolean | null;
+  custom_tag?: string;
+  custom_clips?: CustomClipReq[];
+}
+
+export interface KeyEvent {
+  sec: number;
+  type: string;
+  target?: string;
+}
+
+export interface Clip {
+  id: string;
+  type: string;
+  label: string;
+  start_tick: number;
+  end_tick: number;
+  start_sec: number;
+  end_sec: number;
+  score: number;
+  key_events?: KeyEvent[];
+}
+
+export interface Highlights {
+  match_id: number;
+  steam32_id: number;
+  player_slot: number;
+  hero_name: string;
+  hero_cn?: string;
+  kills?: number;
+  deaths?: number;
+  assists?: number;
+  win?: boolean;
+  match_duration_sec?: number;
+  tick_rate: number;
+  replay_url: string;
+  clips: Clip[];
+}
+
+export type JobStatus = 'analyzing' | 'ready_to_render' | 'rendering' | 'done' | 'failed';
+export type BillingState = 'none' | 'guest_quota' | 'sub_quota' | 'frozen' | 'settled' | 'refunded';
+
+export interface Job {
+  job_id: string;
+  match_id: number;
+  steam32_id: number;
+  template_id: string;
+  priority: number;
+  render_options?: RenderOptions;
+  queue_position: number;
+  status: JobStatus | string;
+  stage: string;
+  progress: number;
+  error?: string;
+  highlights?: Highlights;
+  video_url?: string;
+  poster_url?: string;
+  retry_count?: number;
+  worker_id?: string;
+  user_id?: string;
+  cost_credits?: number;
+  billing_state?: BillingState | string;
+  share_token?: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface CreateJobRequest {
+  match_id: number;
+  steam32_id: number;
+  template_id: string;
+  force?: boolean;
+  quality?: 'social' | 'high' | string;
+  bgm?: string;
+  watermark?: boolean | null;
+  custom_tag?: string;
+  custom_clips?: CustomClipReq[];
+}
+
+export interface CreateJobResponse {
+  job_id: string;
+  status: string;
+  template_id: string;
+  render_options?: RenderOptions;
+  reused?: boolean;
+  priority?: number;
+  cost_credits?: number;
+  billing_state?: BillingState | string;
+  share_token?: string;
+}
+
+export interface CostBreakdownItem {
+  code: string;
+  label: string;
+  credits: number;
+}
+
+export interface PolicyDecision {
+  allowed: boolean;
+  denial_code?: string;
+  denial_message?: string;
+  plan_used: 'open' | 'guest' | 'credits' | 'creator_sub' | 'admin' | string;
+  billing_mode: 'none' | 'guest_quota' | 'sub_quota' | 'credits' | string;
+  priority: number;
+  cost_credits: number;
+  effective_quality: string;
+  effective_watermark: boolean;
+  has_master_tape: boolean;
+  breakdown: CostBreakdownItem[];
+  available_credits: number;
+  sub_quota_remaining: number;
+}
+
+export interface EstimateRequest {
+  match_id?: number;
+  steam32_id?: number;
+  template_id: string;
+  quality: string;
+  bgm?: string;
+  watermark?: boolean | null;
+  custom_tag?: string;
+  custom_clips?: CustomClipReq[];
+}
+
+export interface SKU {
+  sku: string;
+  kind: 'credits' | 'subscription' | string;
+  name: string;
+  description: string;
+  amount_fen: number;
+  currency: string;
+  credits?: number;
+  plan_code?: string;
+  duration_days?: number;
+  monthly_quota?: number;
+  badge?: string;
+}
+
+export interface PricingSummary {
+  base_render_credits: number;
+  master_reuse_credits: number;
+  premium_template_credits: number;
+  quality_high_credits: number;
+  no_watermark_credits: number;
+  custom_tag_credits: number;
+  custom_clips_credits: number;
+  signup_bonus_credits: number;
+  referral_inviter_credits: number;
+  referral_invitee_credits: number;
+  premium_template_ids: string[];
+}
+
+export interface BillingPlansResponse {
+  plans: SKU[];
+  pricing: PricingSummary;
+}
+
+export interface BillingBalanceResponse {
+  user_id: string;
+  balance: number;
+  frozen: number;
+  total_earned: number;
+  total_spent: number;
+  subscription: Subscription | null;
+}
+
+export interface LedgerEntry {
+  id: number;
+  user_id: string;
+  kind: string;
+  delta_balance: number;
+  delta_frozen: number;
+  balance_after: number;
+  frozen_after: number;
+  ref_type?: string;
+  ref_id?: string;
+  note?: string;
+  created_at: string;
+}
+
+export interface LedgerResponse {
+  items: LedgerEntry[];
+  total: number;
+  limit: number;
+  offset: number;
+}
+
+export interface JSAPIPrepayParams {
+  timeStamp: string;
+  nonceStr: string;
+  package: string;
+  signType: string;
+  paySign: string;
+}
+
+export interface Order {
+  order_no: string;
+  user_id: string;
+  sku: string;
+  title: string;
+  amount_fen: number;
+  currency: string;
+  channel: 'sandbox' | 'native' | 'jsapi' | string;
+  provider: 'sandbox' | 'wechat_v3' | string;
+  status: 'pending' | 'paid' | 'closed' | 'refunded' | string;
+  pay_url?: string;
+  prepay_params?: JSAPIPrepayParams | null;
+  provider_trade_no?: string;
+  paid_at?: string | null;
+  expires_at: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface CreateOrderRequest {
+  sku: string;
+  channel: 'native' | 'jsapi' | 'sandbox';
+}
+
+export interface CreateOrderResponse {
+  order: Order;
+  pay_url: string;
+  prepay_params: JSAPIPrepayParams | null;
+}
+
+export interface OrderDetailResponse {
+  order: Order;
+}
+
+export interface OrderListResponse {
+  items: Order[];
+  total: number;
+}
+
+export interface SandboxPayResponse {
+  ok: boolean;
+  order: Order;
+}
+
+export interface AdminOverview {
+  users_total: number;
+  active_subs: number;
+  jobs_total: number;
+  jobs_today: number;
+  jobs_by_status: Record<string, number>;
+  queue_depth: number;
+  inflight_jobs: number;
+  revenue_fen_total: number;
+  revenue_fen_today: number;
+  paid_orders_total: number;
+  worker_online: boolean;
+  active_workers: number;
+}
+
+export interface AdminJobItem {
+  job_id: string;
+  user_id: string;
+  match_id: number;
+  steam32_id: number;
+  template_id: string;
+  status: string;
+  stage: string;
+  progress: number;
+  priority: number;
+  cost_credits: number;
+  billing_state: string;
+  retry_count: number;
+  worker_id?: string;
+  error?: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface AdminUserItem {
+  user_id: string;
+  role: string;
+  nickname: string;
+  steam32_id: number;
+  referral_code: string;
+  status: string;
+  balance: number;
+  frozen: number;
+  active_plan?: string;
+  sub_expires_at?: string | null;
+  created_at: string;
+}
+
+export interface AdminCreditAdjustRequest {
+  delta: number;
+  reason: string;
+  idempotency_key?: string;
+}
+
+export interface AdminCreditAdjustResult {
+  ok: boolean;
+  user_id: string;
+  balance: number;
+  frozen: number;
+  ledger_id: number;
+}

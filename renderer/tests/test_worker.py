@@ -3,6 +3,8 @@ import fcntl
 import json
 import os
 import shutil
+import socket
+import subprocess
 import sys
 import tempfile
 import threading
@@ -10,11 +12,15 @@ import time
 import unittest
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import worker as worker_mod  # noqa: E402
-from worker import ControlPlane, GpuRenderLock, RenderWorker  # noqa: E402
+from worker import (  # noqa: E402
+    ControlPlane, GpuRenderLock, HeartbeatThread, RenderWorker,
+    WorkerAuthError, extract_poster,
+)
 
 DEM_BYTES = b"PBDEMS2" + b"\x00" * 2048
 
@@ -34,20 +40,38 @@ def parse_multipart(body: bytes, content_type: str):
             payload = data[:data.rfind(b"\r\n")]
             fields["video_bytes"] = len(payload)
             fields["video_name"] = head.split(b'filename="')[1].split(b'"')[0].decode()
+        elif b'name="poster"' in part:
+            head, data = part.split(b"\r\n\r\n", 1)
+            payload = data[:data.rfind(b"\r\n")]
+            fields["poster_bytes"] = len(payload)
+            fields["poster_name"] = head.split(b'filename="')[1].split(b'"')[0].decode()
+            if b"Content-Type:" in head:
+                fields["poster_content_type"] = (
+                    head.split(b"Content-Type:", 1)[1].split(b"\r\n", 1)[0].decode().strip()
+                )
     return fields
 
 
 class MockPlane:
     """Threaded HTTP control-plane stand-in with request recording."""
 
-    def __init__(self, jobs=None, replay=DEM_BYTES):
+    def __init__(self, jobs=None, replay=DEM_BYTES,
+                 expected_token=None,
+                 claim_status=None,
+                 heartbeat_status=None,
+                 result_status=None):
         self.jobs = list(jobs or [])
         self.replay = replay
+        self.expected_token = expected_token
+        self.claim_status = claim_status
+        self.heartbeat_status = heartbeat_status
+        self.result_status = result_status
         self.claims = 0
         self.heartbeats = []
         self.results = []
         self.result_content_types = []
         self.replay_downloads = []
+        self.recorded_headers = []
         self._lock = threading.Lock()
         outer = self
 
@@ -56,6 +80,22 @@ class MockPlane:
 
             def log_message(self, *args):  # silence
                 pass
+
+            def _record_and_check_auth(self):
+                auth = self.headers.get("Authorization")
+                wid = self.headers.get("X-Worker-ID")
+                with outer._lock:
+                    outer.recorded_headers.append({
+                        "method": self.command,
+                        "path": self.path,
+                        "authorization": auth,
+                        "worker_id": wid,
+                    })
+                if outer.expected_token:
+                    if auth != "Bearer %s" % outer.expected_token:
+                        self._send(401, {"error": "worker 未授权"})
+                        return False
+                return True
 
             def _send(self, code, payload=None):
                 body = json.dumps(payload).encode() if payload is not None else b""
@@ -69,21 +109,32 @@ class MockPlane:
             def do_POST(self):
                 length = int(self.headers.get("Content-Length") or 0)
                 body = self.rfile.read(length)
+                if not self._record_and_check_auth():
+                    return
                 path = self.path
                 if path == "/api/worker/claim":
                     with outer._lock:
                         outer.claims += 1
-                        job = outer.jobs.pop(0) if outer.jobs else None
+                        forced = outer.claim_status
+                        job = outer.jobs.pop(0) if (forced is None and outer.jobs) else None
+                    if forced is not None:
+                        return self._send(forced, {"error": "forced %d" % forced})
                     return self._send(200, job) if job else self._send(204)
                 if path.endswith("/heartbeat"):
                     payload = json.loads(body.decode() or "{}")
                     with outer._lock:
                         outer.heartbeats.append(payload)
+                        forced = outer.heartbeat_status
+                    if forced is not None:
+                        return self._send(forced, {"error": "forced %d" % forced})
                     return self._send(200, {"ok": True})
                 if path.endswith("/result"):
                     ctype = self.headers.get("Content-Type", "")
                     with outer._lock:
                         outer.result_content_types.append(ctype)
+                        forced = outer.result_status
+                    if forced is not None:
+                        return self._send(forced, {"error": "forced %d" % forced})
                     if "multipart/form-data" in ctype:
                         fields = parse_multipart(body, ctype)
                     else:
@@ -95,6 +146,8 @@ class MockPlane:
                 return self._send(404, {"error": "not found"})
 
             def do_GET(self):
+                if not self._record_and_check_auth():
+                    return
                 if "/replay" in self.path:
                     with outer._lock:
                         outer.replay_downloads.append(self.path)
@@ -190,8 +243,8 @@ class WorkerTests(unittest.TestCase):
         for plane in getattr(self, "_planes", []):
             plane.close()
 
-    def _plane(self, jobs=None):
-        plane = MockPlane(jobs)
+    def _plane(self, jobs=None, **kwargs):
+        plane = MockPlane(jobs, **kwargs)
         self._planes = getattr(self, "_planes", []) + [plane]
         return plane
 
@@ -402,6 +455,136 @@ class WorkerTests(unittest.TestCase):
         cp = ControlPlane(plane.url)
         self.assertIsNone(cp.claim())
 
+    def test_auth_headers_sent_on_all_worker_endpoints(self):
+        secret = "super-secret-worker-token-9876"
+        plane = self._plane([make_job()], expected_token=secret)
+        env = {"WORKER_TOKEN": secret, "WORKER_ID": "gpu-node-42"}
+        with mock.patch.dict(os.environ, env, clear=False):
+            cp = ControlPlane(plane.url)
+            worker = RenderWorker(
+                server_url=plane.url,
+                dota2_dir=os.path.join(self.tmp, "dota2"),
+                work_dir=os.path.join(self.tmp, "work"),
+                outputs_dir=os.path.join(self.tmp, "out"),
+                poll_interval=0.1, heartbeat_interval=999,
+                plane=cp,
+                renderer_factory=lambda p, t=None: FakeRenderer(
+                    os.path.join(self.tmp, "out"), progress=p, template=t),
+                once=True,
+            )
+            os.makedirs(os.path.join(self.tmp, "out"), exist_ok=True)
+            os.makedirs(os.path.join(self.tmp, "work"), exist_ok=True)
+            with self.assertLogs("worker", level="INFO") as cm:
+                self.assertEqual(worker.run(), 0)
+        self.assertEqual(plane.results[0]["status"], "done")
+        seen_paths = [h["path"] for h in plane.recorded_headers]
+        self.assertIn("/api/worker/claim", seen_paths)
+        self.assertTrue(any(p.endswith("/replay") for p in seen_paths))
+        self.assertTrue(any(p.endswith("/heartbeat") for p in seen_paths))
+        self.assertTrue(any(p.endswith("/result") for p in seen_paths))
+        for rec in plane.recorded_headers:
+            self.assertEqual(rec["authorization"], "Bearer " + secret)
+            self.assertEqual(rec["worker_id"], "gpu-node-42")
+        for msg in cm.output:
+            self.assertNotIn(secret, msg, "WORKER_TOKEN 不得写入任何日志")
+
+    def test_claim_401_does_not_crash_and_triggers_extended_backoff(self):
+        secret = "wrong-token-value-1234"
+        plane = self._plane([make_job()], expected_token="expected-real-token")
+        cp = ControlPlane(plane.url, worker_token=secret, worker_id="w-401")
+        worker = RenderWorker(
+            server_url=plane.url,
+            work_dir=os.path.join(self.tmp, "work"),
+            outputs_dir=os.path.join(self.tmp, "out"),
+            poll_interval=0.05,
+            plane=cp,
+            renderer_factory=lambda p, t=None: FakeRenderer(self.tmp),
+            once=False,
+        )
+        # Verify the exact backoff formula in _claim(): max(poll_interval * 4, 30.0)
+        waits = []
+        with mock.patch.object(worker._stop, "wait", side_effect=lambda t: waits.append(t) or False):
+            with self.assertLogs("worker", level="ERROR") as cm:
+                self.assertIsNone(worker._claim())
+        self.assertEqual(waits, [30.0])
+        self.assertTrue(any("401" in m for m in cm.output))
+        for m in cm.output:
+            self.assertNotIn(secret, m)
+
+        worker_slow = RenderWorker(
+            server_url=plane.url,
+            work_dir=os.path.join(self.tmp, "work"),
+            outputs_dir=os.path.join(self.tmp, "out"),
+            poll_interval=10.0,
+            plane=cp,
+            renderer_factory=lambda p, t=None: FakeRenderer(self.tmp),
+            once=False,
+        )
+        waits_slow = []
+        with mock.patch.object(worker_slow._stop, "wait",
+                               side_effect=lambda t: waits_slow.append(t) or False):
+            with self.assertLogs("worker", level="ERROR"):
+                self.assertIsNone(worker_slow._claim())
+        self.assertEqual(waits_slow, [40.0])
+
+        # End-to-end loop: with poll_interval=0.05, extended 30s backoff prevents rapid retry spam.
+        plane_loop = self._plane([make_job()], claim_status=401)
+        worker_loop = RenderWorker(
+            server_url=plane_loop.url,
+            work_dir=os.path.join(self.tmp, "work"),
+            outputs_dir=os.path.join(self.tmp, "out"),
+            poll_interval=0.05,
+            plane=ControlPlane(plane_loop.url, worker_token=secret, worker_id="w-401"),
+            renderer_factory=lambda p, t=None: FakeRenderer(self.tmp),
+            once=False,
+        )
+        threading.Timer(0.25, worker_loop.stop).start()
+        with self.assertLogs("worker", level="ERROR"):
+            self.assertEqual(worker_loop.run(), 0)
+        self.assertEqual(plane_loop.claims, 1, "401 长退避期间不得高频重试刷屏")
+
+    def test_heartbeat_409_stops_heartbeat_thread(self):
+        plane = self._plane([], heartbeat_status=409)
+        cp = ControlPlane(plane.url, worker_token="", worker_id="w-stale")
+        beat = HeartbeatThread(cp, "job-stale", interval=0.05, min_interval=0.01)
+        with self.assertLogs("worker", level="WARNING") as cm:
+            beat.start()
+            beat.join(timeout=3.0)
+        self.assertFalse(beat.is_alive(), "收到 409 后心跳线程应立即停止")
+        self.assertTrue(beat.stopped)
+        self.assertEqual(len(plane.heartbeats), 1, "停止后不得继续发送心跳")
+        self.assertTrue(any("409" in m for m in cm.output))
+
+    def test_extract_poster_failure_does_not_fail_main_job(self):
+        plane = self._plane([make_job()])
+        with mock.patch.object(worker_mod.subprocess, "run",
+                               side_effect=subprocess.CalledProcessError(1, ["ffmpeg"])):
+            with self.assertLogs("worker", level="WARNING") as cm:
+                self.assertEqual(self._worker(plane).run(), 0)
+        self.assertEqual(len(plane.results), 1)
+        self.assertEqual(plane.results[0]["status"], "done")
+        self.assertEqual(plane.results[0]["video_bytes"], 4108)
+        self.assertNotIn("poster_bytes", plane.results[0])
+        self.assertTrue(any("提取封面帧失败" in m for m in cm.output))
+
+    def test_extract_poster_success_attaches_poster_to_result(self):
+        plane = self._plane([make_job()])
+        fake_jpg = b"\xff\xd8\xff\xe0" + b"J" * 128 + b"\xff\xd9"
+
+        def fake_extract(video_path, dest_path, at_sec=None, *, template=None):
+            with open(dest_path, "wb") as fh:
+                fh.write(fake_jpg)
+            return dest_path
+
+        with mock.patch.object(worker_mod, "extract_poster", side_effect=fake_extract):
+            self.assertEqual(self._worker(plane).run(), 0)
+        self.assertEqual(len(plane.results), 1)
+        self.assertEqual(plane.results[0]["status"], "done")
+        self.assertEqual(plane.results[0]["video_bytes"], 4108)
+        self.assertEqual(plane.results[0]["poster_bytes"], len(fake_jpg))
+        self.assertEqual(plane.results[0]["poster_name"], "abc123.jpg")
+        self.assertEqual(plane.results[0]["poster_content_type"], "image/jpeg")
+
 
 class ControlPlaneUnitTests(unittest.TestCase):
     def test_claim_maps_204_to_none(self):
@@ -495,6 +678,190 @@ class ControlPlaneUnitTests(unittest.TestCase):
         self.assertEqual(seen["files"]["status"], (None, "done"))
         self.assertEqual(seen["files"]["video"][0], os.path.basename(video))
         self.assertEqual(seen["files"]["video"][2], "video/mp4")
+
+    def test_control_plane_default_and_env_headers(self):
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("WORKER_TOKEN", None)
+            os.environ.pop("WORKER_ID", None)
+            cp = ControlPlane("http://127.0.0.1:8080")
+            self.assertNotIn("Authorization", cp.session.headers)
+            self.assertEqual(cp.session.headers.get("X-Worker-ID"), socket.gethostname())
+
+        with mock.patch.dict(os.environ, {"WORKER_TOKEN": "tok-abc", "WORKER_ID": "gpu-1"},
+                             clear=False):
+            cp = ControlPlane("http://127.0.0.1:8080")
+            self.assertEqual(cp.session.headers.get("Authorization"), "Bearer tok-abc")
+            self.assertEqual(cp.session.headers.get("X-Worker-ID"), "gpu-1")
+
+    def test_heartbeat_and_post_result_401_and_409(self):
+        class Resp:
+            def __init__(self, code):
+                self.status_code = code
+                self.text = "err %d" % code
+
+            def raise_for_status(self):
+                raise AssertionError("401/409 must be handled without raise_for_status")
+
+        class Session:
+            def __init__(self, code):
+                self.code = code
+                self.headers = {}
+
+            def post(self, *a, **k):
+                return Resp(self.code)
+
+        secret = "never-log-me-999"
+        cp_401 = ControlPlane("http://x", session=Session(401), worker_token=secret,
+                              worker_id="w1")
+        with self.assertLogs("worker", level="ERROR") as cm:
+            with self.assertRaises(WorkerAuthError):
+                cp_401.claim()
+            self.assertIsNone(cp_401.heartbeat("j1", "recording", 50))
+            res = cp_401.post_result("j1", "done")
+            self.assertEqual(res, {"ok": False, "status": 401})
+        self.assertGreaterEqual(len(cm.output), 3)
+        for line in cm.output:
+            self.assertIn("401", line)
+            self.assertNotIn(secret, line)
+
+        cp_409 = ControlPlane("http://x", session=Session(409), worker_token="", worker_id="w1")
+        with self.assertLogs("worker", level="WARNING"):
+            self.assertIs(cp_409.heartbeat("j1", "recording", 50), False)
+            self.assertEqual(cp_409.post_result("j1", "done"), {"ok": False, "status": 409})
+
+    def test_post_result_with_poster_attaches_both_and_closes_handles(self):
+        seen = {}
+        captured_handles = []
+
+        class Resp:
+            status_code = 200
+            text = ""
+
+            def raise_for_status(self):
+                pass
+
+            def json(self):
+                return {"ok": True}
+
+        class Session:
+            def __init__(self, boom=False):
+                self.boom = boom
+                self.headers = {}
+
+            def post(self, url, data=None, files=None, timeout=None):
+                seen.clear()
+                seen.update(data=data, files=files)
+                captured_handles.clear()
+                for key in ("video", "poster"):
+                    if key in files:
+                        fh = files[key][1]
+                        assert not fh.closed, "%s handle must be open during post" % key
+                        captured_handles.append(fh)
+                if self.boom:
+                    raise RuntimeError("network drop")
+                return Resp()
+
+        with tempfile.NamedTemporaryFile(suffix=".mp4", delete=False) as vfh:
+            vfh.write(b"\x00" * 64)
+            video = vfh.name
+        with tempfile.NamedTemporaryFile(suffix=".jpg", delete=False) as pfh:
+            pfh.write(b"\xff\xd8\xff\xd9")
+            poster = pfh.name
+        with tempfile.NamedTemporaryFile(suffix=".jpg", delete=False) as efh:
+            empty_poster = efh.name
+        try:
+            out = ControlPlane("http://x", session=Session()).post_result(
+                "j1", "done", video_path=video, poster_path=poster)
+            self.assertEqual(out, {"ok": True})
+            self.assertEqual(seen["files"]["video"][0], os.path.basename(video))
+            self.assertEqual(seen["files"]["video"][2], "video/mp4")
+            self.assertEqual(seen["files"]["poster"][0], os.path.basename(poster))
+            self.assertEqual(seen["files"]["poster"][2], "image/jpeg")
+            self.assertEqual(len(captured_handles), 2)
+            self.assertTrue(all(fh.closed for fh in captured_handles),
+                            "video 与 poster 文件句柄必须在 finally 中关闭")
+
+            # Even when session.post raises, both handles must still be closed.
+            with self.assertRaises(RuntimeError):
+                ControlPlane("http://x", session=Session(boom=True)).post_result(
+                    "j1", "done", video_path=video, poster_path=poster)
+            self.assertEqual(len(captured_handles), 2)
+            self.assertTrue(all(fh.closed for fh in captured_handles))
+
+            # Empty poster file is ignored gracefully.
+            ControlPlane("http://x", session=Session()).post_result(
+                "j1", "done", video_path=video, poster_path=empty_poster)
+            self.assertNotIn("poster", seen["files"])
+        finally:
+            for p in (video, poster, empty_poster):
+                if os.path.exists(p):
+                    os.unlink(p)
+
+    def test_extract_poster_ffmpeg_args_and_fallback(self):
+        tmp = tempfile.mkdtemp(prefix="poster-unit-")
+        try:
+            video = os.path.join(tmp, "out.mp4")
+            dest = os.path.join(tmp, "sub", "out.jpg")
+            with open(video, "wb") as fh:
+                fh.write(b"fake-mp4")
+
+            recorded_cmd = []
+
+            def fake_run(cmd, **kwargs):
+                recorded_cmd.extend(cmd)
+                with open(cmd[-1], "wb") as out_fh:
+                    out_fh.write(b"\xff\xd8\xff\xd9")
+                return subprocess.CompletedProcess(cmd, 0)
+
+            with mock.patch.object(worker_mod.subprocess, "run", side_effect=fake_run):
+                got = extract_poster(video, dest, at_sec=4.25)
+            self.assertEqual(got, dest)
+            self.assertEqual(
+                recorded_cmd,
+                [
+                    "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
+                    "-ss", "4.25", "-i", video,
+                    "-frames:v", "1", "-q:v", "3", dest,
+                ],
+            )
+
+            # Default timestamp formulas: editing mode vs intro mode vs probe failure.
+            class DummyIntro:
+                enabled = True
+                duration_sec = 2.5
+
+            class DummyEditing:
+                def __init__(self, mode):
+                    self.mode = mode
+
+            class DummyTpl:
+                def __init__(self, mode):
+                    self.intro = DummyIntro()
+                    self.editing = DummyEditing(mode)
+
+            with mock.patch.object(worker_mod.compositor, "probe_duration", return_value=30.0):
+                self.assertAlmostEqual(
+                    worker_mod._default_poster_time(video, DummyTpl("combat_fast")), 9.5)
+                self.assertAlmostEqual(
+                    worker_mod._default_poster_time(video, DummyTpl("none")), 5.5)
+            with mock.patch.object(worker_mod.compositor, "probe_duration", return_value=10.0):
+                self.assertAlmostEqual(
+                    worker_mod._default_poster_time(video, DummyTpl("combat_fast")), 3.5)
+                self.assertAlmostEqual(
+                    worker_mod._default_poster_time(video, DummyTpl("none")), 5.0)
+            with mock.patch.object(worker_mod.compositor, "probe_duration",
+                                   side_effect=FileNotFoundError("ffprobe")):
+                self.assertAlmostEqual(
+                    worker_mod._default_poster_time(video, DummyTpl("none")), 0.5)
+
+            # Missing ffmpeg binary returns None without raising.
+            dest2 = os.path.join(tmp, "out2.jpg")
+            with mock.patch.object(worker_mod.subprocess, "run",
+                                   side_effect=FileNotFoundError("ffmpeg")):
+                with self.assertLogs("worker", level="WARNING"):
+                    self.assertIsNone(extract_poster(video, dest2, at_sec=1.0))
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
 
 
 if __name__ == "__main__":

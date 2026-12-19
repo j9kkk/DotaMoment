@@ -5,11 +5,13 @@ Contract (see the P0 card / internal/jobs/api.go):
     POST /api/worker/claim                      -> 204 (idle) | 200 job JSON
     GET  /api/worker/jobs/{id}/replay           -> streamed .dem (Range aware)
     POST /api/worker/jobs/{id}/heartbeat        -> {"stage","progress","message"} -> 200
-    POST /api/worker/jobs/{id}/result           -> multipart: status/reason/video -> 200
+    POST /api/worker/jobs/{id}/result           -> multipart: status/reason/video[/poster] -> 200
 
 Environment:
 
     SERVER_URL          control plane base URL (default http://127.0.0.1:8080)
+    WORKER_TOKEN        optional Bearer token for /api/worker/* auth (default empty)
+    WORKER_ID           worker identifier sent via X-Worker-ID (default hostname)
     DOTA2_DIR           Dota 2 client root inside the container (default /data/dota2)
     WORK_DIR            scratch dir for downloads/clips (default /data/work)
     OUTPUTS_DIR         where finished MP4s are written (default /data/outputs)
@@ -27,9 +29,12 @@ from __future__ import annotations
 
 import fcntl
 import logging
+import math
 import os
 import shutil
 import signal
+import socket
+import subprocess
 import sys
 import tempfile
 import threading
@@ -39,14 +44,90 @@ from typing import Dict, Optional
 
 import requests
 
+import compositor
 import recorder
 import templates
 
 log = logging.getLogger("worker")
 
+AUTH_ERROR_MSG = "worker 鉴权失败 (401)，请检查 WORKER_TOKEN 配置"
+
 
 class WorkerStopped(RuntimeError):
     """Raised when a signal asks the worker to stop mid-job."""
+
+
+class WorkerAuthError(requests.HTTPError):
+    """Raised when the control plane rejects worker credentials with 401."""
+
+
+def _default_poster_time(video_path: str,
+                         template: Optional[templates.Template] = None) -> float:
+    """Compute the default poster extraction timestamp for a rendered video."""
+    try:
+        duration = float(compositor.probe_duration(video_path))
+    except Exception:  # noqa: BLE001 - ffprobe missing or invalid video
+        return 0.5
+    if not math.isfinite(duration) or duration <= 0:
+        return 0.5
+    editing = getattr(template, "editing", None)
+    if editing is not None and getattr(editing, "mode", "none") != "none":
+        target = min(duration * 0.35, 9.5)
+    else:
+        intro = getattr(template, "intro", None)
+        intro_dur = (
+            float(intro.duration_sec)
+            if (intro is not None and getattr(intro, "enabled", False))
+            else 0.0
+        )
+        target = min(intro_dur + 3.0, duration * 0.5)
+    if target <= 0:
+        target = min(0.5, duration * 0.5)
+    if target >= duration:
+        target = max(0.0, duration - 0.1)
+    return target
+
+
+def extract_poster(video_path: str, dest_path: str,
+                   at_sec: Optional[float] = None,
+                   *, template: Optional[templates.Template] = None) -> Optional[str]:
+    """Best-effort single-frame JPEG extraction via FFmpeg.
+
+    Returns ``dest_path`` on success, or ``None`` (after logging a warning) on
+    any failure so poster extraction can never fail a render job.
+    """
+    if not video_path or not os.path.isfile(video_path):
+        log.warning("提取封面帧跳过：视频文件不存在 (%s)", video_path)
+        return None
+    try:
+        seek_sec = (
+            max(0.0, float(at_sec))
+            if at_sec is not None
+            else _default_poster_time(video_path, template=template)
+        )
+        dest_dir = os.path.dirname(dest_path)
+        if dest_dir:
+            os.makedirs(dest_dir, exist_ok=True)
+        subprocess.run(
+            [
+                "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
+                "-ss", "%.2f" % seek_sec, "-i", video_path,
+                "-frames:v", "1", "-q:v", "3", dest_path,
+            ],
+            capture_output=True, text=True, check=True, timeout=30,
+        )
+        if not os.path.isfile(dest_path) or os.path.getsize(dest_path) <= 0:
+            log.warning("提取封面帧失败：未生成有效图片 %s", dest_path)
+            if os.path.exists(dest_path):
+                try:
+                    os.unlink(dest_path)
+                except OSError:
+                    pass
+            return None
+        return dest_path
+    except Exception as exc:  # noqa: BLE001 - best-effort, never fail the job
+        log.warning("提取封面帧失败（忽略，不影响成片上传）: %s", exc)
+        return None
 
 
 class GpuRenderLock:
@@ -111,15 +192,30 @@ class ControlPlane:
     """Thin HTTP client for the control plane (injectable session for tests)."""
 
     def __init__(self, base_url: str, session: Optional[requests.Session] = None,
-                 timeout: float = 30.0) -> None:
+                 timeout: float = 30.0,
+                 worker_token: Optional[str] = None,
+                 worker_id: Optional[str] = None) -> None:
         self.base_url = base_url.rstrip("/")
         self.session = session or requests.Session()
         self.timeout = timeout
+        if worker_token is None:
+            worker_token = os.environ.get("WORKER_TOKEN", "")
+        self.worker_token = str(worker_token).strip()
+        if worker_id is None:
+            env_wid = os.environ.get("WORKER_ID", "").strip()
+            worker_id = env_wid or socket.gethostname()
+        self.worker_id = str(worker_id).strip()
         # A container-wide HTTP_PROXY must not be applied to the control plane on
         # loopback (the renderer image exports the host proxy for Steam/CDN).
         host = urllib.parse.urlparse(self.base_url).hostname
         if host in ("127.0.0.1", "localhost", "::1"):
             self.session.trust_env = False
+        headers = getattr(self.session, "headers", None)
+        if headers is not None:
+            if self.worker_token:
+                headers["Authorization"] = "Bearer %s" % self.worker_token
+            if self.worker_id:
+                headers["X-Worker-ID"] = self.worker_id
 
     def _url(self, path: str) -> str:
         if path.startswith("http://") or path.startswith("https://"):
@@ -130,24 +226,35 @@ class ControlPlane:
         resp = self.session.post(self._url("/api/worker/claim"), timeout=self.timeout)
         if resp.status_code == 204:
             return None
+        if resp.status_code == 401:
+            log.error(AUTH_ERROR_MSG)
+            raise WorkerAuthError(AUTH_ERROR_MSG, response=resp)
         resp.raise_for_status()
         return resp.json()
 
-    def heartbeat(self, job_id: str, stage: str, progress: int, message: str = "") -> None:
+    def heartbeat(self, job_id: str, stage: str, progress: int,
+                  message: str = "") -> Optional[bool]:
         resp = self.session.post(
             self._url("/api/worker/jobs/%s/heartbeat" % job_id),
             json={"stage": stage, "progress": int(progress), "message": message},
             timeout=self.timeout)
+        if resp.status_code == 401:
+            log.error("%s (heartbeat job=%s)", AUTH_ERROR_MSG, job_id)
+            return None
         if resp.status_code == 409:
-            # Job already finished (done/failed): the render result is moot, but
-            # it must not crash the worker loop.
+            # Job already finished (done/failed) or reclaimed by another worker:
+            # return False so HeartbeatThread stops cleanly without crashing.
             log.warning("heartbeat 409 for job %s: %s", job_id, resp.text[:200])
-            return
+            return False
         resp.raise_for_status()
+        return True
 
     def download_replay(self, job_id: str, url: str, dest: str) -> str:
         os.makedirs(os.path.dirname(dest), exist_ok=True)
         with self.session.get(self._url(url), stream=True, timeout=600) as resp:
+            if resp.status_code == 401:
+                log.error("%s (download_replay job=%s)", AUTH_ERROR_MSG, job_id)
+                raise WorkerAuthError(AUTH_ERROR_MSG, response=resp)
             resp.raise_for_status()
             tmp = dest + ".part"
             with open(tmp, "wb") as fh:
@@ -158,7 +265,8 @@ class ControlPlane:
         return dest
 
     def post_result(self, job_id: str, status: str, reason: str = "",
-                    video_path: Optional[str] = None) -> Dict:
+                    video_path: Optional[str] = None,
+                    poster_path: Optional[str] = None) -> Dict:
         """Report a job result. Always multipart/form-data.
 
         The control plane reads the body with ``r.MultipartReader()`` (it streams
@@ -170,17 +278,25 @@ class ControlPlane:
         files = {"status": (None, status)}
         if reason:
             files["reason"] = (None, reason[:4000])
-        fh = None
-        if video_path:
-            fh = open(video_path, "rb")
-            files["video"] = (os.path.basename(video_path), fh, "video/mp4")
+        handles = []
         try:
+            if video_path:
+                video_fh = open(video_path, "rb")
+                handles.append(video_fh)
+                files["video"] = (os.path.basename(video_path), video_fh, "video/mp4")
+            if poster_path and os.path.isfile(poster_path) and os.path.getsize(poster_path) > 0:
+                poster_fh = open(poster_path, "rb")
+                handles.append(poster_fh)
+                files["poster"] = (os.path.basename(poster_path), poster_fh, "image/jpeg")
             resp = self.session.post(
                 self._url("/api/worker/jobs/%s/result" % job_id),
                 files=files, timeout=3600)
         finally:
-            if fh is not None:
+            for fh in handles:
                 fh.close()
+        if resp.status_code == 401:
+            log.error("%s (result job=%s)", AUTH_ERROR_MSG, job_id)
+            return {"ok": False, "status": 401}
         if resp.status_code == 409:
             log.warning("result 409 for job %s: %s", job_id, resp.text[:200])
             return {"ok": False, "status": 409}
@@ -194,11 +310,12 @@ class ControlPlane:
 class HeartbeatThread(threading.Thread):
     """Repeats the last stage/progress so long clips keep the job fresh."""
 
-    def __init__(self, plane: ControlPlane, job_id: str, interval: float) -> None:
+    def __init__(self, plane: ControlPlane, job_id: str, interval: float,
+                 min_interval: float = 5.0) -> None:
         super().__init__(name="heartbeat", daemon=True)
         self.plane = plane
         self.job_id = job_id
-        self.interval = max(5.0, interval)
+        self.interval = max(min_interval, interval)
         self._stage = "claimed"
         self._progress = 0
         self._message = ""
@@ -212,14 +329,23 @@ class HeartbeatThread(threading.Thread):
     def stop(self) -> None:
         self._stop.set()
 
+    @property
+    def stopped(self) -> bool:
+        return self._stop.is_set()
+
     def run(self) -> None:
         while not self._stop.wait(self.interval):
             with self._lock:
                 stage, progress, message = self._stage, self._progress, self._message
             try:
-                self.plane.heartbeat(self.job_id, stage, progress, message)
+                ok = self.plane.heartbeat(self.job_id, stage, progress, message)
             except Exception as exc:  # noqa: BLE001 - heartbeat must never kill the job
                 log.warning("heartbeat failed: %s", exc)
+                continue
+            if ok is False:
+                log.warning("heartbeat thread stopping for job %s after 409 conflict", self.job_id)
+                self.stop()
+                break
 
 
 class RenderWorker:
@@ -231,8 +357,11 @@ class RenderWorker:
                  clips_dir: Optional[str] = None, hud_mode: Optional[str] = None,
                  force_rerecord: Optional[bool] = None,
                  gpu_lock_path: Optional[str] = None,
-                 templates_dir: Optional[str] = None) -> None:
-        self.plane = plane or ControlPlane(server_url)
+                 templates_dir: Optional[str] = None,
+                 worker_token: Optional[str] = None,
+                 worker_id: Optional[str] = None) -> None:
+        self.plane = plane or ControlPlane(
+            server_url, worker_token=worker_token, worker_id=worker_id)
         self.dota2_dir = dota2_dir
         self.work_dir = work_dir
         self.outputs_dir = outputs_dir
@@ -278,8 +407,8 @@ class RenderWorker:
         return self._stop.is_set()
 
     def run(self) -> int:
-        log.info("worker polling %s (dota2=%s work=%s)", self.plane.base_url,
-                 self.dota2_dir, self.work_dir)
+        log.info("worker polling %s (worker_id=%s dota2=%s work=%s)",
+                 self.plane.base_url, self.plane.worker_id, self.dota2_dir, self.work_dir)
         while not self._stop.is_set():
             job = self._claim()
             if not job:
@@ -297,6 +426,9 @@ class RenderWorker:
     def _claim(self) -> Optional[Dict]:
         try:
             return self.plane.claim()
+        except WorkerAuthError:
+            self._stop.wait(max(self.poll_interval * 4, 30.0))
+            return None
         except requests.RequestException as exc:
             log.warning("claim failed: %s", exc)
             self._stop.wait(max(self.poll_interval, 2.0))
@@ -319,9 +451,12 @@ class RenderWorker:
             beat.update(stage, pct, message)
             log.info("[%s %d%%] %s", stage, pct, message)
             try:
-                self.plane.heartbeat(job_id, stage, pct, message)
+                ok = self.plane.heartbeat(job_id, stage, pct, message)
             except Exception as exc:  # noqa: BLE001 - progress must not abort a job
                 log.warning("heartbeat failed: %s", exc)
+            else:
+                if ok is False:
+                    beat.stop()
 
         beat.start()
         work = tempfile.mkdtemp(prefix="job-%s-" % job_id, dir=self.work_dir)
@@ -340,12 +475,17 @@ class RenderWorker:
                                         render_options=render_options)
             else:
                 video = renderer.render(job.get("highlights") or {}, dem, job_id)
+            poster = extract_poster(video, os.path.join(work, "%s.jpg" % job_id),
+                                    template=template)
             progress("uploading", 95, "上传成片 %s（%.1f MB）"
                      % (os.path.basename(video), os.path.getsize(video) / 1e6))
-            result = self.plane.post_result(job_id, "done", video_path=video)
+            result = self.plane.post_result(job_id, "done", video_path=video,
+                                            poster_path=poster)
             log.info("job %s done: %s", job_id, result)
         except WorkerStopped:
             self._fail(job_id, "worker 收到退出信号，渲染中断")
+        except WorkerAuthError:
+            log.error("job %s aborted due to 401 auth error", job_id)
         except Exception as exc:  # noqa: BLE001 - report any failure to the plane
             log.exception("job %s failed", job_id)
             self._fail(job_id, "%s: %s" % (type(exc).__name__, exc))
@@ -396,6 +536,8 @@ def main(argv=None) -> int:
         poll_interval=float(os.environ.get("POLL_INTERVAL_SEC", "5")),
         heartbeat_interval=float(os.environ.get("HEARTBEAT_INTERVAL_SEC", "30")),
         once=os.environ.get("WORKER_ONCE", "0") == "1",
+        worker_token=os.environ.get("WORKER_TOKEN", ""),
+        worker_id=os.environ.get("WORKER_ID") or None,
     )
 
     def handler(signum, _frame):

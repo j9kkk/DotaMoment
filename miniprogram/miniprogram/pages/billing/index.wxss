@@ -1,0 +1,183 @@
+.asset-card {
+  background: linear-gradient(135deg, #161b22 0%, #1c2432 100%);
+  border-color: rgba(68, 147, 248, 0.35);
+}
+
+.balance-num {
+  font-size: 56rpx;
+  font-weight: 800;
+  color: #f59e0b;
+  line-height: 1.15;
+  margin-top: 6rpx;
+}
+
+.frozen-tip {
+  font-size: 22rpx;
+  margin-top: 6rpx;
+}
+
+.sub-box {
+  text-align: right;
+}
+
+.sub-quota {
+  font-size: 26rpx;
+  font-weight: 700;
+  color: #e6edf3;
+}
+
+.sub-exp {
+  font-size: 22rpx;
+  color: #8b949e;
+  margin-top: 4rpx;
+}
+
+.sku-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 18rpx;
+  padding: 20rpx 0;
+  border-bottom: 2rpx solid #21262d;
+}
+
+.sku-item:last-child {
+  border-bottom: none;
+  padding-bottom: 0;
+}
+
+.sku-info {
+  flex: 1;
+}
+
+.sku-name {
+  font-size: 29rpx;
+  font-weight: 700;
+  color: #f0f6fc;
+}
+
+.sku-desc {
+  margin-top: 8rpx;
+  font-size: 23rpx;
+  color: #8b949e;
+}
+
+.sku-action {
+  text-align: right;
+  flex-shrink: 0;
+}
+
+.sku-price {
+  font-size: 32rpx;
+  font-weight: 800;
+  color: #f59e0b;
+}
+
+.ref-code-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  background-color: #0d1117;
+  border: 2rpx solid #30363d;
+  border-radius: 14rpx;
+  padding: 20rpx 22rpx;
+}
+
+.ref-code {
+  font-size: 34rpx;
+  font-weight: 800;
+  letter-spacing: 3rpx;
+  color: #58a6ff;
+  margin-top: 4rpx;
+}
+
+.ref-stats {
+  display: flex;
+  justify-content: space-around;
+  background-color: #0d1117;
+  border-radius: 14rpx;
+  padding: 18rpx 12rpx;
+}
+
+.stat-col {
+  text-align: center;
+}
+
+.stat-val {
+  font-size: 32rpx;
+  font-weight: 700;
+  color: #f0f6fc;
+}
+
+.stat-label {
+  font-size: 22rpx;
+  color: #8b949e;
+  margin-top: 4rpx;
+}
+
+.bind-ref-row {
+  display: flex;
+  align-items: center;
+  gap: 12rpx;
+}
+
+.bind-ref-input {
+  flex: 1;
+  height: 72rpx;
+}
+
+.tab-switch {
+  display: flex;
+  background-color: #0d1117;
+  border-radius: 12rpx;
+  padding: 6rpx;
+}
+
+.sub-tab {
+  flex: 1;
+  text-align: center;
+  padding: 12rpx 0;
+  font-size: 25rpx;
+  color: #8b949e;
+  border-radius: 10rpx;
+}
+
+.sub-tab-active {
+  background-color: #21262d;
+  color: #f0f6fc;
+  font-weight: 700;
+}
+
+.record-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 18rpx 0;
+  border-bottom: 2rpx solid #21262d;
+}
+
+.record-row:last-child {
+  border-bottom: none;
+}
+
+.record-title {
+  font-size: 27rpx;
+  font-weight: 600;
+  color: #e6edf3;
+}
+
+.record-sub {
+  font-size: 22rpx;
+  color: #8b949e;
+  margin-top: 4rpx;
+}
+
+.record-right {
+  text-align: right;
+  flex-shrink: 0;
+}
+
+.record-delta {
+  font-size: 29rpx;
+  font-weight: 700;
+}

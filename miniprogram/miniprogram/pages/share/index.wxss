@@ -1,0 +1,98 @@
+.video-shell {
+  width: 100%;
+  background-color: #010409;
+  border: 2rpx solid #30363d;
+  border-radius: 20rpx;
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.video-16x9 {
+  height: 400rpx;
+}
+
+.video-9x16 {
+  height: 820rpx;
+}
+
+.video-player {
+  width: 100%;
+  height: 100%;
+}
+
+.hero-name {
+  font-size: 36rpx;
+  font-weight: 800;
+  color: #f0f6fc;
+}
+
+.kda-pill {
+  font-size: 30rpx;
+  font-weight: 700;
+  color: #58a6ff;
+  background-color: rgba(68, 147, 248, 0.14);
+  padding: 4rpx 16rpx;
+  border-radius: 999rpx;
+}
+
+.meta-row {
+  font-size: 24rpx;
+  color: #8b949e;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+}
+
+.dot {
+  margin: 0 10rpx;
+}
+
+.clips-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10rpx;
+}
+
+.clip-pill {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  background-color: #0d1117;
+  border: 2rpx solid #21262d;
+  border-radius: 12rpx;
+  padding: 12rpx 18rpx;
+}
+
+.clip-label {
+  font-size: 25rpx;
+  color: #e6edf3;
+  font-weight: 600;
+}
+
+.clip-time {
+  font-size: 22rpx;
+}
+
+.action-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 16rpx;
+}
+
+.action-btn {
+  width: 100%;
+  height: 86rpx;
+  font-size: 29rpx;
+}
+
+.ref-banner {
+  text-align: center;
+  font-size: 23rpx;
+  color: #8b949e;
+  padding: 14rpx 20rpx;
+  border-radius: 12rpx;
+  background-color: rgba(245, 158, 11, 0.1);
+  border: 2rpx solid rgba(245, 158, 11, 0.3);
+}

@@ -1,0 +1,210 @@
+<view class="page-container">
+  <!-- 顶部账号与资产栏 -->
+  <view class="hero-header">
+    <view>
+      <view class="brand-title">DotaMoment</view>
+      <view class="brand-sub">一键提取 Dota 2 暴走与团战高光</view>
+    </view>
+    <view class="account-pill" bindtap="goToBilling">
+      <block wx:if="{{authenticated}}">
+        <text class="text-gold font-bold">{{balance}} 积分</text>
+        <text wx:if="{{subQuotaRemaining > 0}}" class="badge badge-accent ml-8">月卡余 {{subQuotaRemaining}}</text>
+      </block>
+      <block wx:else>
+        <text class="text-muted">访客剩余 {{guestRemaining}}/{{guestLimit}}</text>
+      </block>
+    </view>
+  </view>
+
+  <!-- 沙箱一键登录提示条（未配置真实微信登录时可用） -->
+  <view wx:if="{{!authenticated && canDevLoginFallback}}" class="notice-banner notice-warn row-between">
+    <text>当前处于本地沙箱环境，可一键模拟登录体验完整闭环</text>
+    <button class="btn btn-gold btn-sm" bindtap="handleDevLogin" loading="{{loggingIn}}">测试登录</button>
+  </view>
+
+  <!-- Step 1: 绑定 Steam32 与近期战绩 -->
+  <view class="card">
+    <view class="card-header">
+      <view class="card-title">1. 查询近期对局</view>
+      <view class="guide-link" bindtap="goToGuide">如何找 Steam32 / 公开战绩 ›</view>
+    </view>
+
+    <view class="steam-input-row">
+      <input
+        class="input-dark steam-input"
+        type="number"
+        placeholder="输入 Steam32 ID（支持自动转换 Steam64）"
+        placeholder-style="color:#6e7681"
+        value="{{steam32Input}}"
+        bindinput="onSteam32Input"
+      />
+      <button class="btn btn-primary btn-sm lookup-btn" bindtap="handleLookupMatches" loading="{{loadingMatches}}">
+        查战绩
+      </button>
+    </view>
+
+    <view wx:if="{{playerName}}" class="row-between mt-12">
+      <text class="text-muted">当前玩家：<text class="text-accent">{{playerName}}</text></text>
+      <text class="refresh-link" bindtap="handleRefreshMatches">强制刷新</text>
+    </view>
+
+    <view wx:if="{{historyUnavailable}}" class="notice-banner notice-warn mt-16">
+      <view>暂未获取到公开比赛数据，请先在 Dota 2 客户端开启「公开比赛数据」。</view>
+      <view class="guide-link mt-12" bindtap="goToGuide">查看 3 步开启教程 ›</view>
+    </view>
+
+    <view wx:if="{{cacheStale}}" class="notice-banner notice-warn mt-12">
+      上游战绩接口繁忙，当前展示缓存数据，可稍后点击强制刷新。
+    </view>
+
+    <view wx:if="{{matches.length > 0}}" class="match-list mt-16">
+      <view
+        wx:for="{{matches}}"
+        wx:key="match_id"
+        class="match-item {{selectedMatchId === item.match_id ? 'match-item-active' : ''}} {{item.replay_expired ? 'match-item-expired' : ''}}"
+        data-match-id="{{item.match_id}}"
+        data-expired="{{item.replay_expired}}"
+        bindtap="onSelectMatch"
+      >
+        <view class="row-between">
+          <view class="row gap-12">
+            <text class="match-hero">{{item.hero_cn}}</text>
+            <text class="match-kda">{{item.kdaText}}</text>
+          </view>
+          <text class="text-muted match-time">{{item.relativeTime}}</text>
+        </view>
+        <view class="row-between mt-12">
+          <view class="row gap-12">
+            <text wx:for="{{item.badges}}" wx:for-item="b" wx:key="key" class="badge badge-{{b.tone}}">{{b.label}}</text>
+          </view>
+          <text class="text-muted match-meta">{{item.modeText}} · {{item.durationText}}</text>
+        </view>
+      </view>
+    </view>
+
+    <!-- 手动输入 Match ID 折叠区 -->
+    <view class="manual-row mt-16">
+      <text class="text-muted manual-label">或手动输入 Match ID：</text>
+      <input
+        class="input-dark manual-input"
+        type="number"
+        placeholder="例如 7890123456"
+        placeholder-style="color:#6e7681"
+        value="{{manualMatchId}}"
+        bindinput="onManualMatchIdInput"
+      />
+    </view>
+  </view>
+
+  <!-- Step 2: 模板与画质定制 -->
+  <view class="card">
+    <view class="card-header">
+      <view class="card-title">2. 选择成片模板与规格</view>
+      <text class="card-subtitle">{{selectedTemplateAspect}}</text>
+    </view>
+
+    <view class="template-grid">
+      <view
+        wx:for="{{templates}}"
+        wx:key="id"
+        class="tpl-card {{selectedTemplateId === item.id ? 'tpl-card-active' : ''}}"
+        data-id="{{item.id}}"
+        bindtap="onSelectTemplate"
+      >
+        <view class="row-between">
+          <text class="tpl-name">{{item.name}}</text>
+          <text class="badge badge-muted">{{item.aspect}}</text>
+        </view>
+        <view class="tpl-desc">{{item.description}}</view>
+      </view>
+    </view>
+
+    <!-- 画质选择 -->
+    <view class="option-block mt-20">
+      <view class="option-label">输出画质</view>
+      <view class="chip-row">
+        <view
+          class="chip {{quality === 'social' ? 'chip-active' : ''}}"
+          data-quality="social"
+          bindtap="onSelectQuality"
+        >社交版（快速分享）</view>
+        <view
+          class="chip {{quality === 'high' ? 'chip-active' : ''}}"
+          data-quality="high"
+          bindtap="onSelectQuality"
+        >1080p60 原画</view>
+      </view>
+    </view>
+
+    <!-- BGM 风格 -->
+    <view class="option-block mt-20">
+      <view class="option-label">背景音乐 (BGM)</view>
+      <view class="chip-row">
+        <view
+          wx:for="{{bgmOptions}}"
+          wx:key="value"
+          class="chip {{bgm === item.value ? 'chip-active' : ''}}"
+          data-bgm="{{item.value}}"
+          bindtap="onSelectBgm"
+        >{{item.label}}</view>
+      </view>
+    </view>
+
+    <!-- 去除水印 -->
+    <view class="row-between mt-20">
+      <view>
+        <view class="option-label">去除官方水印</view>
+        <view class="card-subtitle">开启后导出纯净无水印高光视频</view>
+      </view>
+      <switch checked="{{removeWatermark}}" color="#4493f8" bindchange="onToggleWatermark" />
+    </view>
+
+    <!-- 自定义角标 -->
+    <view class="option-block mt-20">
+      <view class="option-label">自定义视频角标（可选）</view>
+      <input
+        class="input-dark mt-12"
+        maxlength="24"
+        placeholder="例如：国服第一影魔 · 绝活哥"
+        placeholder-style="color:#6e7681"
+        value="{{customTag}}"
+        bindinput="onCustomTagInput"
+      />
+      <view class="card-subtitle mt-12">角标文本会经过内容安全审核，请文明用语。</view>
+    </view>
+  </view>
+
+  <!-- Step 3: 费用估算与提交 -->
+  <view class="card-elevated">
+    <view class="row-between mb-16">
+      <view>
+        <view class="card-title">本次渲染预估</view>
+        <view class="card-subtitle">{{estimateSummary}}</view>
+      </view>
+      <view class="cost-value">
+        <text wx:if="{{estimateLoading}}" class="text-muted">计算中...</text>
+        <text wx:elif="{{estimate && estimate.billing_mode === 'sub_quota'}}" class="text-ok">月卡免扣</text>
+        <text wx:elif="{{estimate && estimate.billing_mode === 'guest_quota'}}" class="text-accent">访客免费</text>
+        <text wx:elif="{{estimate}}" class="text-gold">{{estimate.cost_credits}} 积分</text>
+        <text wx:else class="text-muted">—</text>
+      </view>
+    </view>
+
+    <view wx:if="{{estimate && !estimate.allowed}}" class="notice-banner notice-bad">
+      {{estimate.denial_message || '当前权益不足，请先登录或充值积分'}}
+    </view>
+
+    <view wx:if="{{errorMessage}}" class="notice-banner notice-bad">
+      {{errorMessage}}
+    </view>
+
+    <button
+      class="btn btn-primary submit-btn"
+      loading="{{submitting}}"
+      disabled="{{submitting}}"
+      bindtap="handleSubmitJob"
+    >
+      生成高光视频（完成微信提醒）
+    </button>
+  </view>
+</view>

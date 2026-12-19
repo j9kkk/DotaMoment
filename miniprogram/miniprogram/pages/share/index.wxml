@@ -1,0 +1,77 @@
+<view class="page-container">
+  <view wx:if="{{loading}}" class="card empty-state">正在加载高光视频...</view>
+
+  <view wx:elif="{{errorMessage}}" class="card">
+    <view class="notice-banner notice-bad">{{errorMessage}}</view>
+    <button class="btn btn-primary mt-16" bindtap="handleMakeSame">前往工作台生成我的高光</button>
+  </view>
+
+  <block wx:elif="{{job}}">
+    <!-- 原生视频播放区（自适应 9:16 竖屏 / 16:9 横屏） -->
+    <view class="video-shell {{isVertical ? 'video-9x16' : 'video-16x9'}}">
+      <video
+        wx:if="{{videoFullUrl}}"
+        class="video-player"
+        src="{{videoFullUrl}}"
+        poster="{{posterFullUrl}}"
+        controls="{{true}}"
+        autoplay="{{false}}"
+        show-center-play-btn="{{true}}"
+        enable-play-gesture="{{true}}"
+        object-fit="contain"
+      />
+      <view wx:else class="empty-state">成片正在渲染中（{{statusLabel}} · {{job.progress}}%）</view>
+    </view>
+
+    <!-- 对局战绩与英雄卡片 -->
+    <view class="card mt-20">
+      <view class="row-between">
+        <view class="row gap-12">
+          <text class="hero-name">{{heroLabel}}</text>
+          <text wx:if="{{kdaText}}" class="kda-pill">{{kdaText}}</text>
+        </view>
+        <text wx:if="{{winBadgeText}}" class="badge badge-{{winBadgeTone}}">{{winBadgeText}}</text>
+      </view>
+
+      <view class="meta-row mt-12">
+        <text>对局 #{{job.match_id}}</text>
+        <text class="dot">·</text>
+        <text>{{job.template_id}}</text>
+        <text wx:if="{{clipCount > 0}}" class="dot">·</text>
+        <text wx:if="{{clipCount > 0}}">{{clipCount}} 个高光片段</text>
+      </view>
+
+      <view wx:if="{{clips.length > 0}}" class="clips-list mt-16">
+        <view wx:for="{{clips}}" wx:key="id" class="clip-pill">
+          <text class="clip-label">{{item.label}}</text>
+          <text class="text-muted clip-time">{{item.timeRange}}</text>
+        </view>
+      </view>
+    </view>
+
+    <!-- 核心裂变与相册保存操作区 -->
+    <view class="action-stack">
+      <button
+        wx:if="{{videoFullUrl}}"
+        class="btn btn-primary action-btn"
+        loading="{{saving}}"
+        disabled="{{saving}}"
+        bindtap="handleSaveAlbum"
+      >
+        一键保存到手机相册
+      </button>
+
+      <button class="btn btn-secondary action-btn" open-type="share">
+        转发到开黑群 / 微信好友
+      </button>
+
+      <button class="btn btn-gold action-btn" bindtap="handleMakeSame">
+        我也要生成同款高光
+      </button>
+    </view>
+
+    <view wx:if="{{refCode}}" class="ref-banner mt-16">
+      已记录好友邀请码 <text class="text-gold">{{refCode}}</text>，登录后自动绑定双方赠送免费积分！
+    </view>
+  </block>
+</view>

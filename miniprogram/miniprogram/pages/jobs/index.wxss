@@ -1,0 +1,73 @@
+.empty-title {
+  font-size: 32rpx;
+  font-weight: 700;
+  color: #f0f6fc;
+}
+
+.job-card {
+  padding: 24rpx;
+}
+
+.job-hero {
+  font-size: 31rpx;
+  font-weight: 700;
+  color: #f0f6fc;
+}
+
+.job-kda {
+  font-size: 27rpx;
+  font-weight: 600;
+  color: #79c0ff;
+}
+
+.job-meta {
+  font-size: 23rpx;
+  color: #8b949e;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+}
+
+.dot {
+  margin: 0 10rpx;
+}
+
+.mb-8 {
+  margin-bottom: 8rpx;
+}
+
+.stage-text {
+  font-size: 23rpx;
+}
+
+.poster-wrap {
+  position: relative;
+  width: 100%;
+  height: 320rpx;
+  border-radius: 14rpx;
+  overflow: hidden;
+  background-color: #0d1117;
+  border: 2rpx solid #30363d;
+}
+
+.poster-img {
+  width: 100%;
+  height: 100%;
+}
+
+.play-badge {
+  position: absolute;
+  right: 18rpx;
+  bottom: 18rpx;
+  background-color: rgba(13, 17, 23, 0.82);
+  border: 2rpx solid rgba(88, 166, 255, 0.55);
+  color: #f0f6fc;
+  padding: 8rpx 20rpx;
+  border-radius: 999rpx;
+  font-size: 24rpx;
+  font-weight: 600;
+}
+
+.time-text {
+  font-size: 22rpx;
+}

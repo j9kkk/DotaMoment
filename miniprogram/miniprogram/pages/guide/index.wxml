@@ -1,0 +1,28 @@
+<view class="page-container">
+  <view class="hero-header">
+    <view>
+      <view class="brand-title">3 步开启公开战绩</view>
+      <view class="brand-sub">让 DotaMoment 自动同步你近 20 场高光对局</view>
+    </view>
+  </view>
+
+  <view wx:for="{{steps}}" wx:key="index" class="card step-card">
+    <view class="row gap-16">
+      <view class="step-num">{{item.num}}</view>
+      <view class="step-body">
+        <view class="card-title">{{item.title}}</view>
+        <view class="step-desc mt-12">{{item.desc}}</view>
+        <view wx:if="{{item.tip}}" class="step-tip mt-12">{{item.tip}}</view>
+      </view>
+    </view>
+  </view>
+
+  <view class="card-elevated">
+    <view class="card-title">快速验证 Steam32 / Steam64</view>
+    <view class="card-subtitle mt-12">如果记不住短 ID，也可以粘贴 17 位 Steam64，系统会自动换算为 Steam32。</view>
+    <view class="notice-banner notice-ok mt-16">
+      示例：游戏内「好友 ID」如 <text class="font-bold">139876032</text> 即为你的 Steam32 ID。
+    </view>
+    <button class="btn btn-primary mt-16" bindtap="goBackToStudio">返回工作台查询战绩</button>
+  </view>
+</view>

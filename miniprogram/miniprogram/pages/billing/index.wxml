@@ -1,0 +1,169 @@
+<view class="page-container">
+  <view class="hero-header">
+    <view>
+      <view class="brand-title">积分与创作者会员</view>
+      <view class="brand-sub">无水印 1080p60 原画 · 优先渲染通道</view>
+    </view>
+    <text class="badge badge-muted">{{paymentProvider === 'wechat_v3' ? '微信支付' : '沙箱支付'}}</text>
+  </view>
+
+  <view wx:if="{{!authenticated}}" class="card">
+    <view class="card-title">登录后解锁积分与会员权益</view>
+    <view class="card-subtitle mt-12">微信授权登录即可领取新用户注册赠礼积分，并支持邀请好友双向返点。</view>
+    <button
+      wx:if="{{canDevLoginFallback}}"
+      class="btn btn-gold mt-20"
+      bindtap="handleDevLogin"
+      loading="{{loggingIn}}"
+    >沙箱一键测试登录</button>
+    <button
+      wx:else
+      class="btn btn-primary mt-20"
+      bindtap="handleRetryLogin"
+      loading="{{loggingIn}}"
+    >微信一键登录</button>
+  </view>
+
+  <!-- 余额与订阅概览 -->
+  <view wx:if="{{authenticated}}" class="card-elevated asset-card">
+    <view class="row-between">
+      <view>
+        <view class="card-subtitle">可用积分余额</view>
+        <view class="balance-num">{{balance}}</view>
+        <view wx:if="{{frozen > 0}}" class="text-muted frozen-tip">渲染中冻结：{{frozen}} 积分</view>
+      </view>
+      <view class="sub-box">
+        <block wx:if="{{subscription && subscription.status === 'active'}}">
+          <view class="badge badge-gold">{{planName}}</view>
+          <view class="sub-quota mt-12">本月余 {{subscription.quota_remaining}}/{{subscription.monthly_quota}} 次</view>
+          <view class="sub-exp">到期：{{subExpiresText}}</view>
+        </block>
+        <block wx:else>
+          <view class="badge badge-muted">未开通月卡</view>
+          <view class="sub-exp mt-12">开通月卡享高频免扣</view>
+        </block>
+      </view>
+    </view>
+  </view>
+
+  <!-- 套餐列表 -->
+  <view class="card">
+    <view class="card-header">
+      <view class="card-title">积分包与创作者会员</view>
+      <text class="card-subtitle">即时到账</text>
+    </view>
+
+    <view wx:if="{{plans.length === 0}}" class="empty-state">正在加载套餐...</view>
+
+    <view wx:for="{{plans}}" wx:key="sku" class="sku-item">
+      <view class="sku-info">
+        <view class="row gap-12">
+          <text class="sku-name">{{item.name}}</text>
+          <text wx:if="{{item.badge}}" class="badge badge-gold">{{item.badge}}</text>
+        </view>
+        <view class="sku-desc">{{item.description}}</view>
+      </view>
+      <view class="sku-action">
+        <view class="sku-price">{{item.priceText}}</view>
+        <button
+          class="btn btn-primary btn-sm mt-12"
+          data-sku="{{item.sku}}"
+          loading="{{payingSku === item.sku}}"
+          disabled="{{payingSku !== ''}}"
+          bindtap="handleBuySku"
+        >购买</button>
+      </view>
+    </view>
+  </view>
+
+  <!-- 邀请裂变返点 -->
+  <view wx:if="{{authenticated && referral}}" class="card">
+    <view class="card-header">
+      <view class="card-title">邀请开黑好友赚积分</view>
+      <text class="badge badge-ok">各得 {{referral.reward_inviter}}/{{referral.reward_invitee}} 积分</text>
+    </view>
+
+    <view class="ref-code-row">
+      <view>
+        <view class="card-subtitle">我的专属邀请码</view>
+        <view class="ref-code">{{referral.referral_code}}</view>
+      </view>
+      <view class="row gap-12">
+        <button class="btn btn-secondary btn-sm" bindtap="handleCopyRefCode">复制</button>
+        <button class="btn btn-gold btn-sm" open-type="share">分享好友</button>
+      </view>
+    </view>
+
+    <view class="ref-stats mt-16">
+      <view class="stat-col">
+        <view class="stat-val">{{referral.stats.invited_count}}</view>
+        <view class="stat-label">已邀请</view>
+      </view>
+      <view class="stat-col">
+        <view class="stat-val">{{referral.stats.rewarded_count}}</view>
+        <view class="stat-label">已发奖</view>
+      </view>
+      <view class="stat-col">
+        <view class="stat-val text-gold">{{referral.stats.total_earned_credits}}</view>
+        <view class="stat-label">累计返点积分</view>
+      </view>
+    </view>
+
+    <view wx:if="{{!referral.referred_by}}" class="bind-ref-row mt-20">
+      <input
+        class="input-dark bind-ref-input"
+        placeholder="输入好友邀请码补绑"
+        placeholder-style="color:#6e7681"
+        value="{{bindRefInput}}"
+        bindinput="onBindRefInput"
+      />
+      <button class="btn btn-secondary btn-sm" bindtap="handleBindReferral" loading="{{bindingRef}}">绑定</button>
+    </view>
+  </view>
+
+  <!-- 账本 / 订单明细 -->
+  <view wx:if="{{authenticated}}" class="card">
+    <view class="tab-switch mb-16">
+      <view
+        class="sub-tab {{historyTab === 'ledger' ? 'sub-tab-active' : ''}}"
+        data-tab="ledger"
+        bindtap="onSwitchHistoryTab"
+      >积分账本 ({{ledger.length}})</view>
+      <view
+        class="sub-tab {{historyTab === 'orders' ? 'sub-tab-active' : ''}}"
+        data-tab="orders"
+        bindtap="onSwitchHistoryTab"
+      >充值订单 ({{orders.length}})</view>
+    </view>
+
+    <block wx:if="{{historyTab === 'ledger'}}">
+      <view wx:if="{{ledger.length === 0}}" class="empty-state">暂无积分变动记录</view>
+      <view wx:for="{{ledger}}" wx:key="id" class="record-row">
+        <view>
+          <view class="record-title">{{item.kindLabel}}</view>
+          <view class="record-sub">{{item.note || item.createdLabel}}</view>
+        </view>
+        <view class="record-right">
+          <view class="{{item.delta_balance >= 0 ? 'text-ok' : 'text-bad'}} record-delta">
+            {{item.delta_balance >= 0 ? '+' : ''}}{{item.delta_balance}}
+          </view>
+          <view class="record-sub">余额 {{item.balance_after}}</view>
+        </view>
+      </view>
+    </block>
+
+    <block wx:else>
+      <view wx:if="{{orders.length === 0}}" class="empty-state">暂无充值订单</view>
+      <view wx:for="{{orders}}" wx:key="order_no" class="record-row">
+        <view>
+          <view class="record-title">{{item.title}}</view>
+          <view class="record-sub">{{item.createdLabel}} · {{item.order_no}}</view>
+        </view>
+        <view class="record-right">
+          <view class="record-delta text-gold">{{item.amountText}}</view>
+          <view class="record-sub">{{item.statusLabel}}</view>
+        </view>
+      </view>
+    </block>
+  </view>
+</view>

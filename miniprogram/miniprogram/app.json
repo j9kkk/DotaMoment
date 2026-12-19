@@ -1,0 +1,39 @@
+{
+  "pages": [
+    "pages/studio/index",
+    "pages/jobs/index",
+    "pages/billing/index",
+    "pages/share/index",
+    "pages/guide/index"
+  ],
+  "window": {
+    "backgroundTextStyle": "light",
+    "navigationBarBackgroundColor": "#0d1117",
+    "navigationBarTitleText": "DotaMoment 高光时刻",
+    "navigationBarTextStyle": "white",
+    "backgroundColor": "#0d1117"
+  },
+  "tabBar": {
+    "color": "#8b949e",
+    "selectedColor": "#4493f8",
+    "backgroundColor": "#11161e",
+    "borderStyle": "black",
+    "list": [
+      {
+        "pagePath": "pages/studio/index",
+        "text": "工作台"
+      },
+      {
+        "pagePath": "pages/jobs/index",
+        "text": "成片库"
+      },
+      {
+        "pagePath": "pages/billing/index",
+        "text": "会员积分"
+      }
+    ]
+  },
+  "sitemapLocation": "sitemap.json",
+  "style": "v2",
+  "lazyCodeLoading": "requiredComponents"
+}

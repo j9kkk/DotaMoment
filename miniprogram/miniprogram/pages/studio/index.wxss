@@ -1,0 +1,175 @@
+.account-pill {
+  display: flex;
+  align-items: center;
+  background-color: #161b22;
+  border: 2rpx solid #30363d;
+  border-radius: 999rpx;
+  padding: 10rpx 20rpx;
+  font-size: 24rpx;
+}
+
+.font-bold {
+  font-weight: 700;
+}
+
+.ml-8 {
+  margin-left: 8rpx;
+}
+
+.guide-link {
+  font-size: 24rpx;
+  color: #58a6ff;
+}
+
+.refresh-link {
+  font-size: 24rpx;
+  color: #58a6ff;
+}
+
+.steam-input-row {
+  display: flex;
+  align-items: center;
+  gap: 14rpx;
+}
+
+.steam-input {
+  flex: 1;
+}
+
+.lookup-btn {
+  width: 156rpx;
+  height: 82rpx;
+  flex-shrink: 0;
+}
+
+.match-list {
+  display: flex;
+  flex-direction: column;
+  gap: 16rpx;
+}
+
+.match-item {
+  background-color: #0d1117;
+  border: 2rpx solid #30363d;
+  border-radius: 16rpx;
+  padding: 20rpx 22rpx;
+}
+
+.match-item-active {
+  border-color: #4493f8;
+  background-color: rgba(68, 147, 248, 0.1);
+}
+
+.match-item-expired {
+  opacity: 0.52;
+}
+
+.match-hero {
+  font-size: 30rpx;
+  font-weight: 700;
+  color: #f0f6fc;
+}
+
+.match-kda {
+  font-size: 28rpx;
+  font-weight: 600;
+  color: #79c0ff;
+}
+
+.match-time,
+.match-meta {
+  font-size: 22rpx;
+}
+
+.manual-row {
+  display: flex;
+  align-items: center;
+  gap: 14rpx;
+}
+
+.manual-label {
+  font-size: 24rpx;
+  flex-shrink: 0;
+}
+
+.manual-input {
+  flex: 1;
+  height: 70rpx;
+  padding: 10rpx 18rpx;
+  font-size: 26rpx;
+}
+
+.template-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 14rpx;
+}
+
+.tpl-card {
+  background-color: #0d1117;
+  border: 2rpx solid #30363d;
+  border-radius: 16rpx;
+  padding: 20rpx 22rpx;
+}
+
+.tpl-card-active {
+  border-color: #4493f8;
+  background-color: rgba(68, 147, 248, 0.12);
+}
+
+.tpl-name {
+  font-size: 28rpx;
+  font-weight: 700;
+  color: #f0f6fc;
+}
+
+.tpl-desc {
+  margin-top: 8rpx;
+  font-size: 24rpx;
+  color: #8b949e;
+}
+
+.option-block {
+  display: flex;
+  flex-direction: column;
+}
+
+.option-label {
+  font-size: 26rpx;
+  font-weight: 600;
+  color: #e6edf3;
+}
+
+.chip-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12rpx;
+  margin-top: 12rpx;
+}
+
+.chip {
+  padding: 12rpx 22rpx;
+  border-radius: 12rpx;
+  background-color: #0d1117;
+  border: 2rpx solid #30363d;
+  color: #8b949e;
+  font-size: 24rpx;
+}
+
+.chip-active {
+  border-color: #4493f8;
+  background-color: rgba(68, 147, 248, 0.16);
+  color: #79c0ff;
+  font-weight: 600;
+}
+
+.cost-value {
+  font-size: 34rpx;
+  font-weight: 800;
+}
+
+.submit-btn {
+  width: 100%;
+  height: 88rpx;
+  font-size: 30rpx;
+}

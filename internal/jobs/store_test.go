@@ -593,3 +593,147 @@ func TestStoreActiveResources(t *testing.T) {
 		t.Fatal("done 任务不应在活跃集合中")
 	}
 }
+
+func TestStorePhase1MigrationStrictWorkerAndStats(t *testing.T) {
+	// 1) 验证旧表 5 列增量迁移幂等
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "jobs.db")
+	db, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacy := `
+CREATE TABLE jobs (
+	id TEXT PRIMARY KEY,
+	match_id INTEGER NOT NULL,
+	steam32_id INTEGER NOT NULL,
+	status TEXT NOT NULL,
+	stage TEXT NOT NULL DEFAULT '',
+	progress INTEGER NOT NULL DEFAULT 0,
+	error TEXT NOT NULL DEFAULT '',
+	highlights TEXT NOT NULL DEFAULT '',
+	replay_path TEXT NOT NULL DEFAULT '',
+	created_at INTEGER NOT NULL,
+	updated_at INTEGER NOT NULL
+);`
+	if _, err := db.Exec(legacy); err != nil {
+		db.Close()
+		t.Fatal(err)
+	}
+	db.Close()
+
+	s, err := Open(dir)
+	if err != nil {
+		t.Fatalf("首次迁移失败: %v", err)
+	}
+	s.Close()
+	// 第二次打开验证幂等
+	s, err = Open(dir)
+	if err != nil {
+		t.Fatalf("重复打开迁移应幂等: %v", err)
+	}
+	defer s.Close()
+
+	for _, col := range []string{"retry_count", "worker_id", "client_ip", "video_key", "poster_key"} {
+		ok, err := s.hasColumn("jobs", col)
+		if err != nil || !ok {
+			t.Fatalf("迁移后缺少列 jobs.%s (ok=%v err=%v)", col, ok, err)
+		}
+	}
+
+	// 2) ClientIP 持久化、CountInFlightByIP 与 QueueStats
+	if _, err := s.CreateWithOptionsAndIP("ip1", 101, 1, "", 0, nil, "10.0.0.1"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.CreateWithOptionsAndIP("ip2", 102, 1, "", 0, nil, "10.0.0.1"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.CreateWithOptionsAndIP("ip3", 103, 2, "", 0, nil, "10.0.0.2"); err != nil {
+		t.Fatal(err)
+	}
+
+	cnt1, err := s.CountInFlightByIP("10.0.0.1")
+	if err != nil || cnt1 != 2 {
+		t.Fatalf("10.0.0.1 在途数应为 2，实际 %d err=%v", cnt1, err)
+	}
+	qd, inf, err := s.QueueStats()
+	if err != nil || qd != 3 || inf != 3 {
+		t.Fatalf("QueueStats 应为 (3,3)，实际 (%d,%d) err=%v", qd, inf, err)
+	}
+
+	// 3) 分析阶段守卫：进入 ready_to_render 后，SetStage/SetError/SetReadyToRender 均返回 ErrNotAnalyzing
+	h := &analyzer.Highlights{MatchID: 101, Steam32ID: 1, Clips: []analyzer.Clip{{ID: "c1"}}}
+	if err := s.SetReadyToRender("ip1", h, s.DemPath(101)); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetStage("ip1", "late", 90); !errors.Is(err, ErrNotAnalyzing) {
+		t.Fatalf("非 analyzing 任务 SetStage 应返回 ErrNotAnalyzing，实际 %v", err)
+	}
+	if err := s.SetError("ip1", "late fail"); !errors.Is(err, ErrNotAnalyzing) {
+		t.Fatalf("非 analyzing 任务 SetError 应返回 ErrNotAnalyzing，实际 %v", err)
+	}
+	if err := s.SetReadyToRender("ip1", h, s.DemPath(101)); !errors.Is(err, ErrNotAnalyzing) {
+		t.Fatalf("非 analyzing 任务 SetReadyToRender 应返回 ErrNotAnalyzing，实际 %v", err)
+	}
+
+	// 4) 具名 Worker 严格租约归属：拒绝错名与无头请求
+	claimed, err := s.ClaimNextWithWorkerID("gpu-a")
+	if err != nil || claimed == nil || claimed.ID != "ip1" || claimed.WorkerID != "gpu-a" {
+		t.Fatalf("ClaimNextWithWorkerID 失败: %+v err=%v", claimed, err)
+	}
+	// ip1 进入 rendering 后，queue_depth=2，inflight_jobs=3
+	qd, inf, err = s.QueueStats()
+	if err != nil || qd != 2 || inf != 3 {
+		t.Fatalf("领取后 QueueStats 应为 (2,3)，实际 (%d,%d) err=%v", qd, inf, err)
+	}
+
+	for _, badWorker := range []string{"gpu-b", ""} {
+		if err := s.UpdateWorkerWithID("ip1", badWorker, "encoding", 50); !errors.Is(err, ErrWorkerMismatch) {
+			t.Fatalf("worker=%q 心跳应返回 ErrWorkerMismatch，实际 %v", badWorker, err)
+		}
+		if err := s.FinishWithMedia("ip1", badWorker, StatusDone, "", "outputs/ip1.mp4", ""); !errors.Is(err, ErrWorkerMismatch) {
+			t.Fatalf("worker=%q FinishWithMedia 应返回 ErrWorkerMismatch，实际 %v", badWorker, err)
+		}
+	}
+
+	// 正确 Worker 更新与带 poster_key 完成（不写本地文件验证零 os.Stat 填充 poster_url）
+	if err := s.UpdateWorkerWithID("ip1", "gpu-a", "encoding", 75); err != nil {
+		t.Fatalf("归属 Worker 心跳失败: %v", err)
+	}
+	if err := s.FinishWithMedia("ip1", "gpu-a", StatusDone, "", "outputs/ip1-r0.mp4", "outputs/ip1-r0.jpg"); err != nil {
+		t.Fatalf("归属 Worker FinishWithMedia 失败: %v", err)
+	}
+	got, err := s.Get("ip1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.VideoKey != "outputs/ip1-r0.mp4" || got.PosterKey != "outputs/ip1-r0.jpg" {
+		t.Fatalf("媒体 key 未持久化: %+v", got)
+	}
+	if got.PosterURL != "/api/jobs/ip1/poster" {
+		t.Fatalf("Get 应根据 poster_key 填充 poster_url，实际 %q", got.PosterURL)
+	}
+	// ip1 完成后 10.0.0.1 在途数降为 1
+	cnt1, err = s.CountInFlightByIP("10.0.0.1")
+	if err != nil || cnt1 != 1 {
+		t.Fatalf("完成后 10.0.0.1 在途数应为 1，实际 %d err=%v", cnt1, err)
+	}
+
+	// DeleteReturningMedia 应同时清理本地 mp4 + jpg 并返回持久化的媒体 key
+	if err := os.WriteFile(s.VideoPath("ip1"), []byte("mp4"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(s.PosterPath("ip1"), []byte("jpg"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	vk, pk, err := s.DeleteReturningMedia("ip1")
+	if err != nil {
+		t.Fatalf("DeleteReturningMedia 失败: %v", err)
+	}
+	if vk != "outputs/ip1-r0.mp4" || pk != "outputs/ip1-r0.jpg" {
+		t.Fatalf("返回的媒体 key 不符: vk=%q pk=%q", vk, pk)
+	}
+	if _, err := os.Stat(s.PosterPath("ip1")); !os.IsNotExist(err) {
+		t.Fatalf("删除任务后本地封面文件应被清理: err=%v", err)
+	}
+}

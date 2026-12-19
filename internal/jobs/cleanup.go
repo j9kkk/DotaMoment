@@ -94,6 +94,12 @@ type Cleaner struct {
 	cfg           CleanupConfig
 	nowFunc       func() time.Time
 	freeSpaceFunc func(path string) (uint64, error)
+	onLowDisk     func(freeBytes, minFreeBytes uint64)
+}
+
+// SetLowDiskCallback 注册磁盘在清理后仍低于 MinFreeGiB 水位时的回调（如接入 Webhook 告警）。
+func (c *Cleaner) SetLowDiskCallback(fn func(freeBytes, minFreeBytes uint64)) {
+	c.onLowDisk = fn
 }
 
 // NewCleaner 构造磁盘清理器。
@@ -297,6 +303,13 @@ func (c *Cleaner) cleanOutputsTTL(ctx context.Context, active *ActiveResources, 
 		if strings.HasPrefix(name, ".") || isActiveOutput(name, active) {
 			continue
 		}
+		// 若 .jpg 封面对应的 .mp4 仍在，则跟随 .mp4 一同清理，避免误拆。
+		if strings.HasSuffix(name, ".jpg") {
+			baseMP4 := filepath.Join(dir, strings.TrimSuffix(name, ".jpg")+".mp4")
+			if _, err := os.Stat(baseMP4); err == nil {
+				continue
+			}
+		}
 		full := filepath.Join(dir, name)
 		modTime, size, err := entryStat(full, entry.IsDir())
 		if err != nil || !modTime.Before(cutoff) {
@@ -306,8 +319,17 @@ func (c *Cleaner) cleanOutputsTTL(ctx context.Context, active *ActiveResources, 
 			log.Printf("清理过期成片 %s 失败: %v", full, err)
 			continue
 		}
+		freed := size
+		if !entry.IsDir() && strings.HasSuffix(full, ".mp4") {
+			poster := strings.TrimSuffix(full, ".mp4") + ".jpg"
+			if st, statErr := os.Stat(poster); statErr == nil && !st.IsDir() {
+				if remErr := os.Remove(poster); remErr == nil && st.Size() > 0 {
+					freed += uint64(st.Size())
+				}
+			}
+		}
 		rep.OutputsRemoved++
-		rep.BytesReclaimed += size
+		rep.BytesReclaimed += freed
 	}
 	return nil
 }
@@ -406,6 +428,9 @@ func (c *Cleaner) cleanLowDiskLRU(ctx context.Context, active *ActiveResources, 
 			rep.BytesReclaimed += cand.size
 			lruFreed += cand.size
 		}
+	}
+	if freeBytes+lruFreed < minFreeBytes && c.onLowDisk != nil {
+		c.onLowDisk(freeBytes+lruFreed, minFreeBytes)
 	}
 	return nil
 }

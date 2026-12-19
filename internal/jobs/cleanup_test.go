@@ -280,3 +280,97 @@ func TestCleanerRunStopsOnContextCancel(t *testing.T) {
 		t.Fatal("Cleaner.Run 未在 context 取消后及时退出")
 	}
 }
+
+func TestCleanerOutputsTTLRemovesCompanionPosterAndProtectsActivePoster(t *testing.T) {
+	s := newTestStore(t)
+	now := time.Date(2026, 6, 15, 12, 0, 0, 0, time.UTC)
+
+	// 过期成片 + 伴生封面应一同删除
+	oldMP4 := s.VideoPath("old_with_poster")
+	oldJPG := s.PosterPath("old_with_poster")
+	writeDatedFile(t, oldMP4, 4096, now.Add(-20*24*time.Hour))
+	writeDatedFile(t, oldJPG, 512, now.Add(-20*24*time.Hour))
+
+	// 未过期成片 + 过期时间戳封面：封面随未过期成片保留，不被误拆
+	freshMP4 := s.VideoPath("fresh_with_poster")
+	freshJPG := s.PosterPath("fresh_with_poster")
+	writeDatedFile(t, freshMP4, 4096, now.Add(-3*24*time.Hour))
+	writeDatedFile(t, freshJPG, 512, now.Add(-20*24*time.Hour))
+
+	// 在途任务封面必须受保护
+	if _, err := s.Create("active_p", 9001, 1, ""); err != nil {
+		t.Fatal(err)
+	}
+	activeJPG := s.PosterPath("active_p")
+	writeDatedFile(t, activeJPG, 512, now.Add(-30*24*time.Hour))
+
+	cleaner := NewCleaner(s, DefaultCleanupConfig())
+	cleaner.nowFunc = func() time.Time { return now }
+	cleaner.freeSpaceFunc = func(string) (uint64, error) { return 100 << 30, nil }
+
+	rep, err := cleaner.RunOnce(context.Background())
+	if err != nil {
+		t.Fatalf("RunOnce 失败: %v", err)
+	}
+	if rep.OutputsRemoved != 1 {
+		t.Fatalf("应仅清理 1 组过期成片，实际 %+v", rep)
+	}
+	if rep.BytesReclaimed != 4096+512 {
+		t.Fatalf("BytesReclaimed 应包含封面字节数 %d，实际 %d", 4096+512, rep.BytesReclaimed)
+	}
+	for _, gone := range []string{oldMP4, oldJPG} {
+		if _, err := os.Stat(gone); !os.IsNotExist(err) {
+			t.Fatalf("过期文件 %s 应已删除: err=%v", gone, err)
+		}
+	}
+	for _, kept := range []string{freshMP4, freshJPG, activeJPG} {
+		if _, err := os.Stat(kept); err != nil {
+			t.Fatalf("应保留的文件 %s 被误删: %v", kept, err)
+		}
+	}
+}
+
+func TestCleanerLowDiskCallbackTriggeredOnlyWhenStillBelowMinFree(t *testing.T) {
+	s := newTestStore(t)
+	now := time.Date(2026, 6, 15, 12, 0, 0, 0, time.UTC)
+
+	// 写入一个可淘汰的 1000B 回放，但磁盘距水位差 5000B，清理后仍不足 -> 必须触发回调。
+	writeDatedFile(t, s.DemPath(4001), 1000, now.Add(-2*time.Hour))
+
+	cfg := DefaultCleanupConfig()
+	cfg.MinFreeGiB = 15
+	minBytes := uint64(15) << 30
+
+	var (
+		called          int
+		gotFree, gotMin uint64
+	)
+	cleaner := NewCleaner(s, cfg)
+	cleaner.nowFunc = func() time.Time { return now }
+	cleaner.freeSpaceFunc = func(string) (uint64, error) { return minBytes - 5000, nil }
+	cleaner.SetLowDiskCallback(func(freeBytes, minFreeBytes uint64) {
+		called++
+		gotFree = freeBytes
+		gotMin = minFreeBytes
+	})
+
+	if _, err := cleaner.RunOnce(context.Background()); err != nil {
+		t.Fatalf("RunOnce 失败: %v", err)
+	}
+	if called != 1 {
+		t.Fatalf("清理后仍低于水位应触发 1 次 onLowDisk，实际 %d", called)
+	}
+	if gotFree != minBytes-4000 || gotMin != minBytes {
+		t.Fatalf("回调参数不符: free=%d min=%d", gotFree, gotMin)
+	}
+
+	// 当清理后达到水位时，不应触发回调。
+	writeDatedFile(t, s.DemPath(4002), 6000, now.Add(-2*time.Hour))
+	called = 0
+	if _, err := cleaner.RunOnce(context.Background()); err != nil {
+		t.Fatalf("第二次 RunOnce 失败: %v", err)
+	}
+	if called != 0 {
+		t.Fatalf("清理达到水位后不应触发 onLowDisk，实际 %d", called)
+	}
+}

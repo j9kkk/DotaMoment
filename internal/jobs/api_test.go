@@ -13,11 +13,15 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/j9kkk/dotamoment/internal/analyzer"
+	"github.com/j9kkk/dotamoment/internal/obs"
 	"github.com/j9kkk/dotamoment/internal/replay"
+	"github.com/j9kkk/dotamoment/internal/storage"
 	"github.com/j9kkk/dotamoment/web"
 )
 
@@ -1425,5 +1429,738 @@ func TestClaimPriorityAndRenderOptionsPassthrough(t *testing.T) {
 	}
 	if ro["quality"] != QualityHigh || ro["bgm"] != "edm" || ro["watermark"] != false || ro["custom_tag"] != "抖音Dota小王" {
 		t.Fatalf("claim 透传 render_options 不符: %v", ro)
+	}
+}
+
+func TestHealthzAndReadyzProbes(t *testing.T) {
+	srv, ts, store := newTestServer(t)
+
+	// 1) /healthz 正常 200
+	resp, body := doJSON(t, ts, http.MethodGet, "/healthz", nil)
+	if resp.StatusCode != http.StatusOK || body["ok"] != true || body["db"] != "ok" {
+		t.Fatalf("/healthz 应返回 200 ok: %d %v", resp.StatusCode, body)
+	}
+
+	// 造不同状态的任务验证 queue_depth / inflight_jobs
+	if _, err := store.Create("q_an", 1, 1, ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Create("q_rdy", 2, 1, ""); err != nil {
+		t.Fatal(err)
+	}
+	h := &analyzer.Highlights{MatchID: 2, Steam32ID: 1, Clips: []analyzer.Clip{{ID: "c1"}}}
+	if err := store.SetReadyToRender("q_rdy", h, store.DemPath(2)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Create("q_rd", 3, 1, ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SetReadyToRender("q_rd", h, store.DemPath(3)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.ClaimNextWithWorkerID("gpu-0"); err != nil {
+		t.Fatal(err)
+	}
+
+	// ReadyRequireWorker=false 时无活跃 worker 仍返回 200，且 queue_depth=2 / inflight_jobs=3
+	resp, body = doJSON(t, ts, http.MethodGet, "/readyz", nil)
+	if resp.StatusCode != http.StatusOK || body["ok"] != true || body["worker_online"] != false {
+		t.Fatalf("默认 /readyz 应 200 且 worker_online=false: %d %v", resp.StatusCode, body)
+	}
+	if body["queue_depth"] != float64(2) || body["inflight_jobs"] != float64(3) {
+		t.Fatalf("队列指标不符: %v", body)
+	}
+
+	// 开启 ReadyRequireWorker=true 后，未见过 worker 时返回 503
+	srv.ReadyRequireWorker = true
+	resp, body = doJSON(t, ts, http.MethodGet, "/readyz", nil)
+	if resp.StatusCode != http.StatusServiceUnavailable || body["ok"] != false {
+		t.Fatalf("READY_REQUIRE_WORKER=1 无 worker 时应 503，实际 %d %v", resp.StatusCode, body)
+	}
+
+	// Worker 调用一次 claim 报活后，/readyz 变为 200 worker_online=true
+	claimReq, _ := http.NewRequest(http.MethodPost, ts.URL+"/api/worker/claim", nil)
+	claimReq.Header.Set("X-Worker-ID", "gpu-1")
+	claimResp, err := ts.Client().Do(claimReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	claimResp.Body.Close()
+
+	resp, body = doJSON(t, ts, http.MethodGet, "/readyz", nil)
+	if resp.StatusCode != http.StatusOK || body["ok"] != true || body["worker_online"] != true || body["active_workers"] != float64(1) {
+		t.Fatalf("worker 上线后 /readyz 应 200: %d %v", resp.StatusCode, body)
+	}
+}
+
+func TestWorkerAuthEndToEnd(t *testing.T) {
+	store := newTestStore(t)
+	srv := NewServer(store, func() []byte { return []byte("<!doctype html><title>DotaMoment</title>") })
+	srv.WorkerToken = "super-secret-token"
+	ts := httptest.NewServer(srv.Handler())
+	t.Cleanup(ts.Close)
+
+	seedRendering(t, store, "auth1")
+	if err := os.WriteFile(store.DemPath(1), []byte("dem"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	endpoints := []struct {
+		method string
+		path   string
+		body   string
+	}{
+		{http.MethodPost, "/api/worker/claim", ""},
+		{http.MethodGet, "/api/worker/jobs/auth1/replay", ""},
+		{http.MethodPost, "/api/worker/jobs/auth1/heartbeat", `{"stage":"encoding","progress":20}`},
+		{http.MethodPost, "/api/worker/jobs/auth1/result", "status=failed&reason=test"},
+	}
+
+	// 无头与错头 100% 返回 401 + WWW-Authenticate: Bearer
+	for _, ep := range endpoints {
+		for _, authHdr := range []string{"", "Bearer wrong-token", "Basic dXNlcjpwYXNz"} {
+			req, _ := http.NewRequest(ep.method, ts.URL+ep.path, strings.NewReader(ep.body))
+			if authHdr != "" {
+				req.Header.Set("Authorization", authHdr)
+			}
+			resp, err := ts.Client().Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			resp.Body.Close()
+			if resp.StatusCode != http.StatusUnauthorized {
+				t.Fatalf("%s %s auth=%q 应返回 401，实际 %d", ep.method, ep.path, authHdr, resp.StatusCode)
+			}
+			if resp.Header.Get("WWW-Authenticate") != "Bearer" {
+				t.Fatalf("401 响应缺少 WWW-Authenticate: Bearer")
+			}
+		}
+	}
+
+	// 正确 Bearer Token 放行
+	req, _ := http.NewRequest(http.MethodPost, ts.URL+"/api/worker/jobs/auth1/heartbeat", strings.NewReader(`{"stage":"encoding","progress":33}`))
+	req.Header.Set("Authorization", "Bearer super-secret-token")
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := ts.Client().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("正确 token 心跳应 200，实际 %d", resp.StatusCode)
+	}
+}
+
+func TestResultWithPosterAndShareMetaDynamic(t *testing.T) {
+	store := newTestStore(t)
+	srv := NewServer(store, func() []byte {
+		return []byte(`<!doctype html><html><head><title>DotaMoment</title></head><body>ok</body></html>`)
+	})
+	srv.PublicBaseURL = "https://dotamoment.example.com"
+	ts := httptest.NewServer(srv.Handler())
+	t.Cleanup(ts.Close)
+
+	// 准备任务（带中文英雄名与 KDA）
+	if _, err := store.Create("pjob", 999001, 12345, "esports-clean-16x9"); err != nil {
+		t.Fatal(err)
+	}
+	win := true
+	h := &analyzer.Highlights{
+		MatchID: 999001, Steam32ID: 12345, HeroName: "npc_dota_hero_monkey_king", HeroCN: "齐天大圣",
+		Kills: 18, Deaths: 2, Assists: 11, Win: &win,
+		Clips: []analyzer.Clip{{ID: "clip-1", Label: "三杀"}},
+	}
+	if err := store.SetReadyToRender("pjob", h, store.DemPath(999001)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.ClaimNextWithWorkerID("gpu-1"); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1) 重复 poster 字段 -> 400 且不残留临时文件
+	{
+		var buf bytes.Buffer
+		mw := multipart.NewWriter(&buf)
+		_ = mw.WriteField("status", "done")
+		w1, _ := mw.CreateFormFile("video", "out.mp4")
+		_, _ = w1.Write([]byte("fake-mp4"))
+		p1, _ := mw.CreateFormFile("poster", "p1.jpg")
+		_, _ = p1.Write([]byte("jpg1"))
+		p2, _ := mw.CreateFormFile("poster", "p2.jpg")
+		_, _ = p2.Write([]byte("jpg2"))
+		mw.Close()
+
+		req, _ := http.NewRequest(http.MethodPost, ts.URL+"/api/worker/jobs/pjob/result", &buf)
+		req.Header.Set("Content-Type", mw.FormDataContentType())
+		req.Header.Set("X-Worker-ID", "gpu-1")
+		resp, err := ts.Client().Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusBadRequest {
+			t.Fatalf("重复 poster 应返回 400，实际 %d", resp.StatusCode)
+		}
+	}
+
+	// 2) poster 超过 4 MiB -> 413 且清理临时文件
+	{
+		var buf bytes.Buffer
+		mw := multipart.NewWriter(&buf)
+		_ = mw.WriteField("status", "done")
+		w1, _ := mw.CreateFormFile("video", "out.mp4")
+		_, _ = w1.Write([]byte("fake-mp4"))
+		p1, _ := mw.CreateFormFile("poster", "huge.jpg")
+		_, _ = p1.Write(bytes.Repeat([]byte{0xff}, maxPosterUpload+1024))
+		mw.Close()
+
+		req, _ := http.NewRequest(http.MethodPost, ts.URL+"/api/worker/jobs/pjob/result", &buf)
+		req.Header.Set("Content-Type", mw.FormDataContentType())
+		req.Header.Set("X-Worker-ID", "gpu-1")
+		resp, err := ts.Client().Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusRequestEntityTooLarge {
+			t.Fatalf("超大 poster 应返回 413，实际 %d", resp.StatusCode)
+		}
+	}
+
+	// 检查输出目录无残留 .part 临时文件
+	entries, _ := os.ReadDir(store.OutputDir())
+	if len(entries) != 0 {
+		t.Fatalf("失败上传不应残留临时文件，实际: %d", len(entries))
+	}
+
+	// 3) 正常携带 video + poster 上传成功
+	jpegBytes := []byte{0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 'J', 'F', 'I', 'F'}
+	{
+		var buf bytes.Buffer
+		mw := multipart.NewWriter(&buf)
+		_ = mw.WriteField("status", "done")
+		w1, _ := mw.CreateFormFile("video", "out.mp4")
+		_, _ = w1.Write([]byte("fake-mp4-data"))
+		p1, _ := mw.CreateFormFile("poster", "poster.jpg")
+		_, _ = p1.Write(jpegBytes)
+		mw.Close()
+
+		req, _ := http.NewRequest(http.MethodPost, ts.URL+"/api/worker/jobs/pjob/result", &buf)
+		req.Header.Set("Content-Type", mw.FormDataContentType())
+		req.Header.Set("X-Worker-ID", "gpu-1")
+		resp, err := ts.Client().Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out map[string]any
+		_ = json.NewDecoder(resp.Body).Decode(&out)
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusOK || out["poster_url"] != "/api/jobs/pjob/poster" {
+			t.Fatalf("带 poster 上报失败: %d %v", resp.StatusCode, out)
+		}
+	}
+
+	// 4) GET /api/jobs/pjob/poster 返回 JPEG 内容
+	posterResp, err := ts.Client().Get(ts.URL + "/api/jobs/pjob/poster")
+	if err != nil {
+		t.Fatal(err)
+	}
+	posterBody, _ := io.ReadAll(posterResp.Body)
+	posterResp.Body.Close()
+	if posterResp.StatusCode != http.StatusOK || !strings.HasPrefix(posterResp.Header.Get("Content-Type"), "image/jpeg") || !bytes.Equal(posterBody, jpegBytes) {
+		t.Fatalf("GET /poster 响应不符: status=%d ct=%q len=%d", posterResp.StatusCode, posterResp.Header.Get("Content-Type"), len(posterBody))
+	}
+
+	// 5) GET /share/pjob 动态注入 OG meta 和自定义 title
+	shareResp, err := ts.Client().Get(ts.URL + "/share/pjob")
+	if err != nil {
+		t.Fatal(err)
+	}
+	shareBody, _ := io.ReadAll(shareResp.Body)
+	shareResp.Body.Close()
+	shareHTML := string(shareBody)
+	for _, want := range []string{
+		"<title>齐天大圣 18/2/11 高光时刻 · DotaMoment</title>",
+		`property="og:image" content="https://dotamoment.example.com/api/jobs/pjob/poster"`,
+		`property="og:url" content="https://dotamoment.example.com/share/pjob"`,
+		`property="og:type" content="video.other"`,
+	} {
+		if !strings.Contains(shareHTML, want) {
+			t.Fatalf("/share/pjob 缺少 %q\n实际 HTML:\n%s", want, shareHTML)
+		}
+	}
+}
+
+func TestS3StorageEndToEndAttemptScopedCleanupAndDelete(t *testing.T) {
+	var (
+		mu       sync.Mutex
+		objects  = make(map[string][]byte)
+		putHook  func(key string)
+		delCalls []string
+	)
+	mockS3 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		key := strings.TrimPrefix(r.URL.Path, "/mybucket/")
+		switch r.Method {
+		case http.MethodPut:
+			data, _ := io.ReadAll(r.Body)
+			mu.Lock()
+			objects[key] = data
+			hook := putHook
+			mu.Unlock()
+			if hook != nil {
+				hook(key)
+			}
+			w.WriteHeader(http.StatusOK)
+		case http.MethodDelete:
+			mu.Lock()
+			delete(objects, key)
+			delCalls = append(delCalls, key)
+			mu.Unlock()
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			w.WriteHeader(http.StatusMethodNotAllowed)
+		}
+	}))
+	t.Cleanup(mockS3.Close)
+
+	s3Cfg := storage.S3Config{
+		Endpoint:        mockS3.URL,
+		Region:          "cn-hangzhou",
+		Bucket:          "mybucket",
+		AccessKeyID:     "AKTEST",
+		SecretAccessKey: "SKTEST",
+		PathStyle:       true,
+		PresignTTL:      time.Hour,
+		HTTPClient:      mockS3.Client(),
+	}
+	s3Prov, err := storage.NewS3(s3Cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	store := newTestStore(t)
+	srv := NewServer(store, func() []byte { return []byte("<!doctype html><title>DotaMoment</title>") })
+	srv.Storage = s3Prov
+	srv.StorageConfig = storage.Config{Backend: storage.BackendS3, PresignTTL: time.Hour, S3: s3Cfg}
+	ts := httptest.NewServer(srv.Handler())
+	t.Cleanup(ts.Close)
+
+	// 1) 正常 S3 上传 video + poster -> 尝试隔离键 outputs/{id}-r0.mp4/.jpg，无本地副本
+	if _, err := store.Create("s3ok", 10, 20, ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SetReadyToRender("s3ok", &analyzer.Highlights{MatchID: 10, Clips: []analyzer.Clip{{ID: "c1"}}}, store.DemPath(10)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.ClaimNextWithWorkerID("gpu-1"); err != nil {
+		t.Fatal(err)
+	}
+
+	uploadDone := func(jobID, workerID string) *http.Response {
+		var buf bytes.Buffer
+		mw := multipart.NewWriter(&buf)
+		_ = mw.WriteField("status", "done")
+		vf, _ := mw.CreateFormFile("video", "v.mp4")
+		_, _ = vf.Write([]byte("video-bytes"))
+		pf, _ := mw.CreateFormFile("poster", "p.jpg")
+		_, _ = pf.Write([]byte("poster-bytes"))
+		mw.Close()
+		req, _ := http.NewRequest(http.MethodPost, ts.URL+"/api/worker/jobs/"+jobID+"/result", &buf)
+		req.Header.Set("Content-Type", mw.FormDataContentType())
+		req.Header.Set("X-Worker-ID", workerID)
+		resp, err := ts.Client().Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return resp
+	}
+
+	resp := uploadDone("s3ok", "gpu-1")
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("S3 上传应 200，实际 %d", resp.StatusCode)
+	}
+	mu.Lock()
+	_, hasVid := objects["outputs/s3ok-r0.mp4"]
+	_, hasPos := objects["outputs/s3ok-r0.jpg"]
+	mu.Unlock()
+	if !hasVid || !hasPos {
+		t.Fatalf("S3 缺少尝试隔离键对象: vid=%v pos=%v", hasVid, hasPos)
+	}
+	if _, err := os.Stat(store.VideoPath("s3ok")); !os.IsNotExist(err) {
+		t.Fatalf("默认 KeepLocalCopy=false 不应保留本地 mp4")
+	}
+
+	// 2) 预签名模式 GET /video 与 /poster 返回 302 跳转 + SigV4 参数
+	noRedirClient := &http.Client{
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+	for _, ep := range []string{"/api/jobs/s3ok/video", "/api/jobs/s3ok/poster"} {
+		r, err := noRedirClient.Get(ts.URL + ep)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.Body.Close()
+		if r.StatusCode != http.StatusFound {
+			t.Fatalf("%s S3 模式应返回 302，实际 %d", ep, r.StatusCode)
+		}
+		loc := r.Header.Get("Location")
+		if !strings.Contains(loc, "X-Amz-Signature=") {
+			t.Fatalf("%s 302 Location 缺少预签名参数: %q", ep, loc)
+		}
+		if r.Header.Get("Cache-Control") != "private, max-age=300" {
+			t.Fatalf("%s Cache-Control 不符: %q", ep, r.Header.Get("Cache-Control"))
+		}
+	}
+
+	// 2b) 固定 CDN 域名模式：GET /api/jobs/{id} 与 GET /api/jobs 直接返回 CDN URL（避免前端缓存过期预签名）
+	cdnCfg := s3Cfg
+	cdnCfg.PublicBaseURL = "https://cdn.dotamoment.example.com"
+	cdnProv, err := storage.NewS3(cdnCfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv.Storage = cdnProv
+	srv.StorageConfig = storage.Config{Backend: storage.BackendS3, PresignTTL: time.Hour, S3: cdnCfg}
+	cdnResp, cdnBody := doJSON(t, ts, http.MethodGet, "/api/jobs/s3ok", nil)
+	if cdnResp.StatusCode != http.StatusOK {
+		t.Fatalf("CDN 模式 GET /api/jobs/s3ok 应 200，实际 %d", cdnResp.StatusCode)
+	}
+	if cdnBody["video_url"] != "https://cdn.dotamoment.example.com/outputs/s3ok-r0.mp4" ||
+		cdnBody["poster_url"] != "https://cdn.dotamoment.example.com/outputs/s3ok-r0.jpg" {
+		t.Fatalf("CDN 模式媒体直链不符: video=%v poster=%v", cdnBody["video_url"], cdnBody["poster_url"])
+	}
+	// 恢复预签名 provider 继续测试 DELETE 与 409 清理
+	srv.Storage = s3Prov
+	srv.StorageConfig = storage.Config{Backend: storage.BackendS3, PresignTTL: time.Hour, S3: s3Cfg}
+
+	// 3) DELETE /api/jobs/s3ok 联动删除 S3 对象
+	delReq, _ := http.NewRequest(http.MethodDelete, ts.URL+"/api/jobs/s3ok", nil)
+	delResp, err := ts.Client().Do(delReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	delResp.Body.Close()
+	if delResp.StatusCode != http.StatusOK {
+		t.Fatalf("DELETE s3ok 应 200，实际 %d", delResp.StatusCode)
+	}
+	mu.Lock()
+	_, stillVid := objects["outputs/s3ok-r0.mp4"]
+	_, stillPos := objects["outputs/s3ok-r0.jpg"]
+	mu.Unlock()
+	if stillVid || stillPos {
+		t.Fatalf("DELETE 后 S3 对象应被删除: vid=%v pos=%v", stillVid, stillPos)
+	}
+
+	// 4) 模拟 S3 上传期间任务被 Reaper 重排并由 gpu-2 接管 -> 旧 worker-1 收到 409 且自动清理 r0 孤儿对象
+	if _, err := store.Create("s3race", 11, 22, ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SetReadyToRender("s3race", &analyzer.Highlights{MatchID: 11, Clips: []analyzer.Clip{{ID: "c1"}}}, store.DemPath(11)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.ClaimNextWithWorkerID("gpu-1"); err != nil {
+		t.Fatal(err)
+	}
+
+	var triggered atomic.Bool
+	mu.Lock()
+	putHook = func(key string) {
+		if key == "outputs/s3race-r0.mp4" && triggered.CompareAndSwap(false, true) {
+			// 此时 handleResult 绝不能持有 finishMu，否则这里 ReapStale 拿 finishMu 会死锁！
+			srv.FinishMutex().Lock()
+			_, _ = store.db.Exec(`UPDATE jobs SET updated_at = 1 WHERE id = 's3race'`)
+			_, _ = store.ReapStale(time.Now(), time.Second, time.Hour, 1)
+			srv.FinishMutex().Unlock()
+			_, _ = store.ClaimNextWithWorkerID("gpu-2")
+		}
+	}
+	mu.Unlock()
+
+	raceResp := uploadDone("s3race", "gpu-1")
+	raceResp.Body.Close()
+	if raceResp.StatusCode != http.StatusConflict {
+		t.Fatalf("上传期间被重排接管后旧 worker 应收到 409，实际 %d", raceResp.StatusCode)
+	}
+	mu.Lock()
+	_, orphanVid := objects["outputs/s3race-r0.mp4"]
+	_, orphanPos := objects["outputs/s3race-r0.jpg"]
+	mu.Unlock()
+	if orphanVid || orphanPos {
+		t.Fatalf("409 拒绝后应自动清理本次上传的 r0 S3 孤儿对象: vid=%v pos=%v", orphanVid, orphanPos)
+	}
+}
+
+func TestMaxInFlightPerIPConcurrencyAndReuse(t *testing.T) {
+	srv, ts, _ := newTestServer(t)
+	blockAnalysis(t, srv)
+	srv.MaxInFlightPerIP = 2
+	srv.TrustProxyHeaders = true
+
+	// 并发提交 6 个不同 match_id 的任务（同一 X-Forwarded-For）：严格仅 2 个 200，其余 4 个 429
+	const total = 6
+	codes := make(chan int, total)
+	var wg sync.WaitGroup
+	for i := 0; i < total; i++ {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			payload, _ := json.Marshal(map[string]any{"match_id": 5000 + idx, "steam32_id": 100})
+			req, _ := http.NewRequest(http.MethodPost, ts.URL+"/api/jobs", bytes.NewReader(payload))
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("X-Forwarded-For", "203.0.113.10")
+			resp, err := ts.Client().Do(req)
+			if err != nil {
+				codes <- 0
+				return
+			}
+			resp.Body.Close()
+			codes <- resp.StatusCode
+		}(i)
+	}
+	wg.Wait()
+	close(codes)
+
+	var okCount, limitCount int
+	for c := range codes {
+		switch c {
+		case http.StatusOK:
+			okCount++
+		case http.StatusTooManyRequests:
+			limitCount++
+		default:
+			t.Fatalf("意外状态码: %d", c)
+		}
+	}
+	if okCount != 2 || limitCount != total-2 {
+		t.Fatalf("并发单 IP 在途上限应为 2 个 200 + %d 个 429，实际 ok=%d 429=%d", total-2, okCount, limitCount)
+	}
+
+	// force=true 在满额时也必须被 429 拦截
+	forcePayload, _ := json.Marshal(map[string]any{"match_id": 9999, "steam32_id": 100, "force": true})
+	fReq, _ := http.NewRequest(http.MethodPost, ts.URL+"/api/jobs", bytes.NewReader(forcePayload))
+	fReq.Header.Set("Content-Type", "application/json")
+	fReq.Header.Set("X-Forwarded-For", "203.0.113.10")
+	fResp, err := ts.Client().Do(fReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fResp.Body.Close()
+	if fResp.StatusCode != http.StatusTooManyRequests {
+		t.Fatalf("满额时 force=true 应返回 429，实际 %d", fResp.StatusCode)
+	}
+
+	// 命中已有任务复用（force=false）不应被在途上限拦截
+	jobsList, _ := srv.Store.List(10)
+	reusePayload, _ := json.Marshal(map[string]any{"match_id": jobsList[0].MatchID, "steam32_id": 100})
+	rReq, _ := http.NewRequest(http.MethodPost, ts.URL+"/api/jobs", bytes.NewReader(reusePayload))
+	rReq.Header.Set("Content-Type", "application/json")
+	rReq.Header.Set("X-Forwarded-For", "203.0.113.10")
+	rResp, err := ts.Client().Do(rReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rBody map[string]any
+	_ = json.NewDecoder(rResp.Body).Decode(&rBody)
+	rResp.Body.Close()
+	if rResp.StatusCode != http.StatusOK || rBody["reused"] != true {
+		t.Fatalf("满额时复用已有任务仍应返回 200 reused=true，实际 %d %v", rResp.StatusCode, rBody)
+	}
+}
+
+func TestStrictWorkerOwnershipAPIAndConsecutiveFailureAlert(t *testing.T) {
+	var (
+		mu     sync.Mutex
+		events []string
+	)
+	webhook := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&body); err == nil {
+			if ev, ok := body["event"].(string); ok {
+				mu.Lock()
+				events = append(events, ev)
+				mu.Unlock()
+			}
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	t.Cleanup(webhook.Close)
+
+	store := newTestStore(t)
+	srv := NewServer(store, func() []byte { return []byte("ok") })
+	srv.Alerter = obs.NewAlerter(obs.AlertConfig{
+		WebhookURL:          webhook.URL,
+		Format:              obs.AlertFormatGeneric,
+		Cooldown:            0,
+		ConsecutiveFailures: 2,
+		Timeout:             2 * time.Second,
+	})
+	ts := httptest.NewServer(srv.Handler())
+	t.Cleanup(ts.Close)
+
+	seedNamed := func(id, workerID string) {
+		if _, err := store.Create(id, 1, 2, ""); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.SetReadyToRender(id, &analyzer.Highlights{MatchID: 1, Clips: []analyzer.Clip{{ID: "c1"}}}, store.DemPath(1)); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := store.ClaimNextWithWorkerID(workerID); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	seedNamed("own1", "gpu-a")
+
+	// 错名 worker 与无头 worker 心跳/上报一律 409
+	for _, bad := range []string{"gpu-b", ""} {
+		hbReq, _ := http.NewRequest(http.MethodPost, ts.URL+"/api/worker/jobs/own1/heartbeat", strings.NewReader(`{"stage":"encoding","progress":50}`))
+		hbReq.Header.Set("Content-Type", "application/json")
+		if bad != "" {
+			hbReq.Header.Set("X-Worker-ID", bad)
+		}
+		hbResp, err := ts.Client().Do(hbReq)
+		if err != nil {
+			t.Fatal(err)
+		}
+		hbResp.Body.Close()
+		if hbResp.StatusCode != http.StatusConflict {
+			t.Fatalf("worker=%q 心跳应返回 409，实际 %d", bad, hbResp.StatusCode)
+		}
+
+		resReq, _ := http.NewRequest(http.MethodPost, ts.URL+"/api/worker/jobs/own1/result", strings.NewReader("status=failed&reason=hijack"))
+		resReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		if bad != "" {
+			resReq.Header.Set("X-Worker-ID", bad)
+		}
+		resResp, err := ts.Client().Do(resReq)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resResp.Body.Close()
+		if resResp.StatusCode != http.StatusConflict {
+			t.Fatalf("worker=%q result 应返回 409，实际 %d", bad, resResp.StatusCode)
+		}
+	}
+
+	// 归属 worker 连续失败 2 次 -> 第 2 次触发 consecutive_render_failures 告警
+	postFail := func(id, wid string) {
+		req, _ := http.NewRequest(http.MethodPost, ts.URL+"/api/worker/jobs/"+id+"/result", strings.NewReader("status=failed&reason=gpu_oom"))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		req.Header.Set("X-Worker-ID", wid)
+		resp, err := ts.Client().Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("fail 上报应 200，实际 %d", resp.StatusCode)
+		}
+	}
+
+	postFail("own1", "gpu-a")
+	srv.Alerter.Wait()
+	mu.Lock()
+	if len(events) != 0 {
+		mu.Unlock()
+		t.Fatalf("第 1 次失败不应触发告警（阈值 2），实际 %v", events)
+	}
+	mu.Unlock()
+
+	seedNamed("own2", "gpu-a")
+	postFail("own2", "gpu-a")
+	srv.Alerter.Wait()
+	mu.Lock()
+	if len(events) != 1 || events[0] != "consecutive_render_failures" {
+		mu.Unlock()
+		t.Fatalf("第 2 次连续失败应触发 consecutive_render_failures，实际 %v", events)
+	}
+	mu.Unlock()
+}
+
+func TestRecentMatchesRateLimit429AndStaleCacheHeader(t *testing.T) {
+	srv, ts, _ := newTestServer(t)
+
+	var return429 atomic.Bool
+	od := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if return429.Load() {
+			w.WriteHeader(http.StatusTooManyRequests)
+			_, _ = w.Write([]byte(`{"error":"rate limit"}`))
+			return
+		}
+		_ = json.NewEncoder(w).Encode([]map[string]any{
+			{"match_id": 777777, "player_slot": 0, "radiant_win": true, "hero_id": 114, "kills": 10, "deaths": 1, "assists": 5, "duration": 1800, "start_time": time.Now().Unix()},
+		})
+	}))
+	t.Cleanup(od.Close)
+
+	cache, err := replay.OpenCache(filepath.Join(t.TempDir(), "od_cache.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { cache.Close() })
+
+	odClient := &replay.Client{BaseURL: od.URL + "/api", HTTP: od.Client()}
+	odClient.SetCache(cache)
+	srv.OpenDota = odClient
+
+	// 1) 无缓存且上游 429 -> API 返回 429 Too Many Requests
+	return429.Store(true)
+	resp, _ := doJSON(t, ts, http.MethodGet, "/api/players/10001/recent-matches", nil)
+	if resp.StatusCode != http.StatusTooManyRequests {
+		t.Fatalf("OpenDota 429 应映射为 429，实际 %d", resp.StatusCode)
+	}
+
+	// 2) 写入一条已过期但在 30 分钟宽限期内的 SQLite 缓存 -> 上游 429 时降级返回 200 + X-Cache-Stale: true
+	stalePayload, _ := json.Marshal([]replay.RecentMatch{{MatchID: 888888, HeroID: 114, HeroCN: "齐天大圣", Win: true}})
+	if err := cache.Set("recent:10002", stalePayload, time.Now().Add(-5*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	staleResp, err := ts.Client().Get(ts.URL + "/api/players/10002/recent-matches")
+	if err != nil {
+		t.Fatal(err)
+	}
+	staleResp.Body.Close()
+	if staleResp.StatusCode != http.StatusOK || staleResp.Header.Get("X-Cache-Stale") != "true" {
+		t.Fatalf("陈旧缓存降级应返回 200 + X-Cache-Stale: true，实际 status=%d header=%q",
+			staleResp.StatusCode, staleResp.Header.Get("X-Cache-Stale"))
+	}
+}
+
+func TestAnalyzeExitsCleanlyOnErrNotAnalyzing(t *testing.T) {
+	srv, _, store := newTestServer(t)
+
+	const matchID, steam32 = int64(66666), int64(77777)
+	demPath := store.DemPath(matchID)
+	demData := append([]byte(replay.DemMagic), bytes.Repeat([]byte{0x11}, 256)...)
+	if err := os.WriteFile(demPath, demData, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(demPath+".url", []byte("http://replay.test/66666.dem.bz2"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := store.Create("reaped_an", matchID, steam32, ""); err != nil {
+		t.Fatal(err)
+	}
+
+	// 在 parseFile 期间模拟 Reaper 判定超时并将任务置为 failed
+	srv.parseFile = func(path string, opts analyzer.Options) (*analyzer.Highlights, error) {
+		_, _ = store.db.Exec(`UPDATE jobs SET updated_at = 1 WHERE id = 'reaped_an'`)
+		_, _ = store.ReapStale(time.Now(), time.Hour, time.Second, 1)
+		return &analyzer.Highlights{
+			MatchID: matchID, Steam32ID: steam32, HeroName: "npc_dota_hero_axe",
+			Clips: []analyzer.Clip{{ID: "clip-1", Label: "三杀"}},
+		}, nil
+	}
+
+	srv.analyze("reaped_an", matchID, steam32, nil)
+
+	got, err := store.Get("reaped_an")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Status != StatusFailed || got.Error != "回放拉取或解析超时，请重试" {
+		t.Fatalf("迟到的 analyze 不得覆盖 Reaper 判超时的状态或错误信息，实际: %+v", got)
 	}
 }

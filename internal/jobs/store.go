@@ -2,6 +2,7 @@
 package jobs
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -49,6 +50,12 @@ var ErrNotRendering = errors.New("job is not rendering")
 
 // ErrJobActive 表示任务仍在 analyzing/rendering 中，不允许删除。
 var ErrJobActive = errors.New("job is in flight")
+
+// ErrNotAnalyzing 表示任务已离开 analyzing 状态（例如已被 Reaper 判超时），不允许回写分析结果。
+var ErrNotAnalyzing = errors.New("job is not analyzing")
+
+// ErrWorkerMismatch 表示任务租约归属其他 Worker，拒绝跨 Worker 心跳或结果上报。
+var ErrWorkerMismatch = errors.New("job owned by another worker")
 
 // CustomClipReq 是用户手动指定的回放时间段（游戏内秒数）。
 type CustomClipReq struct {
@@ -183,9 +190,23 @@ type Job struct {
 	Error         string               `json:"error,omitempty"`
 	Highlights    *analyzer.Highlights `json:"highlights,omitempty"`
 	VideoURL      string               `json:"video_url,omitempty"`
+	PosterURL     string               `json:"poster_url,omitempty"`
+	RetryCount    int                  `json:"retry_count,omitempty"`
+	WorkerID      string               `json:"worker_id,omitempty"`
+	ClientIP      string               `json:"-"`
+	VideoKey      string               `json:"-"`
+	PosterKey     string               `json:"-"`
 	ReplayPath    string               `json:"-"`
 	CreatedAt     time.Time            `json:"created_at"`
 	UpdatedAt     time.Time            `json:"updated_at"`
+}
+
+// ReapReport 记录一次超时租约扫描的回收结果。
+type ReapReport struct {
+	RenderRequeued int
+	RenderFailed   int
+	AnalyzeFailed  int
+	FailedJobIDs   []string
 }
 
 // WorkerRenderOptions 返回任务对应的 worker 渲染选项。
@@ -235,6 +256,17 @@ func Open(dataDir string) (*Store, error) {
 // Close 关闭数据库。
 func (s *Store) Close() error { return s.db.Close() }
 
+// Ping 探测 SQLite 数据库连通性，供 /healthz 与 /readyz 使用。
+func (s *Store) Ping(ctx context.Context) error {
+	if s == nil || s.db == nil {
+		return errors.New("store not initialized")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return s.db.PingContext(ctx)
+}
+
 // DataDir 返回数据根目录。
 func (s *Store) DataDir() string { return s.dataDir }
 
@@ -255,6 +287,11 @@ func (s *Store) DemPath(matchID int64) string {
 // VideoPath 返回某任务的成片路径。
 func (s *Store) VideoPath(jobID string) string {
 	return filepath.Join(s.OutputDir(), jobID+".mp4")
+}
+
+// PosterPath 返回某任务的成片封面帧路径。
+func (s *Store) PosterPath(jobID string) string {
+	return filepath.Join(s.OutputDir(), jobID+".jpg")
 }
 
 func (s *Store) migrate() error {
@@ -290,6 +327,11 @@ CREATE INDEX IF NOT EXISTS idx_jobs_created ON jobs(created_at DESC);
 		{"template_id", `ALTER TABLE jobs ADD COLUMN template_id TEXT NOT NULL DEFAULT 'esports-clean-16x9'`},
 		{"priority", `ALTER TABLE jobs ADD COLUMN priority INTEGER NOT NULL DEFAULT 0`},
 		{"options_json", `ALTER TABLE jobs ADD COLUMN options_json TEXT NOT NULL DEFAULT ''`},
+		{"retry_count", `ALTER TABLE jobs ADD COLUMN retry_count INTEGER NOT NULL DEFAULT 0`},
+		{"worker_id", `ALTER TABLE jobs ADD COLUMN worker_id TEXT NOT NULL DEFAULT ''`},
+		{"client_ip", `ALTER TABLE jobs ADD COLUMN client_ip TEXT NOT NULL DEFAULT ''`},
+		{"video_key", `ALTER TABLE jobs ADD COLUMN video_key TEXT NOT NULL DEFAULT ''`},
+		{"poster_key", `ALTER TABLE jobs ADD COLUMN poster_key TEXT NOT NULL DEFAULT ''`},
 	}
 	for _, m := range migrations {
 		has, err := s.hasColumn("jobs", m.column)
@@ -305,6 +347,9 @@ CREATE INDEX IF NOT EXISTS idx_jobs_created ON jobs(created_at DESC);
 
 	if _, err := s.db.Exec(`CREATE INDEX IF NOT EXISTS idx_jobs_queue ON jobs(status, priority DESC, created_at ASC)`); err != nil {
 		return fmt.Errorf("创建队列索引失败: %w", err)
+	}
+	if _, err := s.db.Exec(`CREATE INDEX IF NOT EXISTS idx_jobs_client_ip ON jobs(client_ip, status)`); err != nil {
+		return fmt.Errorf("创建 IP 在途索引失败: %w", err)
 	}
 	return nil
 }
@@ -341,6 +386,11 @@ func (s *Store) Create(id string, matchID, steam32ID int64, templateID string) (
 
 // CreateWithOptions 新建一条带优先级和渲染选项的 analyzing 任务。
 func (s *Store) CreateWithOptions(id string, matchID, steam32ID int64, templateID string, priority int, opts *RenderOptions) (*Job, error) {
+	return s.CreateWithOptionsAndIP(id, matchID, steam32ID, templateID, priority, opts, "")
+}
+
+// CreateWithOptionsAndIP 新建一条带优先级、渲染选项与来源客户端 IP 的 analyzing 任务。
+func (s *Store) CreateWithOptionsAndIP(id string, matchID, steam32ID int64, templateID string, priority int, opts *RenderOptions, clientIP string) (*Job, error) {
 	if templateID == "" {
 		templateID = DefaultTemplateID
 	}
@@ -351,12 +401,40 @@ func (s *Store) CreateWithOptions(id string, matchID, steam32ID int64, templateI
 	}
 	now := time.Now().Unix()
 	if _, err := s.db.Exec(
-		`INSERT INTO jobs (id, match_id, steam32_id, template_id, priority, options_json, status, stage, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		id, matchID, steam32ID, templateID, priority, string(optRaw), StatusAnalyzing, "queued", now, now,
+		`INSERT INTO jobs (id, match_id, steam32_id, template_id, priority, options_json, status, stage, client_ip, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		id, matchID, steam32ID, templateID, priority, string(optRaw), StatusAnalyzing, "queued", strings.TrimSpace(clientIP), now, now,
 	); err != nil {
 		return nil, err
 	}
 	return s.Get(id)
+}
+
+// CountInFlightByIP 统计指定客户端 IP 当前在途（analyzing/ready_to_render/rendering）任务数。
+func (s *Store) CountInFlightByIP(clientIP string) (int, error) {
+	ip := strings.TrimSpace(clientIP)
+	if ip == "" {
+		return 0, nil
+	}
+	var count int
+	err := s.db.QueryRow(
+		`SELECT COUNT(*) FROM jobs WHERE client_ip = ? AND status IN (?, ?, ?)`,
+		ip, StatusAnalyzing, StatusReadyToRender, StatusRendering,
+	).Scan(&count)
+	return count, err
+}
+
+// QueueStats 返回当前队列排队深度（analyzing/ready_to_render）与全部在途任务数（含 rendering）。
+func (s *Store) QueueStats() (queueDepth int, inflightJobs int, err error) {
+	err = s.db.QueryRow(
+		`SELECT
+			COALESCE(SUM(CASE WHEN status IN (?, ?) THEN 1 ELSE 0 END), 0),
+			COALESCE(SUM(CASE WHEN status IN (?, ?, ?) THEN 1 ELSE 0 END), 0)
+		FROM jobs WHERE status IN (?, ?, ?)`,
+		StatusAnalyzing, StatusReadyToRender,
+		StatusAnalyzing, StatusReadyToRender, StatusRendering,
+		StatusAnalyzing, StatusReadyToRender, StatusRendering,
+	).Scan(&queueDepth, &inflightJobs)
+	return queueDepth, inflightJobs, err
 }
 
 // SetPriority 更新指定任务的队列优先级。
@@ -371,7 +449,7 @@ func (s *Store) SetPriority(id string, priority int) error {
 	return nil
 }
 
-const jobColumns = `id, match_id, steam32_id, template_id, priority, options_json, status, stage, progress, error, highlights, replay_path, created_at, updated_at`
+const jobColumns = `id, match_id, steam32_id, template_id, priority, options_json, status, stage, progress, error, highlights, replay_path, retry_count, worker_id, client_ip, video_key, poster_key, created_at, updated_at`
 
 func scanJob(sc interface{ Scan(...any) error }) (*Job, error) {
 	var (
@@ -382,7 +460,9 @@ func scanJob(sc interface{ Scan(...any) error }) (*Job, error) {
 		updated     int64
 	)
 	if err := sc.Scan(&j.ID, &j.MatchID, &j.Steam32ID, &j.TemplateID, &j.Priority, &optionsJSON,
-		&j.Status, &j.Stage, &j.Progress, &j.Error, &highlights, &j.ReplayPath, &created, &updated); err != nil {
+		&j.Status, &j.Stage, &j.Progress, &j.Error, &highlights, &j.ReplayPath,
+		&j.RetryCount, &j.WorkerID, &j.ClientIP, &j.VideoKey, &j.PosterKey,
+		&created, &updated); err != nil {
 		return nil, err
 	}
 	j.CreatedAt = time.Unix(created, 0)
@@ -404,6 +484,9 @@ func scanJob(sc interface{ Scan(...any) error }) (*Job, error) {
 	}
 	if j.Status == StatusDone {
 		j.VideoURL = fmt.Sprintf("/api/jobs/%s/video", j.ID)
+		if j.PosterKey != "" {
+			j.PosterURL = fmt.Sprintf("/api/jobs/%s/poster", j.ID)
+		}
 	}
 	return &j, nil
 }
@@ -559,45 +642,54 @@ func (s *Store) ActiveResources() (*ActiveResources, error) {
 	return res, nil
 }
 
-// Delete 删除一条任务记录并清理对应成片文件。
+// Delete 删除一条任务记录并清理对应本地成片与封面文件。
 // 任务不存在返回 ErrNotFound；仍处于 analyzing/rendering 时返回 ErrJobActive。
 func (s *Store) Delete(id string) error {
+	_, _, err := s.DeleteReturningMedia(id)
+	return err
+}
+
+// DeleteReturningMedia 删除任务记录、清理本地成片与封面文件，并返回已持久化的对象存储键（video_key/poster_key）。
+func (s *Store) DeleteReturningMedia(id string) (videoKey, posterKey string, err error) {
 	tx, err := s.db.Begin()
 	if err != nil {
-		return err
+		return "", "", err
 	}
 	defer tx.Rollback()
 
 	var status string
-	err = tx.QueryRow(`SELECT status FROM jobs WHERE id = ?`, id).Scan(&status)
+	err = tx.QueryRow(`SELECT status, video_key, poster_key FROM jobs WHERE id = ?`, id).Scan(&status, &videoKey, &posterKey)
 	if errors.Is(err, sql.ErrNoRows) {
-		return ErrNotFound
+		return "", "", ErrNotFound
 	}
 	if err != nil {
-		return err
+		return "", "", err
 	}
 	if status == StatusAnalyzing || status == StatusRendering {
-		return ErrJobActive
+		return "", "", ErrJobActive
 	}
 	res, err := tx.Exec(`DELETE FROM jobs WHERE id = ? AND status NOT IN (?, ?)`,
 		id, StatusAnalyzing, StatusRendering)
 	if err != nil {
-		return err
+		return "", "", err
 	}
 	if n, _ := res.RowsAffected(); n != 1 {
-		return ErrJobActive
+		return "", "", ErrJobActive
 	}
 	if err := tx.Commit(); err != nil {
-		return err
+		return "", "", err
 	}
 	if err := os.Remove(s.VideoPath(id)); err != nil && !os.IsNotExist(err) {
-		return fmt.Errorf("清理成片失败: %w", err)
+		return videoKey, posterKey, fmt.Errorf("清理成片失败: %w", err)
 	}
-	return nil
+	if err := os.Remove(s.PosterPath(id)); err != nil && !os.IsNotExist(err) {
+		return videoKey, posterKey, fmt.Errorf("清理封面失败: %w", err)
+	}
+	return videoKey, posterKey, nil
 }
 
 // RecoverInFlight 在控制面启动时收口上次进程遗留的在途任务：
-//   - rendering：重置为 ready_to_render（stage=requeued_after_restart, progress=0），Worker 可自动续跑；
+//   - rendering：重置为 ready_to_render（stage=requeued_after_restart, progress=0, worker_id=”），Worker 可自动续跑；
 //   - analyzing：标记 failed（分析过程无法续跑，只能由用户重试）。
 func (s *Store) RecoverInFlight() (requeued int, failed int, err error) {
 	tx, err := s.db.Begin()
@@ -607,7 +699,7 @@ func (s *Store) RecoverInFlight() (requeued int, failed int, err error) {
 	defer tx.Rollback()
 	now := time.Now().Unix()
 
-	res, err := tx.Exec(`UPDATE jobs SET status = ?, stage = ?, progress = 0, updated_at = ? WHERE status = ?`,
+	res, err := tx.Exec(`UPDATE jobs SET status = ?, stage = ?, progress = 0, worker_id = '', updated_at = ? WHERE status = ?`,
 		StatusReadyToRender, "requeued_after_restart", now, StatusRendering)
 	if err != nil {
 		return 0, 0, err
@@ -660,72 +752,125 @@ func (s *Store) List(limit int) ([]*Job, error) {
 	return out, nil
 }
 
-// SetStage 更新阶段/进度（不改变状态）。
+// SetStage 更新分析阶段/进度（仅在 status = 'analyzing' 时生效，避免覆盖已超时任务）。
 func (s *Store) SetStage(id, stage string, progress int) error {
-	_, err := s.db.Exec(`UPDATE jobs SET stage = ?, progress = ?, updated_at = ? WHERE id = ?`,
-		stage, clampPct(progress), time.Now().Unix(), id)
-	return err
+	res, err := s.db.Exec(`UPDATE jobs SET stage = ?, progress = ?, updated_at = ? WHERE id = ? AND status = ?`,
+		stage, clampPct(progress), time.Now().Unix(), id, StatusAnalyzing)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 1 {
+		return nil
+	}
+	return s.requireAnalyzing(id)
 }
 
-// SetError 把任务置为 failed 并记录原因。
+// SetError 把 analyzing 任务置为 failed 并记录原因（不覆盖已超时/已流转任务）。
 func (s *Store) SetError(id, reason string) error {
-	_, err := s.db.Exec(`UPDATE jobs SET status = ?, error = ?, updated_at = ? WHERE id = ?`,
-		StatusFailed, reason, time.Now().Unix(), id)
-	return err
+	res, err := s.db.Exec(`UPDATE jobs SET status = ?, error = ?, updated_at = ? WHERE id = ? AND status = ?`,
+		StatusFailed, reason, time.Now().Unix(), id, StatusAnalyzing)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 1 {
+		return nil
+	}
+	return s.requireAnalyzing(id)
 }
 
-// SetReadyToRender 保存高光并把任务置为 ready_to_render。
+// SetReadyToRender 保存高光并把 analyzing 任务置为 ready_to_render（不覆盖已超时任务）。
 func (s *Store) SetReadyToRender(id string, h *analyzer.Highlights, replayPath string) error {
 	raw, err := json.Marshal(h)
 	if err != nil {
 		return err
 	}
-	_, err = s.db.Exec(`UPDATE jobs SET status = ?, stage = ?, progress = 100, highlights = ?, replay_path = ?, updated_at = ? WHERE id = ?`,
-		StatusReadyToRender, "highlights_ready", string(raw), replayPath, time.Now().Unix(), id)
-	return err
-}
-
-// UpdateWorker 记录渲染进度。
-//
-// 只接受 rendering 状态：任务不存在返回 ErrNotFound（心跳打错 job_id 不能被静默当成成功），
-// 任务未领取或已终态返回 ErrNotRendering（迟到的心跳不能把 done/failed 覆写回 rendering）。
-func (s *Store) UpdateWorker(id, stage string, progress int) error {
-	res, err := s.db.Exec(`UPDATE jobs SET stage = ?, progress = ?, updated_at = ?
-		WHERE id = ? AND status = ?`,
-		stage, clampPct(progress), time.Now().Unix(), id, StatusRendering)
+	res, err := s.db.Exec(`UPDATE jobs SET status = ?, stage = ?, progress = 100, highlights = ?, replay_path = ?, updated_at = ? WHERE id = ? AND status = ?`,
+		StatusReadyToRender, "highlights_ready", string(raw), replayPath, time.Now().Unix(), id, StatusAnalyzing)
 	if err != nil {
 		return err
 	}
 	if n, _ := res.RowsAffected(); n == 1 {
 		return nil
 	}
-	return s.requireLive(id)
+	return s.requireAnalyzing(id)
 }
 
-// requireLive 在 UPDATE 未命中时区分「任务不存在」与「任务不是 rendering」。
-func (s *Store) requireLive(id string) error {
-	if _, err := s.Get(id); err != nil {
-		if errors.Is(err, ErrNotFound) {
-			return ErrNotFound
-		}
+func (s *Store) requireAnalyzing(id string) error {
+	var status string
+	err := s.db.QueryRow(`SELECT status FROM jobs WHERE id = ?`, id).Scan(&status)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrNotFound
+	}
+	if err != nil {
 		return err
+	}
+	return ErrNotAnalyzing
+}
+
+// UpdateWorker 记录渲染进度（兼容无 WorkerID 场景，委托给 UpdateWorkerWithID）。
+//
+// 只接受 rendering 状态：任务不存在返回 ErrNotFound，任务未领取或已终态返回 ErrNotRendering，
+// 若任务已绑定具名 worker_id 则返回 ErrWorkerMismatch。
+func (s *Store) UpdateWorker(id, stage string, progress int) error {
+	return s.UpdateWorkerWithID(id, "", stage, progress)
+}
+
+// UpdateWorkerWithID 带严格 Worker 租约归属校验地更新渲染阶段与心跳时间戳。
+// 仅当任务处于 rendering 且（cur.WorkerID == "" 或 cur.WorkerID == workerID）时允许更新。
+func (s *Store) UpdateWorkerWithID(id, workerID, stage string, progress int) error {
+	res, err := s.db.Exec(`UPDATE jobs SET stage = ?, progress = ?, updated_at = ?
+		WHERE id = ? AND status = ? AND (worker_id = '' OR worker_id = ?)`,
+		stage, clampPct(progress), time.Now().Unix(), id, StatusRendering, workerID)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 1 {
+		return nil
+	}
+	return s.requireRenderingOwner(id, workerID)
+}
+
+// requireRenderingOwner 在 UPDATE 未命中时精确区分 ErrNotFound / ErrNotRendering / ErrWorkerMismatch。
+func (s *Store) requireRenderingOwner(id, workerID string) error {
+	var status, owner string
+	err := s.db.QueryRow(`SELECT status, worker_id FROM jobs WHERE id = ?`, id).Scan(&status, &owner)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrNotFound
+	}
+	if err != nil {
+		return err
+	}
+	if status != StatusRendering {
+		return ErrNotRendering
+	}
+	if owner != "" && owner != workerID {
+		return ErrWorkerMismatch
 	}
 	return ErrNotRendering
 }
 
-// Finish 把 rendering 任务置为 done 或 failed；done 时同时写入成片路径。
-// 只接受 rendering 状态，避免重复上报或迟到上报覆盖已经落定的结果。
+// Finish 把 rendering 任务置为 done 或 failed（兼容无 WorkerID/无 poster 场景，委托给 FinishWithMedia）。
 func (s *Store) Finish(id, status, reason, videoPath string) error {
+	var videoKey string
+	if status == StatusDone && videoPath != "" {
+		videoKey = fmt.Sprintf("outputs/%s.mp4", id)
+	}
+	return s.FinishWithMedia(id, "", status, reason, videoKey, "")
+}
+
+// FinishWithMedia 带严格 Worker 归属校验地终结 rendering 任务，并持久化 video_key / poster_key。
+func (s *Store) FinishWithMedia(id, workerID, status, reason, videoKey, posterKey string) error {
 	var res sql.Result
 	var err error
 	now := time.Now().Unix()
 	if status == StatusDone {
-		res, err = s.db.Exec(`UPDATE jobs SET status = ?, stage = ?, progress = 100, error = '', updated_at = ?
-			WHERE id = ? AND status = ?`,
-			StatusDone, "rendered", now, id, StatusRendering)
+		res, err = s.db.Exec(`UPDATE jobs SET status = ?, stage = ?, progress = 100, error = '', video_key = ?, poster_key = ?, updated_at = ?
+			WHERE id = ? AND status = ? AND (worker_id = '' OR worker_id = ?)`,
+			StatusDone, "rendered", videoKey, posterKey, now, id, StatusRendering, workerID)
 	} else {
-		res, err = s.db.Exec(`UPDATE jobs SET status = ?, error = ?, updated_at = ? WHERE id = ? AND status = ?`,
-			StatusFailed, reason, now, id, StatusRendering)
+		res, err = s.db.Exec(`UPDATE jobs SET status = ?, error = ?, updated_at = ?
+			WHERE id = ? AND status = ? AND (worker_id = '' OR worker_id = ?)`,
+			StatusFailed, reason, now, id, StatusRendering, workerID)
 	}
 	if err != nil {
 		return err
@@ -733,12 +878,22 @@ func (s *Store) Finish(id, status, reason, videoPath string) error {
 	if n, _ := res.RowsAffected(); n == 1 {
 		return nil
 	}
-	return s.requireLive(id)
+	return s.requireRenderingOwner(id, workerID)
 }
 
-// ClaimNext 原子领取一个 ready_to_render 任务并置为 rendering。
+// ClaimNext 原子领取一个 ready_to_render 任务并置为 rendering（worker_id 为空串，兼容既有单测）。
 // 按 priority DESC, created_at ASC, rowid ASC 排序；无任务时返回 (nil, nil)。
 func (s *Store) ClaimNext() (*Job, error) {
+	return s.ClaimNextWithWorkerID("")
+}
+
+// ClaimNextByWorker 是 ClaimNextWithWorkerID 的规范别名。
+func (s *Store) ClaimNextByWorker(workerID string) (*Job, error) {
+	return s.ClaimNextWithWorkerID(workerID)
+}
+
+// ClaimNextWithWorkerID 原子领取一个 ready_to_render 任务并绑定 workerID 租约归属。
+func (s *Store) ClaimNextWithWorkerID(workerID string) (*Job, error) {
 	tx, err := s.db.Begin()
 	if err != nil {
 		return nil, err
@@ -753,8 +908,9 @@ func (s *Store) ClaimNext() (*Job, error) {
 	if err != nil {
 		return nil, err
 	}
-	res, err := tx.Exec(`UPDATE jobs SET status = ?, stage = ?, progress = ?, updated_at = ? WHERE id = ? AND status = ?`,
-		StatusRendering, "claimed", 0, time.Now().Unix(), j.ID, StatusReadyToRender)
+	now := time.Now().Unix()
+	res, err := tx.Exec(`UPDATE jobs SET status = ?, stage = ?, progress = ?, worker_id = ?, updated_at = ? WHERE id = ? AND status = ?`,
+		StatusRendering, "claimed", 0, workerID, now, j.ID, StatusReadyToRender)
 	if err != nil {
 		return nil, err
 	}
@@ -767,8 +923,128 @@ func (s *Store) ClaimNext() (*Job, error) {
 	j.Status = StatusRendering
 	j.Stage = "claimed"
 	j.Progress = 0
+	j.WorkerID = workerID
 	j.QueuePosition = 0
+	j.UpdatedAt = time.Unix(now, 0)
 	return j, nil
+}
+
+// ReapStale 在单个 SQLite 事务内回收超时失联的 rendering 与卡死的 analyzing 任务：
+//   - rendering 超过 renderTimeout 未心跳：retry_count < maxRetries 则重排为 ready_to_render（retry_count+1, worker_id=”），否则置为 failed；
+//   - analyzing 超过 analyzeTimeout 未更新：直接置为 failed。
+func (s *Store) ReapStale(now time.Time, renderTimeout, analyzeTimeout time.Duration, maxRetries int) (ReapReport, error) {
+	var rep ReapReport
+	if now.IsZero() {
+		now = time.Now()
+	}
+	if maxRetries < 0 {
+		maxRetries = 0
+	}
+
+	tx, err := s.db.Begin()
+	if err != nil {
+		return rep, err
+	}
+	defer tx.Rollback()
+
+	nowSec := now.Unix()
+
+	if renderTimeout > 0 {
+		cutoff := now.Add(-renderTimeout).Unix()
+		type staleRender struct {
+			id         string
+			retryCount int
+		}
+		rows, err := tx.Query(`SELECT id, retry_count FROM jobs WHERE status = ? AND updated_at <= ?`, StatusRendering, cutoff)
+		if err != nil {
+			return rep, err
+		}
+		var stale []staleRender
+		for rows.Next() {
+			var item staleRender
+			if err := rows.Scan(&item.id, &item.retryCount); err != nil {
+				rows.Close()
+				return rep, err
+			}
+			stale = append(stale, item)
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return rep, err
+		}
+		rows.Close()
+
+		for _, item := range stale {
+			if item.retryCount < maxRetries {
+				res, err := tx.Exec(
+					`UPDATE jobs SET status = ?, stage = ?, progress = 0, retry_count = retry_count + 1, worker_id = '', updated_at = ?
+					 WHERE id = ? AND status = ?`,
+					StatusReadyToRender, "requeued_lease_timeout", nowSec, item.id, StatusRendering,
+				)
+				if err != nil {
+					return rep, err
+				}
+				if n, _ := res.RowsAffected(); n == 1 {
+					rep.RenderRequeued++
+				}
+			} else {
+				res, err := tx.Exec(
+					`UPDATE jobs SET status = ?, error = ?, worker_id = '', updated_at = ?
+					 WHERE id = ? AND status = ?`,
+					StatusFailed, "渲染超时（worker 心跳失联，已达最大重试次数）", nowSec, item.id, StatusRendering,
+				)
+				if err != nil {
+					return rep, err
+				}
+				if n, _ := res.RowsAffected(); n == 1 {
+					rep.RenderFailed++
+					rep.FailedJobIDs = append(rep.FailedJobIDs, item.id)
+				}
+			}
+		}
+	}
+
+	if analyzeTimeout > 0 {
+		cutoff := now.Add(-analyzeTimeout).Unix()
+		rows, err := tx.Query(`SELECT id FROM jobs WHERE status = ? AND updated_at <= ?`, StatusAnalyzing, cutoff)
+		if err != nil {
+			return rep, err
+		}
+		var staleIDs []string
+		for rows.Next() {
+			var id string
+			if err := rows.Scan(&id); err != nil {
+				rows.Close()
+				return rep, err
+			}
+			staleIDs = append(staleIDs, id)
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return rep, err
+		}
+		rows.Close()
+
+		for _, id := range staleIDs {
+			res, err := tx.Exec(
+				`UPDATE jobs SET status = ?, error = ?, updated_at = ?
+				 WHERE id = ? AND status = ?`,
+				StatusFailed, "回放拉取或解析超时，请重试", nowSec, id, StatusAnalyzing,
+			)
+			if err != nil {
+				return rep, err
+			}
+			if n, _ := res.RowsAffected(); n == 1 {
+				rep.AnalyzeFailed++
+				rep.FailedJobIDs = append(rep.FailedJobIDs, id)
+			}
+		}
+	}
+
+	if err := tx.Commit(); err != nil {
+		return rep, err
+	}
+	return rep, nil
 }
 
 func clampPct(p int) int {

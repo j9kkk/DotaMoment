@@ -803,8 +803,11 @@ export function Studio() {
       const res = await checkWatchNow();
       if (Array.isArray(res.new_alerts) && res.new_alerts.length > 0) {
         setWatchAlerts((prev) => {
-          const existing = new Set(prev.map((a) => a.id));
-          const merged = [...res.new_alerts.filter((a) => !existing.has(a.id)), ...prev];
+          const existing = new Set(prev.map((a) => a.alert_id));
+          const merged = [
+            ...res.new_alerts.filter((a) => !existing.has(a.alert_id)),
+            ...prev,
+          ];
           return merged;
         });
         showNotice(
@@ -838,7 +841,7 @@ export function Studio() {
   const handleDismissAlert = async (alertId: number) => {
     try {
       await dismissWatchAlert(alertId);
-      setWatchAlerts((prev) => prev.filter((a) => a.id !== alertId));
+      setWatchAlerts((prev) => prev.filter((a) => a.alert_id !== alertId));
       showNotice('已忽略该条赛后高光提醒', '');
     } catch (e) {
       showNotice(`忽略提醒失败：${e instanceof Error ? e.message : '未知错误'}`, 'error');
@@ -1027,7 +1030,11 @@ export function Studio() {
           </div>
           <div className="watch-alert-list">
             {watchAlerts.map((alert) => (
-              <div key={alert.id} className="watch-alert-row" data-testid={`watch-alert-${alert.id}`}>
+              <div
+                key={alert.alert_id}
+                className="watch-alert-row"
+                data-testid={`watch-alert-${alert.alert_id}`}
+              >
                 <div className="watch-alert-info">
                   <strong>{alert.hero_cn || '未知英雄'}</strong>
                   <span className={`pill ${alert.win ? 'win' : 'loss'}`}>
@@ -1062,7 +1069,7 @@ export function Studio() {
                   <button
                     type="button"
                     className="secondary sm"
-                    onClick={() => void handleDismissAlert(alert.id)}
+                    onClick={() => void handleDismissAlert(alert.alert_id)}
                   >
                     忽略
                   </button>

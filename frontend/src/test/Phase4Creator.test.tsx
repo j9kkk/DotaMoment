@@ -224,7 +224,7 @@ describe('Phase 4 Creator Suite (React Web)', () => {
           unread_count: 1,
           items: [
             {
-              id: 77,
+              alert_id: 77,
               user_id: 'u_creator',
               match_id: 8123456789,
               steam32_id: 170896543,
@@ -251,7 +251,7 @@ describe('Phase 4 Creator Suite (React Web)', () => {
           checked_matches: 15,
           new_alerts: [
             {
-              id: 88,
+              alert_id: 88,
               user_id: 'u_creator',
               match_id: 8123456999,
               steam32_id: 170896543,

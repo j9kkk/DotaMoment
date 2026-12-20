@@ -29,7 +29,7 @@
       <text class="badge badge-gold">{{watchAlerts.length}} 条未读</text>
     </view>
     <view class="watch-alert-list">
-      <view wx:for="{{watchAlerts}}" wx:key="id" class="watch-alert-item">
+      <view wx:for="{{watchAlerts}}" wx:key="alert_id" class="watch-alert-item">
         <view class="row-between">
           <view class="row gap-12">
             <text class="match-hero">{{item.hero_cn}}</text>
@@ -48,7 +48,7 @@
           >一键出片</button>
           <button
             class="btn btn-secondary btn-sm"
-            data-alert-id="{{item.id}}"
+            data-alert-id="{{item.alert_id}}"
             bindtap="handleDismissWatchAlert"
           >忽略</button>
         </view>

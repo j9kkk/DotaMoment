@@ -215,7 +215,29 @@ describe('Phase 4 Creator Suite (Mini Program)', () => {
         };
       }
       if (opts.url.endsWith('/api/me/watch/alerts?status=unread&limit=15') && opts.method === 'GET') {
-        return { statusCode: 200, data: { items: [], unread_count: 0 }, header: {} };
+        return {
+          statusCode: 200,
+          data: {
+            items: [
+              {
+                alert_id: 42,
+                user_id: 'u1',
+                match_id: 8123456789,
+                steam32_id: 170896543,
+                hero_cn: '影魔',
+                kills: 18,
+                deaths: 2,
+                assists: 9,
+                win: true,
+                reason: '单场 18 杀高光对局',
+                status: 'unread',
+                created_at: '2026-12-20T03:00:00Z',
+              },
+            ],
+            unread_count: 1,
+          },
+          header: {},
+        };
       }
       if (opts.url.endsWith('/api/me/watch/alerts/42/dismiss') && opts.method === 'POST') {
         return { statusCode: 200, data: { ok: true, alert_id: 42 }, header: {} };
@@ -273,7 +295,8 @@ describe('Phase 4 Creator Suite (Mini Program)', () => {
     expect(wPut.ok).toBe(true);
 
     const wAlerts = await listWatchAlerts('unread', 15, adapter);
-    expect(wAlerts.unread_count).toBe(0);
+    expect(wAlerts.unread_count).toBe(1);
+    expect(wAlerts.items[0].alert_id).toBe(42);
 
     const wDis = await dismissWatchAlert(42, adapter);
     expect(wDis.alert_id).toBe(42);

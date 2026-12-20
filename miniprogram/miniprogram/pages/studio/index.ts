@@ -593,7 +593,7 @@ Page({
     try {
       await dismissWatchAlert(alertId, adapter);
       this.setData({
-        watchAlerts: this.data.watchAlerts.filter((a) => a.id !== alertId),
+        watchAlerts: this.data.watchAlerts.filter((a) => a.alert_id !== alertId),
       });
       await adapter.showToast({ title: '已忽略提醒', icon: 'none' });
     } catch (err) {

@@ -690,7 +690,7 @@ export interface WatchConfig {
   min_kills: number;
   notify_wechat: boolean;
   last_seen_match_id: number;
-  last_checked_at: string | number;
+  last_checked_at?: string | number | null;
   created_at: string;
   updated_at: string;
 }
@@ -703,7 +703,7 @@ export interface UpdateWatchRequest {
 }
 
 export interface WatchAlert {
-  id: number;
+  alert_id: number;
   user_id: string;
   match_id: number;
   steam32_id: number;

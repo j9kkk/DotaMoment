@@ -43,6 +43,9 @@ const (
 	SubStatusExpired   = "expired"
 	SubStatusCancelled = "cancelled"
 
+	ClipSourceCustom  = "custom"
+	ClipSourcePreview = "preview"
+
 	defaultBaseRenderCredits      = 10
 	defaultMasterReuseCredits     = 3
 	defaultPremiumTemplateCredits = 2
@@ -246,8 +249,9 @@ type PolicyInput struct {
 	BGM           string
 	Watermark     *bool // nil 表示未显式指定
 	CustomTag     string
-	CustomClips   int  // 自定义片段数量
-	HasMasterTape bool // data/clips/{match}_{steam32} 是否已有干净母带
+	CustomClips   int    // 自定义片段数量
+	ClipSource    string // "" | "custom" | "preview"
+	HasMasterTape bool   // data/clips/{match}_{steam32} 是否已有干净母带
 }
 
 // CostBreakdownItem 描述单条计费明细项。
@@ -349,7 +353,9 @@ func (p *PolicyEngine) EvaluatePolicy(in PolicyInput) PolicyDecision {
 	wantsHighQuality := reqQuality == "high"
 	wantsNoWatermark := in.Watermark != nil && !*in.Watermark
 	wantsCustomTag := strings.TrimSpace(in.CustomTag) != ""
-	wantsCustomClips := in.CustomClips > 0
+	// 仅当存在自定义片段且非合法预览选片时，按高级功能 custom_clips 计费/限权。
+	// Phase 2 所有既有调用未传 ClipSource（即 ""），行为 100% 不变。
+	wantsCustomClips := in.CustomClips > 0 && strings.TrimSpace(in.ClipSource) != ClipSourcePreview
 
 	// 1. 开放模式（AUTH_ENABLED=0）：零门槛放行，保持客户端选项原样
 	if !in.AuthEnabled {

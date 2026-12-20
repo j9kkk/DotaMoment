@@ -5,6 +5,7 @@ import (
 	"io"
 	"net/http"
 	"strconv"
+	"strings"
 
 	"github.com/j9kkk/dotamoment/internal/auth"
 )
@@ -16,6 +17,7 @@ type HandlerDeps struct {
 	AuthEnabled     bool
 	IdentityFromReq func(r *http.Request) auth.Identity
 	HasMasterTape   func(matchID, steam32ID int64) bool
+	HasMatchPreview func(matchID, steam32ID int64) bool
 	GetGuestQuota   func(r *http.Request, id auth.Identity) (auth.GuestQuotaStatus, error)
 }
 
@@ -122,6 +124,7 @@ type estimateReq struct {
 	Watermark   *bool             `json:"watermark"`
 	CustomTag   string            `json:"custom_tag"`
 	CustomClips []json.RawMessage `json:"custom_clips"`
+	ClipSource  string            `json:"clip_source"`
 }
 
 func (h *Handlers) handleEstimate(w http.ResponseWriter, r *http.Request) {
@@ -130,6 +133,13 @@ func (h *Handlers) handleEstimate(w http.ResponseWriter, r *http.Request) {
 	if err := json.NewDecoder(io.LimitReader(r.Body, maxBillingBodyBytes)).Decode(&req); err != nil {
 		writeBillingErr(w, http.StatusBadRequest, "请求 JSON 格式错误", "BAD_REQUEST")
 		return
+	}
+
+	clipSource := strings.TrimSpace(req.ClipSource)
+	if clipSource == ClipSourcePreview && h.deps.HasMatchPreview != nil {
+		if req.MatchID <= 0 || req.Steam32ID <= 0 || !h.deps.HasMatchPreview(req.MatchID, req.Steam32ID) {
+			clipSource = ClipSourceCustom
+		}
 	}
 
 	id := h.identity(r)
@@ -142,6 +152,7 @@ func (h *Handlers) handleEstimate(w http.ResponseWriter, r *http.Request) {
 		Watermark:   req.Watermark,
 		CustomTag:   req.CustomTag,
 		CustomClips: len(req.CustomClips),
+		ClipSource:  clipSource,
 	}
 	if h.deps.HasMasterTape != nil && req.MatchID > 0 && req.Steam32ID > 0 {
 		in.HasMasterTape = h.deps.HasMasterTape(req.MatchID, req.Steam32ID)

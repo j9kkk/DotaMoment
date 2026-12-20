@@ -797,3 +797,207 @@ func TestBillingHandlers(t *testing.T) {
 		t.Fatalf("unexpected estimate resp: %+v", estResp)
 	}
 }
+
+func TestEvaluatePolicyPreviewClipSource(t *testing.T) {
+	now := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
+	engine := NewPolicyEngine(DefaultPricingConfig())
+	engine.SetClock(func() time.Time { return now })
+
+	guestID := auth.Identity{IsGuest: true, GuestID: "guest_preview_01"}
+	userID := auth.Identity{Authenticated: true, User: &auth.User{ID: "u_preview", Role: auth.RoleUser}}
+	exhaustedSub := &Subscription{
+		ID:           "sub_exh",
+		UserID:       "u_preview",
+		PlanCode:     PlanCodeCreatorMonthly,
+		Status:       SubStatusActive,
+		StartedAt:    now.Add(-5 * 24 * time.Hour),
+		ExpiresAt:    now.Add(25 * 24 * time.Hour),
+		MonthlyQuota: 60,
+		UsedQuota:    60,
+		QuotaResetAt: now.Add(25 * 24 * time.Hour),
+	}
+
+	// 1. Guest with preview clips -> allowed without FEATURE_REQUIRES_LOGIN
+	decGuestPreview := engine.EvaluatePolicy(PolicyInput{
+		AuthEnabled: true,
+		Identity:    guestID,
+		GuestQuota:  auth.GuestQuotaStatus{Limit: 2, Remaining: 1},
+		TemplateID:  "classic-16x9",
+		CustomClips: 3,
+		ClipSource:  ClipSourcePreview,
+	})
+	if !decGuestPreview.Allowed || decGuestPreview.PlanUsed != PlanGuest || decGuestPreview.BillingMode != BillingModeGuestQuota {
+		t.Fatalf("expected guest preview clips allowed, got %+v", decGuestPreview)
+	}
+
+	// 2. Guest with preview clips + high quality -> still denied 403 FEATURE_REQUIRES_LOGIN
+	decGuestPreviewHigh := engine.EvaluatePolicy(PolicyInput{
+		AuthEnabled: true,
+		Identity:    guestID,
+		GuestQuota:  auth.GuestQuotaStatus{Limit: 2, Remaining: 1},
+		TemplateID:  "classic-16x9",
+		Quality:     "high",
+		CustomClips: 2,
+		ClipSource:  ClipSourcePreview,
+	})
+	if decGuestPreviewHigh.Allowed || decGuestPreviewHigh.HTTPStatus != http.StatusForbidden || decGuestPreviewHigh.DenialCode != DenialFeatureRequiresLogin {
+		t.Fatalf("expected guest preview+high denied 403, got %+v", decGuestPreviewHigh)
+	}
+
+	// 3. Guest with empty or "custom" ClipSource -> still denied 403 FEATURE_REQUIRES_LOGIN (Phase 2 regression guard)
+	for _, src := range []string{"", ClipSourceCustom} {
+		dec := engine.EvaluatePolicy(PolicyInput{
+			AuthEnabled: true,
+			Identity:    guestID,
+			GuestQuota:  auth.GuestQuotaStatus{Limit: 2, Remaining: 2},
+			TemplateID:  "classic-16x9",
+			CustomClips: 2,
+			ClipSource:  src,
+		})
+		if dec.Allowed || dec.HTTPStatus != http.StatusForbidden || dec.DenialCode != DenialFeatureRequiresLogin {
+			t.Fatalf("src=%q: expected guest denied 403 FEATURE_REQUIRES_LOGIN, got %+v", src, dec)
+		}
+	}
+
+	// 4. Credits user with preview clips -> waives +5 custom_clips surcharge (base 10 only)
+	decUserPreview := engine.EvaluatePolicy(PolicyInput{
+		AuthEnabled: true,
+		Identity:    userID,
+		Balance:     20,
+		TemplateID:  "classic-16x9",
+		CustomClips: 4,
+		ClipSource:  ClipSourcePreview,
+	})
+	if !decUserPreview.Allowed || decUserPreview.CostCredits != 10 {
+		t.Fatalf("expected credits user preview cost=10, got %+v", decUserPreview)
+	}
+	for _, item := range decUserPreview.Breakdown {
+		if item.Code == "custom_clips" {
+			t.Fatalf("preview clips must not add custom_clips breakdown item: %+v", decUserPreview.Breakdown)
+		}
+	}
+
+	// 5. Credits user with "" or "custom" -> charges +5 custom_clips surcharge (base 10 + 5 = 15)
+	for _, src := range []string{"", ClipSourceCustom} {
+		dec := engine.EvaluatePolicy(PolicyInput{
+			AuthEnabled: true,
+			Identity:    userID,
+			Balance:     20,
+			TemplateID:  "classic-16x9",
+			CustomClips: 4,
+			ClipSource:  src,
+		})
+		if !dec.Allowed || dec.CostCredits != 15 {
+			t.Fatalf("src=%q: expected credits user custom clips cost=15, got %+v", src, dec)
+		}
+	}
+
+	// 6. Exhausted sub with preview clips -> waives +5 surcharge before 50% ceil discount (base 10 + noWM 3 = 13 -> ceil(6.5) = 7)
+	decSubPreview := engine.EvaluatePolicy(PolicyInput{
+		AuthEnabled:  true,
+		Identity:     userID,
+		Subscription: exhaustedSub,
+		Balance:      20,
+		TemplateID:   "classic-16x9",
+		CustomClips:  3,
+		ClipSource:   ClipSourcePreview,
+	})
+	if !decSubPreview.Allowed || decSubPreview.CostCredits != 7 {
+		t.Fatalf("expected exhausted sub preview cost=7, got %+v", decSubPreview)
+	}
+}
+
+func TestHandleEstimatePreviewAntiSpoof(t *testing.T) {
+	db := openBillingTestDB(t)
+	pricing := DefaultPricingConfig()
+	store, err := NewStore(db, pricing)
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	engine := NewPolicyEngine(pricing)
+	_ = store.GrantSignupBonus("u_est_prev")
+	user := &auth.User{ID: "u_est_prev", Role: auth.RoleUser}
+	guest := auth.Identity{IsGuest: true, GuestID: "guest_est_01"}
+
+	h := NewHandlers(store, engine, HandlerDeps{
+		AuthEnabled: true,
+		HasMatchPreview: func(matchID, steam32ID int64) bool {
+			return matchID == 9001 && steam32ID == 12345
+		},
+		GetGuestQuota: func(r *http.Request, id auth.Identity) (auth.GuestQuotaStatus, error) {
+			return auth.GuestQuotaStatus{Day: "2026-12-20", Used: 0, Limit: 2, Remaining: 2}, nil
+		},
+	})
+	mux := http.NewServeMux()
+	h.Register(mux)
+
+	postEstimate := func(id auth.Identity, body string) PolicyDecision {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodPost, "/api/billing/estimate", strings.NewReader(body))
+		req = req.WithContext(auth.WithIdentity(req.Context(), id))
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("estimate status=%d body=%s", rec.Code, rec.Body.String())
+		}
+		var dec PolicyDecision
+		if err := json.Unmarshal(rec.Body.Bytes(), &dec); err != nil {
+			t.Fatalf("unmarshal decision: %v", err)
+		}
+		return dec
+	}
+
+	// Cached preview match for logged-in user -> waives custom_clips (+0 -> cost 10)
+	decCachedUser := postEstimate(
+		auth.Identity{Authenticated: true, User: user},
+		`{"match_id":9001,"steam32_id":12345,"template_id":"classic-16x9","custom_clips":[{"start_sec":10,"end_sec":20}],"clip_source":"preview"}`,
+	)
+	if !decCachedUser.Allowed || decCachedUser.CostCredits != 10 {
+		t.Fatalf("expected cached preview cost=10, got %+v", decCachedUser)
+	}
+
+	// Uncached match spoofing clip_source:"preview" -> downgraded to custom (+5 -> cost 15)
+	decUncachedUser := postEstimate(
+		auth.Identity{Authenticated: true, User: user},
+		`{"match_id":9999,"steam32_id":12345,"template_id":"classic-16x9","custom_clips":[{"start_sec":10,"end_sec":20}],"clip_source":"preview"}`,
+	)
+	if !decUncachedUser.Allowed || decUncachedUser.CostCredits != 15 {
+		t.Fatalf("expected uncached spoofed preview downgraded to cost=15, got %+v", decUncachedUser)
+	}
+
+	// Missing match_id/steam32_id spoofing clip_source:"preview" for guest -> downgraded to custom -> denied FEATURE_REQUIRES_LOGIN
+	decSpoofGuest := postEstimate(
+		guest,
+		`{"match_id":0,"steam32_id":12345,"template_id":"classic-16x9","custom_clips":[{"start_sec":10,"end_sec":20}],"clip_source":"preview"}`,
+	)
+	if decSpoofGuest.Allowed || decSpoofGuest.DenialCode != DenialFeatureRequiresLogin {
+		t.Fatalf("expected spoofed preview guest denied FEATURE_REQUIRES_LOGIN, got %+v", decSpoofGuest)
+	}
+
+	// Cached preview match for guest -> allowed
+	decCachedGuest := postEstimate(
+		guest,
+		`{"match_id":9001,"steam32_id":12345,"template_id":"classic-16x9","custom_clips":[{"start_sec":10,"end_sec":20}],"clip_source":"preview"}`,
+	)
+	if !decCachedGuest.Allowed || decCachedGuest.PlanUsed != PlanGuest {
+		t.Fatalf("expected cached preview guest allowed, got %+v", decCachedGuest)
+	}
+
+	// Nil HasMatchPreview keeps standalone unit-test compatibility (passes preview through)
+	hNil := NewHandlers(store, engine, HandlerDeps{AuthEnabled: true})
+	muxNil := http.NewServeMux()
+	hNil.Register(muxNil)
+	reqNil := httptest.NewRequest(
+		http.MethodPost,
+		"/api/billing/estimate",
+		strings.NewReader(`{"match_id":9999,"steam32_id":12345,"template_id":"classic-16x9","custom_clips":[{"start_sec":10,"end_sec":20}],"clip_source":"preview"}`),
+	)
+	reqNil = reqNil.WithContext(auth.WithIdentity(reqNil.Context(), auth.Identity{Authenticated: true, User: user}))
+	recNil := httptest.NewRecorder()
+	muxNil.ServeHTTP(recNil, reqNil)
+	var decNil PolicyDecision
+	_ = json.Unmarshal(recNil.Body.Bytes(), &decNil)
+	if !decNil.Allowed || decNil.CostCredits != 10 {
+		t.Fatalf("expected nil HasMatchPreview to honor preview cost=10, got %+v", decNil)
+	}
+}

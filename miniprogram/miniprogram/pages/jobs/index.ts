@@ -1,7 +1,7 @@
 import type { DotaMomentGlobalData } from '../../app';
-import type { Job } from '../../types/api';
+import type { Job, PublishKitResponse, PublishPlatformKey } from '../../types/api';
 import { trackEvent } from '../../services/analytics';
-import { deleteJob, listJobs, subscribeJob } from '../../services/api';
+import { deleteJob, getPublishKit, listJobs, subscribeJob } from '../../services/api';
 import { getSubscribeTemplateId } from '../../services/config';
 import {
   ACTIVE_JOB_STATUSES,
@@ -10,6 +10,7 @@ import {
   buildSubscribePagePath,
   fmtISOTime,
   formatKDA,
+  formatPublishKitCopy,
   heroDisplay,
   stageText,
   statusText,
@@ -24,6 +25,7 @@ interface JobViewItem extends Job {
   statusTone: 'ok' | 'bad' | 'accent' | 'warn';
   stageLabel: string;
   billingLabel: string;
+  batchLabel: string;
   createdLabel: string;
   isActive: boolean;
   posterFullUrl: string;
@@ -43,6 +45,17 @@ Page({
     jobs: [] as JobViewItem[],
     loading: false,
     errorMessage: '',
+
+    // Phase 4: 发布套件抽屉（封面预览 + 三端文案一键复制）
+    kitVisible: false,
+    kitLoading: false,
+    kitError: '',
+    kitData: null as PublishKitResponse | null,
+    kitCoverFullUrl: '',
+    kitActivePlatform: 'douyin' as PublishPlatformKey,
+    kitActiveTitle: '',
+    kitActiveDesc: '',
+    kitActiveHashtags: [] as string[],
   },
 
   onShow() {
@@ -86,20 +99,24 @@ Page({
     }
     try {
       const list = await listJobs(30, adapter);
-      const mapped: JobViewItem[] = (Array.isArray(list) ? list : []).map((j) => ({
-        ...j,
-        heroLabel: heroDisplay(j.highlights) || `对局 #${j.match_id}`,
-        kdaText: formatKDA(j.highlights),
-        statusLabel: statusText(j.status),
-        statusTone: statusToTone(j.status),
-        stageLabel: stageText(j.stage || j.status),
-        billingLabel: billingStateText(j.billing_state),
-        createdLabel: fmtISOTime(j.created_at),
-        isActive: ACTIVE_JOB_STATUSES.has(j.status),
-        posterFullUrl: j.poster_url
-          ? resolveMediaURL(j.poster_url, j.share_token, undefined, adapter)
-          : '',
-      }));
+      const mapped: JobViewItem[] = (Array.isArray(list) ? list : []).map((j) => {
+        const thumbUrl = j.cover_url || j.poster_url || '';
+        return {
+          ...j,
+          heroLabel: heroDisplay(j.highlights) || `对局 #${j.match_id}`,
+          kdaText: formatKDA(j.highlights),
+          statusLabel: statusText(j.status),
+          statusTone: statusToTone(j.status),
+          stageLabel: stageText(j.stage || j.status),
+          billingLabel: billingStateText(j.billing_state),
+          batchLabel: j.batch_id ? `批次 #${j.batch_id.replace(/^b_/, '').slice(0, 6)}` : '',
+          createdLabel: fmtISOTime(j.created_at),
+          isActive: ACTIVE_JOB_STATUSES.has(j.status),
+          posterFullUrl: thumbUrl
+            ? resolveMediaURL(thumbUrl, j.share_token, undefined, adapter)
+            : '',
+        };
+      });
 
       this.setData({ jobs: mapped });
       this.schedulePolling(mapped.some((j) => j.isActive));
@@ -123,6 +140,80 @@ Page({
     wx.navigateTo({
       url: buildSharePagePath(jobId, token, refCode),
     });
+  },
+
+  // Phase 4: 打开三端发布文案与封面抽屉
+  async handleOpenPublishKit(e: WechatMiniprogram.CustomEvent<unknown, { jobId: string }>) {
+    const adapter = getDefaultAdapter();
+    const job = this.data.jobs.find((j) => j.job_id === e.currentTarget.dataset.jobId);
+    if (!job) return;
+
+    this.setData({
+      kitVisible: true,
+      kitLoading: true,
+      kitError: '',
+      kitData: null,
+      kitCoverFullUrl: '',
+      kitActivePlatform: 'douyin',
+      kitActiveTitle: '',
+      kitActiveDesc: '',
+      kitActiveHashtags: [],
+    });
+
+    try {
+      const kit = await getPublishKit(job.job_id, job.share_token, adapter);
+      const rawCover = kit.cover_url || kit.poster_url || job.cover_url || job.poster_url || '';
+      const coverFull = rawCover
+        ? resolveMediaURL(rawCover, job.share_token, undefined, adapter)
+        : '';
+      const activeCopy = kit.platforms.douyin;
+      this.setData({
+        kitData: kit,
+        kitCoverFullUrl: coverFull,
+        kitActivePlatform: 'douyin',
+        kitActiveTitle: activeCopy?.title || '',
+        kitActiveDesc: activeCopy?.description || '',
+        kitActiveHashtags: activeCopy?.hashtags || [],
+      });
+    } catch (err) {
+      this.setData({
+        kitError: err instanceof Error ? err.message : '加载发布套件失败',
+      });
+    } finally {
+      this.setData({ kitLoading: false });
+    }
+  },
+
+  onSwitchKitPlatform(e: WechatMiniprogram.CustomEvent<unknown, { platform: PublishPlatformKey }>) {
+    const platform = e.currentTarget.dataset.platform;
+    const kit = this.data.kitData;
+    if (!kit || !kit.platforms || !kit.platforms[platform]) return;
+    const copy = kit.platforms[platform];
+    this.setData({
+      kitActivePlatform: platform,
+      kitActiveTitle: copy.title || '',
+      kitActiveDesc: copy.description || '',
+      kitActiveHashtags: copy.hashtags || [],
+    });
+  },
+
+  async handleCopyPublishKit() {
+    const adapter = getDefaultAdapter();
+    const text = formatPublishKitCopy(this.data.kitData, this.data.kitActivePlatform);
+    if (!text) return;
+    try {
+      await adapter.setClipboardData(text);
+      await adapter.showToast({ title: '已复制整套发布文案', icon: 'success' });
+    } catch (err) {
+      await adapter.showToast({
+        title: err instanceof Error ? err.message : '复制失败',
+        icon: 'none',
+      });
+    }
+  },
+
+  closePublishKit() {
+    this.setData({ kitVisible: false });
   },
 
   async handleSaveAlbum(e: WechatMiniprogram.CustomEvent<unknown, { jobId: string }>) {
@@ -241,5 +332,9 @@ Page({
 
   goToStudio() {
     wx.switchTab({ url: '/pages/studio/index' });
+  },
+
+  noop() {
+    // prevent drawer tap bubbling to backdrop
   },
 });

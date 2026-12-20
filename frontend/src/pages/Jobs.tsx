@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { createJob, deleteJob, listJobs, listTemplates } from '../api/jobs';
 import { JobCard } from '../components/JobCard';
+import { PublishKitModal } from '../components/PublishKitModal';
 import { useAuth } from '../context/AuthContext';
 import type { Job, Template } from '../types/api';
 import { ACTIVE_JOB_STATUSES, FALLBACK_TEMPLATE, statusText } from '../utils/format';
@@ -14,6 +15,7 @@ export function Jobs() {
   const [templates, setTemplates] = useState<Template[]>([FALLBACK_TEMPLATE]);
   const [filter, setFilter] = useState<StatusFilter>('all');
   const [loading, setLoading] = useState(true);
+  const [publishKitJob, setPublishKitJob] = useState<Job | null>(null);
 
   // 严格分离 pollError 与 notice：轮询瞬断不会污染/覆盖用户操作通知，轮询恢复自动清空 pollError
   const [notice, setNotice] = useState('');
@@ -199,11 +201,19 @@ export function Jobs() {
               templates={templates}
               onDelete={handleDelete}
               onReRender={handleReRender}
+              onOpenPublishKit={(item) => setPublishKitJob(item)}
               onNotify={showNotice}
             />
           ))}
         </div>
       )}
+
+      <PublishKitModal
+        open={Boolean(publishKitJob)}
+        job={publishKitJob}
+        onClose={() => setPublishKitJob(null)}
+        onNotify={showNotice}
+      />
     </main>
   );
 }

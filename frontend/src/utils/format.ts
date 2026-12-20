@@ -90,6 +90,52 @@ export const PLAN_NAME_TEXT: Record<string, string> = {
   creator_quarterly: '创作者季卡',
 };
 
+export const CLIP_TYPE_LABEL_CN: Record<string, string> = {
+  rampage: '五杀暴走',
+  ultra_kill: '四杀狂飙',
+  roshan_wipe: '肉山团灭',
+  buyback_turnaround: '买活反杀',
+  aegis_snatch: '极限抢盾',
+  clutch_kill: '残血反杀',
+  triple_kill: '三杀收割',
+  double_kill: '双杀斩获',
+  godlike: '超越神杀',
+  teamfight: '高能团战',
+  solo_kill: '精准单杀',
+  custom: '自定义高光',
+};
+
+const CLIP_LABEL_ALIAS_CN: Record<string, string> = {
+  ...CLIP_TYPE_LABEL_CN,
+  hero_kill: '精准单杀',
+  custom_clip: '自定义高光',
+  highlight: '天秀高光',
+};
+
+function normalizeClipKey(raw?: string): string {
+  return String(raw || '')
+    .trim()
+    .toLowerCase()
+    .replace(/[\s-]+/g, '_');
+}
+
+export function clipLabelCN(type?: string, label?: string): string {
+  const normType = normalizeClipKey(type);
+  const trimmedLabel = String(label || '').trim();
+  const normLabel = normalizeClipKey(trimmedLabel);
+
+  if (normType === 'custom' && trimmedLabel && normLabel !== 'custom' && normLabel !== 'custom_clip') {
+    return trimmedLabel;
+  }
+  if (normType && CLIP_LABEL_ALIAS_CN[normType]) {
+    return CLIP_LABEL_ALIAS_CN[normType];
+  }
+  if (normLabel && CLIP_LABEL_ALIAS_CN[normLabel]) {
+    return CLIP_LABEL_ALIAS_CN[normLabel];
+  }
+  return trimmedLabel || String(type || '').trim() || '高光时刻';
+}
+
 export const ACTIVE_JOB_STATUSES = new Set(['analyzing', 'ready_to_render', 'rendering']);
 
 export function statusText(st?: string): string {

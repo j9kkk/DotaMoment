@@ -5,6 +5,7 @@ import {
   BGM_TEXT,
   BILLING_STATE_TEXT,
   QUALITY_TEXT,
+  clipLabelCN,
   copyText,
   fmtSec,
   formatKDA,
@@ -22,10 +23,18 @@ interface JobCardProps {
   templates: Template[];
   onDelete: (job: Job) => Promise<void>;
   onReRender?: (job: Job, templateId: string) => Promise<void>;
+  onOpenPublishKit?: (job: Job) => void;
   onNotify?: (msg: string, kind?: '' | 'ok' | 'error') => void;
 }
 
-export function JobCard({ job, templates, onDelete, onReRender, onNotify }: JobCardProps) {
+export function JobCard({
+  job,
+  templates,
+  onDelete,
+  onReRender,
+  onOpenPublishKit,
+  onNotify,
+}: JobCardProps) {
   const [deleting, setDeleting] = useState(false);
   const [rerendering, setRerendering] = useState(false);
   const [copied, setCopied] = useState(false);
@@ -75,7 +84,10 @@ export function JobCard({ job, templates, onDelete, onReRender, onNotify }: JobC
   const pct = Math.max(0, Math.min(100, Number(job.progress) || 0));
   const safeStatus = String(job.status || '').replace(/[^a-z0-9_-]/gi, '');
   const vurl = job.status === 'done' && isSafeURL(job.video_url) ? job.video_url! : '';
-  const purl = job.status === 'done' && isSafeURL(job.poster_url) ? job.poster_url : undefined;
+  const coverUrl = job.status === 'done' && isSafeURL(job.cover_url) ? job.cover_url : undefined;
+  const posterUrl = job.status === 'done' && isSafeURL(job.poster_url) ? job.poster_url : undefined;
+  const purl = coverUrl || posterUrl;
+  const batchShort = job.batch_id ? job.batch_id.replace(/^b_/, '').slice(0, 8) : '';
   const sharePath = makeSharePath(job.job_id, job.share_token);
   const otherTemplates = templates.filter((t) => t.id !== job.template_id);
 
@@ -115,6 +127,11 @@ export function JobCard({ job, templates, onDelete, onReRender, onNotify }: JobC
     <article className="job" data-job-id={job.job_id}>
       <div className="job-head">
         <span className="job-id">{job.job_id}</span>
+        {batchShort && (
+          <span className="pill purple" data-testid="batch-badge" title={`双出批次 ${job.batch_id}`}>
+            批次 #{batchShort}
+          </span>
+        )}
         <div className="job-meta">
           {metaParts.map((part, idx) => (
             <span
@@ -173,7 +190,7 @@ export function JobCard({ job, templates, onDelete, onReRender, onNotify }: JobC
                 return (
                   <tr key={c.id || idx}>
                     <td className="num">{c.id || idx + 1}</td>
-                    <td className={`tag ${safeType}`}>{c.label || c.type}</td>
+                    <td className={`tag ${safeType}`}>{clipLabelCN(c.type, c.label)}</td>
                     <td className="num">
                       {fmtSec(c.start_sec)} – {fmtSec(c.end_sec)}
                     </td>
@@ -207,6 +224,16 @@ export function JobCard({ job, templates, onDelete, onReRender, onNotify }: JobC
           <button type="button" className="secondary sm" onClick={() => void handleCopyShare()}>
             {copied ? '已复制链接 ✓' : '复制分享链接'}
           </button>
+          {onOpenPublishKit && (
+            <button
+              type="button"
+              className="secondary sm"
+              data-testid="open-publish-kit-btn"
+              onClick={() => onOpenPublishKit(job)}
+            >
+              发布套件 / 剪映草稿
+            </button>
+          )}
           <a
             className="btn secondary sm"
             href={sharePath}

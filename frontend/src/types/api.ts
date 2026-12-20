@@ -5,6 +5,11 @@ export interface APIErrorPayload {
     | 'FEATURE_REQUIRES_LOGIN'
     | 'GUEST_QUOTA_EXCEEDED'
     | 'INSUFFICIENT_CREDITS'
+    | 'SUBSCRIPTION_REQUIRED'
+    | 'PRESET_LIMIT_EXCEEDED'
+    | 'JOB_NOT_DONE'
+    | 'WATCH_NOT_CONFIGURED'
+    | 'RATE_LIMITED'
     | 'FORBIDDEN'
     | 'UNAUTHORIZED'
     | string;
@@ -156,12 +161,15 @@ export interface CustomClipReq {
   label?: string;
 }
 
+export type ClipSource = 'custom' | 'preview' | '';
+
 export interface RenderOptions {
   quality?: 'social' | 'high' | string;
   bgm?: string;
   watermark?: boolean | null;
   custom_tag?: string;
   custom_clips?: CustomClipReq[];
+  clip_source?: ClipSource | string;
 }
 
 export interface KeyEvent {
@@ -203,6 +211,7 @@ export type BillingState = 'none' | 'guest_quota' | 'sub_quota' | 'frozen' | 'se
 
 export interface Job {
   job_id: string;
+  batch_id?: string;
   match_id: number;
   steam32_id: number;
   template_id: string;
@@ -216,6 +225,7 @@ export interface Job {
   highlights?: Highlights;
   video_url?: string;
   poster_url?: string;
+  cover_url?: string;
   retry_count?: number;
   worker_id?: string;
   user_id?: string;
@@ -236,10 +246,12 @@ export interface CreateJobRequest {
   watermark?: boolean | null;
   custom_tag?: string;
   custom_clips?: CustomClipReq[];
+  clip_source?: ClipSource | string;
 }
 
 export interface CreateJobResponse {
   job_id: string;
+  batch_id?: string;
   status: string;
   template_id: string;
   render_options?: RenderOptions;
@@ -281,6 +293,7 @@ export interface EstimateRequest {
   watermark?: boolean | null;
   custom_tag?: string;
   custom_clips?: CustomClipReq[];
+  clip_source?: ClipSource | string;
 }
 
 export interface SKU {
@@ -527,4 +540,204 @@ export interface FunnelReport {
   templates: TemplatePerfItem[];
   daily: DailyBucket[];
   sources: SourceBreakdownItem[];
+}
+
+// ==================== Phase 4 (v0.4) 创作者套件与监测契约 ====================
+
+export interface PreviewRequest {
+  steam32_id: number;
+  force?: boolean;
+}
+
+export interface PreviewClip {
+  id: string;
+  type: string;
+  label: string;
+  label_cn: string;
+  start_tick: number;
+  end_tick: number;
+  start_sec: number;
+  end_sec: number;
+  score: number;
+  key_events?: KeyEvent[];
+}
+
+export interface PreviewResponse {
+  match_id: number;
+  steam32_id: number;
+  hero_name: string;
+  hero_cn: string;
+  kills: number;
+  deaths: number;
+  assists: number;
+  win: boolean;
+  match_duration_sec: number;
+  has_master_tape: boolean;
+  cached: boolean;
+  clips: PreviewClip[];
+}
+
+export interface BatchEstimateRequest {
+  match_id?: number;
+  steam32_id?: number;
+  template_ids: string[];
+  force?: boolean;
+  quality?: 'social' | 'high' | string;
+  bgm?: string;
+  watermark?: boolean | null;
+  custom_tag?: string;
+  custom_clips?: CustomClipReq[];
+  clip_source?: ClipSource | string;
+}
+
+export interface BatchCreateJobRequest {
+  match_id: number;
+  steam32_id: number;
+  template_ids: string[];
+  force?: boolean;
+  quality?: 'social' | 'high' | string;
+  bgm?: string;
+  watermark?: boolean | null;
+  custom_tag?: string;
+  custom_clips?: CustomClipReq[];
+  clip_source?: ClipSource | string;
+}
+
+export interface BatchCreateJobResponse {
+  batch_id: string;
+  total_cost_credits: number;
+  jobs: CreateJobResponse[];
+}
+
+export interface BatchEstimateItem {
+  template_id: string;
+  decision: PolicyDecision;
+}
+
+export interface BatchEstimateResponse {
+  allowed: boolean;
+  denial_code: string;
+  denial_message: string;
+  total_cost_credits: number;
+  available_credits: number;
+  sub_quota_used: number;
+  sub_quota_remaining: number;
+  items: BatchEstimateItem[];
+}
+
+export interface CreatorPreset {
+  preset_id: string;
+  user_id: string;
+  name: string;
+  template_ids: string[];
+  quality: 'social' | 'high' | string;
+  bgm: string;
+  watermark?: boolean | null;
+  custom_tag: string;
+  is_default: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface CreatePresetRequest {
+  name: string;
+  template_ids: string[];
+  quality?: 'social' | 'high' | string;
+  bgm?: string;
+  watermark?: boolean | null;
+  custom_tag?: string;
+  is_default?: boolean;
+}
+
+export interface PresetsListResponse {
+  items: CreatorPreset[];
+  max_presets: number;
+}
+
+export type PublishPlatformKey = 'douyin' | 'bilibili' | 'wechat';
+
+export interface PlatformCopy {
+  platform: PublishPlatformKey | string;
+  platform_name: string;
+  title: string;
+  description: string;
+  hashtags: string[];
+  full_text: string;
+}
+
+export interface PublishKitResponse {
+  job_id: string;
+  match_id: number;
+  hero_cn: string;
+  kda: string;
+  top_highlight_cn: string;
+  cover_url: string;
+  poster_url: string;
+  share_url: string;
+  jianying_eligible: boolean;
+  jianying_draft_url: string;
+  platforms: {
+    douyin: PlatformCopy;
+    bilibili: PlatformCopy;
+    wechat: PlatformCopy;
+  };
+}
+
+export interface WatchConfig {
+  user_id: string;
+  steam32_id: number;
+  enabled: boolean;
+  min_kills: number;
+  notify_wechat: boolean;
+  last_seen_match_id: number;
+  last_checked_at: string | number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface UpdateWatchRequest {
+  steam32_id: number;
+  enabled: boolean;
+  min_kills?: number;
+  notify_wechat?: boolean;
+}
+
+export interface WatchAlert {
+  id: number;
+  user_id: string;
+  match_id: number;
+  steam32_id: number;
+  hero_cn: string;
+  kills: number;
+  deaths: number;
+  assists: number;
+  win: boolean;
+  reason: string;
+  status: 'unread' | 'dismissed' | 'rendered' | string;
+  created_at: string;
+}
+
+export interface WatchStatusResponse {
+  watch: WatchConfig | null;
+  eligible: boolean;
+  unread_count: number;
+  watcher_enabled: boolean;
+}
+
+export interface WatchUpdateResponse {
+  ok: boolean;
+  watch: WatchConfig;
+  eligible: boolean;
+}
+
+export interface WatchAlertsResponse {
+  items: WatchAlert[];
+  unread_count: number;
+}
+
+export interface WatchCheckNowResponse {
+  ok: boolean;
+  checked_matches: number;
+  new_alerts: WatchAlert[];
+  unread_count: number;
 }

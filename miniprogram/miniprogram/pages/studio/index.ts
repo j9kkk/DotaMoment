@@ -1,16 +1,25 @@
 import type { DotaMomentGlobalData } from '../../app';
 import type {
   AuthMeResponse,
+  BatchEstimateResponse,
+  CustomClipReq,
   PolicyDecision,
+  PreviewResponse,
   RecentMatch,
   Template,
+  WatchAlert,
 } from '../../types/api';
 import { trackEvent } from '../../services/analytics';
 import {
+  createBatchJobs,
   createJob,
+  dismissWatchAlert,
+  estimateBatchJobs,
   estimateJobCost,
   getRecentMatches,
   listTemplates,
+  listWatchAlerts,
+  previewMatch,
   refreshPlayer,
   subscribeJob,
 } from '../../services/api';
@@ -29,6 +38,7 @@ import {
   FALLBACK_TEMPLATE,
   buildSharePagePath,
   buildSubscribePagePath,
+  clipLabelCN,
   fmtRelativeTime,
   fmtSec,
   formatMatchKDA,
@@ -48,6 +58,18 @@ interface MatchViewItem extends RecentMatch {
   badges: MatchBadge[];
 }
 
+interface PreviewClipView {
+  id: string;
+  type: string;
+  label: string;
+  labelCn: string;
+  startSec: number;
+  endSec: number;
+  rangeText: string;
+  score: number;
+  selected: boolean;
+}
+
 interface BgmOption {
   value: string;
   label: string;
@@ -57,6 +79,14 @@ const BGM_OPTIONS: BgmOption[] = Object.keys(BGM_TEXT).map((key) => ({
   value: key,
   label: BGM_TEXT[key],
 }));
+
+function pickDualTemplates(primaryId: string, templates: Template[]): string[] {
+  const primary = templates.find((t) => t.id === primaryId) || templates[0];
+  if (!primary) return [];
+  const diffAspect = templates.find((t) => t.id !== primary.id && t.aspect !== primary.aspect);
+  const secondary = diffAspect || templates.find((t) => t.id !== primary.id);
+  return secondary ? [primary.id, secondary.id] : [primary.id];
+}
 
 Page({
   data: {
@@ -81,6 +111,8 @@ Page({
     templates: [FALLBACK_TEMPLATE] as Template[],
     selectedTemplateId: FALLBACK_TEMPLATE.id,
     selectedTemplateAspect: FALLBACK_TEMPLATE.aspect,
+    dualExport: false,
+    dualTemplateSummary: '',
     quality: 'social' as 'social' | 'high',
     bgm: '',
     bgmOptions: BGM_OPTIONS,
@@ -88,10 +120,22 @@ Page({
     customTag: '',
 
     estimate: null as PolicyDecision | null,
+    batchEstimate: null as BatchEstimateResponse | null,
     estimateLoading: false,
     estimateSummary: '选择对局与模板后自动估算费用',
     submitting: false,
     errorMessage: '',
+
+    // Phase 4: 自动监测未读提醒
+    watchAlerts: [] as WatchAlert[],
+
+    // Phase 4: 高光预览选片抽屉
+    previewVisible: false,
+    previewLoading: false,
+    previewError: '',
+    previewData: null as PreviewResponse | null,
+    previewClips: [] as PreviewClipView[],
+    previewSelectedCount: 0,
   },
 
   onLoad(query) {
@@ -105,7 +149,7 @@ Page({
   },
 
   onShow() {
-    void this.refreshAuthState();
+    void this.refreshAuthState().then(() => this.loadWatchAlerts());
   },
 
   onPullDownRefresh() {
@@ -117,6 +161,7 @@ Page({
   async bootstrap() {
     await this.refreshAuthState();
     await this.loadTemplates();
+    await this.loadWatchAlerts();
     const savedSteam = this.data.me?.user?.steam32_id || getStoredSteam32(getDefaultAdapter());
     if (savedSteam > 0) {
       this.setData({ steam32Input: String(savedSteam) });
@@ -153,23 +198,48 @@ Page({
     }
   },
 
+  async loadWatchAlerts() {
+    const adapter = getDefaultAdapter();
+    const me = this.data.me;
+    if (me && me.auth_enabled && !me.authenticated) {
+      this.setData({ watchAlerts: [] });
+      return;
+    }
+    try {
+      const res = await listWatchAlerts('unread', 10, adapter);
+      this.setData({
+        watchAlerts: Array.isArray(res.items) ? res.items : [],
+      });
+    } catch {
+      // ignore offline or unauthenticated errors
+    }
+  },
+
   async loadTemplates() {
     const adapter = getDefaultAdapter();
     try {
       const res = await listTemplates(adapter);
-      const templates = res.templates && res.templates.length > 0 ? res.templates : [FALLBACK_TEMPLATE];
+      const templates =
+        res.templates && res.templates.length > 0 ? res.templates : [FALLBACK_TEMPLATE];
       const defaultId = res.default_template_id || templates[0].id;
       const chosen = templates.find((t) => t.id === defaultId) || templates[0];
+      const dualIds = pickDualTemplates(chosen.id, templates);
+      const dualNames = dualIds
+        .map((id) => templates.find((t) => t.id === id)?.aspect || id)
+        .join(' + ');
       this.setData({
         templates,
         selectedTemplateId: chosen.id,
         selectedTemplateAspect: chosen.aspect || '16:9',
+        dualTemplateSummary: dualIds.length >= 2 ? dualNames : '',
       });
     } catch {
       this.setData({
         templates: [FALLBACK_TEMPLATE],
         selectedTemplateId: FALLBACK_TEMPLATE.id,
         selectedTemplateAspect: FALLBACK_TEMPLATE.aspect,
+        dualExport: false,
+        dualTemplateSummary: '',
       });
     }
   },
@@ -189,6 +259,7 @@ Page({
       const app = getApp<DotaMomentGlobalData>();
       app.globalData.me = null;
       await this.refreshAuthState();
+      await this.loadWatchAlerts();
       await this.refreshEstimate();
       await adapter.showToast({ title: '沙箱登录成功', icon: 'success' });
     } catch (err) {
@@ -208,7 +279,8 @@ Page({
     const numeric = Number(val);
     this.setData({
       manualMatchId: val,
-      selectedMatchId: Number.isInteger(numeric) && numeric > 0 ? numeric : this.data.selectedMatchId,
+      selectedMatchId:
+        Number.isInteger(numeric) && numeric > 0 ? numeric : this.data.selectedMatchId,
     });
     void this.refreshEstimate();
   },
@@ -304,14 +376,31 @@ Page({
   onSelectTemplate(e: WechatMiniprogram.CustomEvent<unknown, { id: string }>) {
     const id = e.currentTarget.dataset.id;
     const found = this.data.templates.find((t) => t.id === id);
+    const dualIds = pickDualTemplates(id, this.data.templates);
+    const dualNames = dualIds
+      .map((tid) => this.data.templates.find((t) => t.id === tid)?.aspect || tid)
+      .join(' + ');
     this.setData({
       selectedTemplateId: id,
       selectedTemplateAspect: found?.aspect || '16:9',
+      dualTemplateSummary: dualIds.length >= 2 ? dualNames : '',
     });
     void trackEvent(
       { event_name: 'template_preview', source: 'miniprogram', template_id: id },
       getDefaultAdapter(),
     );
+    void this.refreshEstimate();
+  },
+
+  onToggleDualExport(e: WechatMiniprogram.CustomEvent<{ value: boolean }>) {
+    const enabled = Boolean(e.detail.value);
+    const dualIds = pickDualTemplates(this.data.selectedTemplateId, this.data.templates);
+    if (enabled && dualIds.length < 2) {
+      wx.showToast({ title: '至少需要 2 套模板才可开启横竖屏双出', icon: 'none' });
+      this.setData({ dualExport: false });
+      return;
+    }
+    this.setData({ dualExport: enabled });
     void this.refreshEstimate();
   },
 
@@ -339,41 +428,196 @@ Page({
     const adapter = getDefaultAdapter();
     const steam32 = parseSteam32(this.data.steam32Input) || undefined;
     const matchId = this.data.selectedMatchId || undefined;
+    const dualIds = this.data.dualExport
+      ? pickDualTemplates(this.data.selectedTemplateId, this.data.templates)
+      : [this.data.selectedTemplateId];
+
     this.setData({ estimateLoading: true });
     try {
-      const decision = await estimateJobCost(
-        {
-          match_id: matchId,
-          steam32_id: steam32,
-          template_id: this.data.selectedTemplateId,
-          quality: this.data.quality,
-          bgm: this.data.bgm || undefined,
-          watermark: this.data.removeWatermark ? false : null,
-          custom_tag: this.data.customTag.trim() || undefined,
-        },
-        adapter,
-      );
-      const breakdownText =
-        decision.breakdown && decision.breakdown.length > 0
-          ? decision.breakdown.map((item) => `${item.label}(${item.credits})`).join(' + ')
-          : decision.billing_mode === 'sub_quota'
-            ? '使用创作者会员配额'
-            : '基础高光渲染';
-      this.setData({
-        estimate: decision,
-        estimateSummary: breakdownText,
-      });
+      if (dualIds.length >= 2) {
+        const batchRes = await estimateBatchJobs(
+          {
+            match_id: matchId,
+            steam32_id: steam32,
+            template_ids: dualIds,
+            quality: this.data.quality,
+            bgm: this.data.bgm || undefined,
+            watermark: this.data.removeWatermark ? false : null,
+            custom_tag: this.data.customTag.trim() || undefined,
+          },
+          adapter,
+        );
+        const summary =
+          batchRes.items && batchRes.items.length >= 2
+            ? `横竖屏双出 (${batchRes.items.map((x, idx) => `#${idx + 1} ${x.decision.cost_credits}积分`).join(' + ')})`
+            : '横竖屏双出（第二套享母带复用价）';
+        this.setData({
+          estimate: null,
+          batchEstimate: batchRes,
+          estimateSummary: summary,
+        });
+      } else {
+        const decision = await estimateJobCost(
+          {
+            match_id: matchId,
+            steam32_id: steam32,
+            template_id: this.data.selectedTemplateId,
+            quality: this.data.quality,
+            bgm: this.data.bgm || undefined,
+            watermark: this.data.removeWatermark ? false : null,
+            custom_tag: this.data.customTag.trim() || undefined,
+          },
+          adapter,
+        );
+        const breakdownText =
+          decision.breakdown && decision.breakdown.length > 0
+            ? decision.breakdown.map((item) => `${item.label}(${item.credits})`).join(' + ')
+            : decision.billing_mode === 'sub_quota'
+              ? '使用创作者会员配额'
+              : '基础高光渲染';
+        this.setData({
+          estimate: decision,
+          batchEstimate: null,
+          estimateSummary: breakdownText,
+        });
+      }
     } catch {
-      this.setData({ estimate: null });
+      this.setData({ estimate: null, batchEstimate: null });
     } finally {
       this.setData({ estimateLoading: false });
     }
   },
 
-  async handleSubmitJob() {
+  // Phase 4: 免费预览本局高光
+  async handlePreviewCurrentMatch() {
     const adapter = getDefaultAdapter();
     const steam32 = parseSteam32(this.data.steam32Input);
     const matchId = this.data.selectedMatchId || Number(this.data.manualMatchId);
+
+    if (!steam32) {
+      await adapter.showToast({ title: '请先输入有效的 Steam32 ID', icon: 'none' });
+      return;
+    }
+    if (!Number.isInteger(matchId) || matchId <= 0) {
+      await adapter.showToast({ title: '请先选择一场有效对局或输入 Match ID', icon: 'none' });
+      return;
+    }
+
+    this.setData({
+      previewVisible: true,
+      previewLoading: true,
+      previewError: '',
+      previewData: null,
+      previewClips: [],
+      previewSelectedCount: 0,
+    });
+
+    try {
+      const res = await previewMatch(matchId, { steam32_id: steam32, force: false }, adapter);
+      const clips: PreviewClipView[] = (res.clips || []).map((c) => ({
+        id: c.id,
+        type: c.type,
+        label: c.label,
+        labelCn: c.label_cn || clipLabelCN(c.type, c.label),
+        startSec: c.start_sec,
+        endSec: c.end_sec,
+        rangeText: `${fmtSec(c.start_sec)} – ${fmtSec(c.end_sec)}`,
+        score: c.score,
+        selected: true,
+      }));
+      this.setData({
+        previewData: res,
+        previewClips: clips,
+        previewSelectedCount: clips.length,
+      });
+    } catch (err) {
+      this.setData({
+        previewError: err instanceof Error ? err.message : '高光预览解析失败',
+      });
+    } finally {
+      this.setData({ previewLoading: false });
+    }
+  },
+
+  onTogglePreviewClip(e: WechatMiniprogram.CustomEvent<unknown, { id: string }>) {
+    const id = e.currentTarget.dataset.id;
+    const next = this.data.previewClips.map((c) =>
+      c.id === id ? { ...c, selected: !c.selected } : c,
+    );
+    this.setData({
+      previewClips: next,
+      previewSelectedCount: next.filter((c) => c.selected).length,
+    });
+  },
+
+  closePreviewModal() {
+    this.setData({ previewVisible: false });
+  },
+
+  async handleSubmitPreviewClips() {
+    const selected: CustomClipReq[] = this.data.previewClips
+      .filter((c) => c.selected)
+      .map((c) => ({
+        start_sec: c.startSec,
+        end_sec: c.endSec,
+        label: c.label || c.labelCn,
+      }));
+    if (selected.length === 0) {
+      wx.showToast({ title: '请至少勾选 1 段高光片段', icon: 'none' });
+      return;
+    }
+    const target = this.data.previewData;
+    this.setData({ previewVisible: false });
+    await this.submitRenderJob({
+      matchId: target?.match_id || this.data.selectedMatchId || Number(this.data.manualMatchId),
+      steam32: target?.steam32_id || parseSteam32(this.data.steam32Input) || 0,
+      customClips: selected,
+      clipSource: 'preview',
+    });
+  },
+
+  // Phase 4: 未读高光提醒操作
+  async handleWatchAlertRender(
+    e: WechatMiniprogram.CustomEvent<unknown, { matchId: number; steam32Id: number }>,
+  ) {
+    const { matchId, steam32Id } = e.currentTarget.dataset;
+    await this.submitRenderJob({
+      matchId: Number(matchId),
+      steam32: Number(steam32Id),
+    });
+  },
+
+  async handleDismissWatchAlert(e: WechatMiniprogram.CustomEvent<unknown, { alertId: number }>) {
+    const adapter = getDefaultAdapter();
+    const alertId = Number(e.currentTarget.dataset.alertId);
+    try {
+      await dismissWatchAlert(alertId, adapter);
+      this.setData({
+        watchAlerts: this.data.watchAlerts.filter((a) => a.id !== alertId),
+      });
+      await adapter.showToast({ title: '已忽略提醒', icon: 'none' });
+    } catch (err) {
+      await adapter.showToast({
+        title: err instanceof Error ? err.message : '操作失败',
+        icon: 'none',
+      });
+    }
+  },
+
+  async handleSubmitJob() {
+    const steam32 = parseSteam32(this.data.steam32Input) || 0;
+    const matchId = this.data.selectedMatchId || Number(this.data.manualMatchId);
+    await this.submitRenderJob({ matchId, steam32 });
+  },
+
+  async submitRenderJob(params: {
+    matchId: number;
+    steam32: number;
+    customClips?: CustomClipReq[];
+    clipSource?: 'custom' | 'preview' | '';
+  }) {
+    const adapter = getDefaultAdapter();
+    const { matchId, steam32, customClips, clipSource } = params;
 
     if (!steam32) {
       await adapter.showToast({ title: '请先输入有效的 Steam32 ID', icon: 'none' });
@@ -384,39 +628,81 @@ Page({
       return;
     }
 
+    const dualIds = this.data.dualExport
+      ? pickDualTemplates(this.data.selectedTemplateId, this.data.templates)
+      : [this.data.selectedTemplateId];
+
     this.setData({ submitting: true, errorMessage: '' });
     try {
-      const created = await createJob(
-        {
-          match_id: matchId,
-          steam32_id: steam32,
-          template_id: this.data.selectedTemplateId,
-          quality: this.data.quality,
-          bgm: this.data.bgm || undefined,
-          watermark: this.data.removeWatermark ? false : null,
-          custom_tag: this.data.customTag.trim() || undefined,
-        },
-        adapter,
-      );
+      if (dualIds.length >= 2) {
+        const batchRes = await createBatchJobs(
+          {
+            match_id: matchId,
+            steam32_id: steam32,
+            template_ids: dualIds,
+            quality: this.data.quality,
+            bgm: this.data.bgm || undefined,
+            watermark: this.data.removeWatermark ? false : null,
+            custom_tag: this.data.customTag.trim() || undefined,
+            custom_clips: customClips && customClips.length > 0 ? customClips : undefined,
+            clip_source: clipSource || undefined,
+          },
+          adapter,
+        );
 
-      if (created.reused && created.status === 'done') {
-        wx.navigateTo({
-          url: buildSharePagePath(created.job_id, created.share_token),
+        const firstJob = batchRes.jobs && batchRes.jobs[0];
+        if (firstJob) {
+          await this.promptSubscribeForJob(
+            firstJob.job_id,
+            firstJob.template_id,
+            firstJob.share_token,
+          );
+        }
+
+        const modal = await adapter.showModal({
+          title: '横竖屏双出已启动',
+          content: `已提交 ${batchRes.jobs.length} 套模板渲染任务，前往「成片库」查看进度？`,
+          confirmText: '前往成片库',
+          cancelText: '留在此页',
         });
-        return;
-      }
+        if (modal.confirm) {
+          wx.switchTab({ url: '/pages/jobs/index' });
+        }
+      } else {
+        const created = await createJob(
+          {
+            match_id: matchId,
+            steam32_id: steam32,
+            template_id: this.data.selectedTemplateId,
+            quality: this.data.quality,
+            bgm: this.data.bgm || undefined,
+            watermark: this.data.removeWatermark ? false : null,
+            custom_tag: this.data.customTag.trim() || undefined,
+            custom_clips: customClips && customClips.length > 0 ? customClips : undefined,
+            clip_source: clipSource || undefined,
+          },
+          adapter,
+        );
 
-      await this.promptSubscribeForJob(created.job_id, created.template_id, created.share_token);
+        if (created.reused && created.status === 'done') {
+          wx.navigateTo({
+            url: buildSharePagePath(created.job_id, created.share_token),
+          });
+          return;
+        }
 
-      const modal = await adapter.showModal({
-        title: '高光渲染已启动',
-        content: '成片生成后将通过微信服务通知提醒您，现在前往「成片库」查看进度？',
-        confirmText: '前往成片库',
-        cancelText: '留在此页',
-      });
+        await this.promptSubscribeForJob(created.job_id, created.template_id, created.share_token);
 
-      if (modal.confirm) {
-        wx.switchTab({ url: '/pages/jobs/index' });
+        const modal = await adapter.showModal({
+          title: '高光渲染已启动',
+          content: '成片生成后将通过微信服务通知提醒您，现在前往「成片库」查看进度？',
+          confirmText: '前往成片库',
+          cancelText: '留在此页',
+        });
+
+        if (modal.confirm) {
+          wx.switchTab({ url: '/pages/jobs/index' });
+        }
       }
     } catch (err) {
       if (err instanceof ApiError) {
@@ -437,7 +723,8 @@ Page({
         ) {
           const modal = await adapter.showModal({
             title: err.code === 'GUEST_QUOTA_EXCEEDED' ? '今日访客体验已用完' : '积分余额不足',
-            content: err.message || '前往会员中心充值积分或开通创作者月卡，立即畅享无水印高光！',
+            content:
+              err.message || '前往会员中心充值积分或开通创作者月卡，立即畅享无水印高光！',
             confirmText: '去充值/开通',
             cancelText: '稍后再说',
           });
@@ -452,6 +739,7 @@ Page({
     } finally {
       this.setData({ submitting: false });
       void this.refreshAuthState();
+      void this.loadWatchAlerts();
     }
   },
 
@@ -502,5 +790,9 @@ Page({
 
   goToGuide() {
     wx.navigateTo({ url: '/pages/guide/index' });
+  },
+
+  noop() {
+    // prevent drawer tap bubbling to backdrop
   },
 });

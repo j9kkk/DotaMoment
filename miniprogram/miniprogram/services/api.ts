@@ -1,22 +1,37 @@
 import type {
+  BatchCreateJobRequest,
+  BatchCreateJobResponse,
+  BatchEstimateRequest,
+  BatchEstimateResponse,
   BillingBalanceResponse,
   BillingPlansResponse,
   CreateJobRequest,
   CreateJobResponse,
   CreateOrderRequest,
   CreateOrderResponse,
+  CreatePresetRequest,
+  CreatorPreset,
   EstimateRequest,
   Job,
   LedgerResponse,
   OrderDetailResponse,
   OrderListResponse,
   PolicyDecision,
+  PresetsListResponse,
+  PreviewRequest,
+  PreviewResponse,
+  PublishKitResponse,
   RecentMatch,
   RecentMatchesResult,
   SandboxPayResponse,
   SubscribeJobRequest,
   SubscribeJobResponse,
   TemplatesResponse,
+  UpdateWatchRequest,
+  WatchAlertsResponse,
+  WatchCheckNowResponse,
+  WatchStatusResponse,
+  WatchUpdateResponse,
 } from '../types/api';
 import { getHeader, request, requestWithMeta } from './request';
 import { getDefaultAdapter, type WxAdapter } from './wx_adapter';
@@ -202,4 +217,119 @@ export function sandboxPayOrder(
     { method: 'POST' },
     adapter,
   );
+}
+
+// ==================== Phase 4 (v0.4) 创作者套件与赛后监测 API ====================
+
+export function previewMatch(
+  matchId: number,
+  req: PreviewRequest,
+  adapter: WxAdapter = getDefaultAdapter(),
+): Promise<PreviewResponse> {
+  return request<PreviewResponse>(
+    `/api/matches/${encodeURIComponent(String(matchId))}/preview`,
+    { method: 'POST', data: req },
+    adapter,
+  );
+}
+
+export function estimateBatchJobs(
+  req: BatchEstimateRequest,
+  adapter: WxAdapter = getDefaultAdapter(),
+): Promise<BatchEstimateResponse> {
+  return request<BatchEstimateResponse>(
+    '/api/jobs/batch/estimate',
+    { method: 'POST', data: req },
+    adapter,
+  );
+}
+
+export function createBatchJobs(
+  req: BatchCreateJobRequest,
+  adapter: WxAdapter = getDefaultAdapter(),
+): Promise<BatchCreateJobResponse> {
+  return request<BatchCreateJobResponse>(
+    '/api/jobs/batch',
+    { method: 'POST', data: req },
+    adapter,
+  );
+}
+
+export function listPresets(
+  adapter: WxAdapter = getDefaultAdapter(),
+): Promise<PresetsListResponse> {
+  return request<PresetsListResponse>('/api/me/presets', {}, adapter);
+}
+
+export function createPreset(
+  req: CreatePresetRequest,
+  adapter: WxAdapter = getDefaultAdapter(),
+): Promise<CreatorPreset> {
+  return request<CreatorPreset>('/api/me/presets', { method: 'POST', data: req }, adapter);
+}
+
+export function deletePreset(
+  presetId: string,
+  adapter: WxAdapter = getDefaultAdapter(),
+): Promise<{ ok: boolean; preset_id: string }> {
+  return request<{ ok: boolean; preset_id: string }>(
+    `/api/me/presets/${encodeURIComponent(presetId)}`,
+    { method: 'DELETE' },
+    adapter,
+  );
+}
+
+export function getPublishKit(
+  jobId: string,
+  shareToken?: string,
+  adapter: WxAdapter = getDefaultAdapter(),
+): Promise<PublishKitResponse> {
+  const query = shareToken ? `?t=${encodeURIComponent(shareToken)}` : '';
+  return request<PublishKitResponse>(
+    `/api/jobs/${encodeURIComponent(jobId)}/publish-kit${query}`,
+    {},
+    adapter,
+  );
+}
+
+export function getWatchConfig(
+  adapter: WxAdapter = getDefaultAdapter(),
+): Promise<WatchStatusResponse> {
+  return request<WatchStatusResponse>('/api/me/watch', {}, adapter);
+}
+
+export function updateWatchConfig(
+  req: UpdateWatchRequest,
+  adapter: WxAdapter = getDefaultAdapter(),
+): Promise<WatchUpdateResponse> {
+  return request<WatchUpdateResponse>('/api/me/watch', { method: 'PUT', data: req }, adapter);
+}
+
+export function listWatchAlerts(
+  status: 'unread' | 'all' = 'unread',
+  limit = 20,
+  adapter: WxAdapter = getDefaultAdapter(),
+): Promise<WatchAlertsResponse> {
+  return request<WatchAlertsResponse>(
+    `/api/me/watch/alerts?status=${encodeURIComponent(status)}&limit=${encodeURIComponent(String(limit))}`,
+    {},
+    adapter,
+  );
+}
+
+export function dismissWatchAlert(
+  alertId: number,
+  adapter: WxAdapter = getDefaultAdapter(),
+): Promise<{ ok: boolean; alert_id: number }> {
+  return request<{ ok: boolean; alert_id: number }>(
+    `/api/me/watch/alerts/${encodeURIComponent(String(alertId))}/dismiss`,
+    { method: 'POST' },
+    adapter,
+  );
+}
+
+export function checkWatchNow(
+  adapter: WxAdapter = getDefaultAdapter(),
+): Promise<WatchCheckNowResponse> {
+  return request<WatchCheckNowResponse>('/api/me/watch/check-now', { method: 'POST' }, adapter);
 }

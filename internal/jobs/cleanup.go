@@ -213,6 +213,9 @@ func (c *Cleaner) RunOnce(ctx context.Context) (CleanupReport, error) {
 			return rep, err
 		}
 	}
+	if _, perr := c.store.PruneExpiredPreviews(now); perr != nil {
+		log.Printf("清理过期预览缓存失败: %v", perr)
+	}
 	return rep, nil
 }
 
@@ -303,8 +306,13 @@ func (c *Cleaner) cleanOutputsTTL(ctx context.Context, active *ActiveResources, 
 		if strings.HasPrefix(name, ".") || isActiveOutput(name, active) {
 			continue
 		}
-		// 若 .jpg 封面对应的 .mp4 仍在，则跟随 .mp4 一同清理，避免误拆。
-		if strings.HasSuffix(name, ".jpg") {
+		// 若 .jpg 或 -cover.jpg 对应的 .mp4 仍在，则跟随 .mp4 一同清理，避免误拆。
+		if strings.HasSuffix(name, "-cover.jpg") {
+			baseMP4 := filepath.Join(dir, strings.TrimSuffix(name, "-cover.jpg")+".mp4")
+			if _, err := os.Stat(baseMP4); err == nil {
+				continue
+			}
+		} else if strings.HasSuffix(name, ".jpg") {
 			baseMP4 := filepath.Join(dir, strings.TrimSuffix(name, ".jpg")+".mp4")
 			if _, err := os.Stat(baseMP4); err == nil {
 				continue
@@ -321,10 +329,12 @@ func (c *Cleaner) cleanOutputsTTL(ctx context.Context, active *ActiveResources, 
 		}
 		freed := size
 		if !entry.IsDir() && strings.HasSuffix(full, ".mp4") {
-			poster := strings.TrimSuffix(full, ".mp4") + ".jpg"
-			if st, statErr := os.Stat(poster); statErr == nil && !st.IsDir() {
-				if remErr := os.Remove(poster); remErr == nil && st.Size() > 0 {
-					freed += uint64(st.Size())
+			base := strings.TrimSuffix(full, ".mp4")
+			for _, companion := range []string{base + ".jpg", base + "-cover.jpg"} {
+				if st, statErr := os.Stat(companion); statErr == nil && !st.IsDir() {
+					if remErr := os.Remove(companion); remErr == nil && st.Size() > 0 {
+						freed += uint64(st.Size())
+					}
 				}
 			}
 		}
@@ -469,7 +479,7 @@ func isActiveOutput(name string, active *ActiveResources) bool {
 		return false
 	}
 	for jobID := range active.JobIDs {
-		if name == jobID+".mp4" || strings.HasPrefix(name, jobID+".") {
+		if name == jobID+".mp4" || name == jobID+"-cover.jpg" || strings.HasPrefix(name, jobID+".") {
 			return true
 		}
 	}

@@ -18,12 +18,14 @@ import (
 	"github.com/j9kkk/dotamoment/internal/analytics"
 	"github.com/j9kkk/dotamoment/internal/auth"
 	"github.com/j9kkk/dotamoment/internal/billing"
+	"github.com/j9kkk/dotamoment/internal/creator"
 	"github.com/j9kkk/dotamoment/internal/jobs"
 	"github.com/j9kkk/dotamoment/internal/notify"
 	"github.com/j9kkk/dotamoment/internal/obs"
 	"github.com/j9kkk/dotamoment/internal/payment"
 	"github.com/j9kkk/dotamoment/internal/replay"
 	"github.com/j9kkk/dotamoment/internal/storage"
+	"github.com/j9kkk/dotamoment/internal/watcher"
 	"github.com/j9kkk/dotamoment/web"
 )
 
@@ -99,6 +101,20 @@ func main() {
 		os.Exit(1)
 	}
 
+	// Phase 4: 共享单写连接 jobs.db 初始化创作者模板预设库与赛后自动监测仓库。
+	creatorCfg := creator.ConfigFromEnv(authCfg.Enabled)
+	presetStore, err := creator.NewPresetStore(store.DB())
+	if err != nil {
+		logger.Error("init creator preset store failed", "error", err)
+		os.Exit(1)
+	}
+	watcherCfg := watcher.ConfigFromEnv(authCfg.Enabled)
+	watcherStore, err := watcher.NewStore(store.DB())
+	if err != nil {
+		logger.Error("init watcher store failed", "error", err)
+		os.Exit(1)
+	}
+
 	// AUTH_ENABLED=1 时必须在 RecoverInFlight 前注入单事务生命周期钩子，
 	// 确保重启收口 analyzing->failed 任务时同步原子退还冻结积分/配额。
 	if authCfg.Enabled {
@@ -167,6 +183,8 @@ func main() {
 	srv.PublicBaseURL = strings.TrimSpace(os.Getenv("PUBLIC_BASE_URL"))
 	srv.Alerter = alerter
 	srv.Logger = logger
+	srv.PreviewCacheTTL = jobs.PreviewCacheTTLFromEnv()
+	srv.PreviewTimeout = jobs.PreviewTimeoutFromEnv()
 
 	// Phase 2 账号、计费、支付与管理后台处理器装配（AUTH_ENABLED=0 时仍暴露 /api/auth/me 与 /api/billing/estimate 兼容前端）。
 	authMiddleware := auth.NewMiddleware(authStore, authCfg)
@@ -233,8 +251,9 @@ func main() {
 		},
 	})
 	billingHandlers := billing.NewHandlers(billingStore, policyEngine, billing.HandlerDeps{
-		AuthEnabled:   authCfg.Enabled,
-		HasMasterTape: store.HasMasterTape,
+		AuthEnabled:     authCfg.Enabled,
+		HasMasterTape:   store.HasMasterTape,
+		HasMatchPreview: store.HasValidPreview,
 		GetGuestQuota: func(r *http.Request, id auth.Identity) (auth.GuestQuotaStatus, error) {
 			return authStore.GetGuestQuota(id.GuestID, jobs.ClientIP(r, rateCfg.TrustProxyHeaders), time.Now())
 		},
@@ -287,6 +306,32 @@ func main() {
 	notifyHandlers := notify.NewHandlers(notifyStore, notifyJobLookupAdapter{store: store}, notifyIdentityAdapter{}, notifyCfg)
 	analyticsHandlers := analytics.NewHandlers(analyticsStore, analyticsIdentityAdapter{}, authCfg.Enabled, adminDevOpen)
 
+	entitlementAdapter := creatorEntitlementAdapter{
+		authStore:    authStore,
+		billingStore: billingStore,
+	}
+	creatorHandlers := creator.NewHandlers(creator.HandlerDeps{
+		Presets:     presetStore,
+		Jobs:        srv.NewCreatorJobLookup(),
+		Identity:    creatorIdentityAdapter{},
+		Entitlement: entitlementAdapter,
+		Moderator:   creatorModeratorAdapter{moderator: moderator},
+		Config:      creatorCfg,
+	})
+	matchWatcher := watcher.New(
+		watcherStore,
+		watcherMatchFetcherAdapter{client: odClient},
+		entitlementAdapter,
+		watcherCfg,
+	)
+	watcherHandlers := watcher.NewHandlers(watcher.HandlerDeps{
+		Store:       watcherStore,
+		Watcher:     matchWatcher,
+		Identity:    watcherIdentityAdapter{},
+		Entitlement: entitlementAdapter,
+		Config:      watcherCfg,
+	})
+
 	srv.AuthEnabled = authCfg.Enabled
 	srv.AuthMiddleware = authMiddleware
 	srv.AuthStore = authStore
@@ -301,6 +346,9 @@ func main() {
 	srv.NotifyDispatcher = notifyDispatcher
 	srv.AnalyticsStore = analyticsStore
 	srv.AnalyticsHandlers = analyticsHandlers
+	srv.CreatorHandlers = creatorHandlers
+	srv.WatcherHandlers = watcherHandlers
+	srv.WatcherStore = watcherStore
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
@@ -360,30 +408,50 @@ func main() {
 		"worker_offline_after", reaperCfg.WorkerOfflineAfter.String(),
 	)
 
-	// 定期清理过期的 OpenDota 持久化缓存条目，防止 opendota_cache.db 无限增长。
-	if odCache != nil {
-		bgWG.Add(1)
-		go func() {
-			defer bgWG.Done()
-			pruneCache := func() {
-				if n, perr := odCache.Prune(time.Now()); perr != nil {
+	// 定期清理过期的 OpenDota 持久化缓存条目与 match_previews 预览缓存，防止 SQLite 无限增长。
+	bgWG.Add(1)
+	go func() {
+		defer bgWG.Done()
+		pruneCaches := func() {
+			now := time.Now()
+			if odCache != nil {
+				if n, perr := odCache.Prune(now); perr != nil {
 					logger.Warn("prune opendota cache failed", "error", perr)
 				} else if n > 0 {
 					logger.Debug("pruned expired opendota cache entries", "removed", n)
 				}
 			}
-			pruneCache()
-			ticker := time.NewTicker(time.Hour)
-			defer ticker.Stop()
-			for {
-				select {
-				case <-ctx.Done():
-					return
-				case <-ticker.C:
-					pruneCache()
-				}
+			if n, perr := store.PrunePreviews(now); perr != nil {
+				logger.Warn("prune match previews failed", "error", perr)
+			} else if n > 0 {
+				logger.Debug("pruned expired match previews", "removed", n)
 			}
+		}
+		pruneCaches()
+		ticker := time.NewTicker(time.Hour)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				pruneCaches()
+			}
+		}
+	}()
+
+	// Phase 4: 仅当 WATCHER_ENABLED=1 时启动后台错峰赛后自动监测协程，随 ctx 取消优雅退出。
+	if watcherCfg.Enabled {
+		bgWG.Add(1)
+		go func() {
+			defer bgWG.Done()
+			matchWatcher.Run(ctx)
 		}()
+		logger.Info("post-match watcher started",
+			"interval", watcherCfg.Interval.String(),
+			"stagger", watcherCfg.Stagger.String(),
+			"max_per_tick", watcherCfg.MaxPerTick,
+		)
 	}
 
 	// 启动后台订单对账与过期关单协程，随 ctx 取消优雅退出。
@@ -419,6 +487,10 @@ func main() {
 			"moderation_enabled", notifyCfg.ModerationEnabled,
 			"wechat_msg_sec_check", notifyCfg.WeChatMsgSecCheck,
 			"analytics_retention_days", analyticsCfg.RetentionDays,
+			"preview_cache_ttl", srv.PreviewCacheTTL.String(),
+			"preview_timeout", srv.PreviewTimeout.String(),
+			"jianying_max_bundle_mib", creatorCfg.MaxBundleBytes>>20,
+			"watcher_enabled", watcherCfg.Enabled,
 			"spa_embedded", srv.WebFS != nil,
 			"worker_auth_enabled", workerToken != "",
 			"rate_limit_enabled", rateCfg.Enabled,
@@ -733,4 +805,103 @@ func (a *adminBackendAdapter) AdjustUserCredits(ctx context.Context, userID stri
 		Frozen:   res.Frozen,
 		LedgerID: res.LedgerID,
 	}, nil
+}
+
+type creatorIdentityAdapter struct{}
+
+func (creatorIdentityAdapter) Caller(r *http.Request) creator.CallerInfo {
+	id := auth.IdentityFromContext(r.Context())
+	if !id.Authenticated || id.User == nil {
+		return creator.CallerInfo{}
+	}
+	return creator.CallerInfo{
+		UserID:        id.User.ID,
+		Role:          id.User.Role,
+		MPOpenID:      id.User.WeChatMPOpenID,
+		Authenticated: true,
+	}
+}
+
+type watcherIdentityAdapter struct{}
+
+func (watcherIdentityAdapter) Caller(r *http.Request) watcher.CallerInfo {
+	id := auth.IdentityFromContext(r.Context())
+	if !id.Authenticated || id.User == nil {
+		return watcher.CallerInfo{}
+	}
+	return watcher.CallerInfo{
+		UserID:        id.User.ID,
+		Role:          id.User.Role,
+		Authenticated: true,
+	}
+}
+
+type creatorEntitlementAdapter struct {
+	authStore    *auth.Store
+	billingStore *billing.Store
+}
+
+func (a creatorEntitlementAdapter) HasCreatorSubscription(userID string) (bool, error) {
+	uid := strings.TrimSpace(userID)
+	if uid == "" {
+		return false, nil
+	}
+	if a.authStore != nil {
+		if u, err := a.authStore.GetUserByID(uid); err == nil && u != nil && u.Role == auth.RoleAdmin {
+			return true, nil
+		}
+	}
+	if a.billingStore == nil {
+		return false, nil
+	}
+	sub, err := a.billingStore.GetActiveSubscription(uid)
+	if err != nil {
+		return false, err
+	}
+	return sub != nil && sub.IsActive(time.Now()), nil
+}
+
+type creatorModeratorAdapter struct {
+	moderator *notify.Moderator
+}
+
+func (a creatorModeratorAdapter) CheckText(ctx context.Context, text, mpOpenID string) (bool, string) {
+	if a.moderator == nil {
+		return true, ""
+	}
+	res := a.moderator.CheckText(ctx, text, mpOpenID)
+	return res.Allowed, res.Message
+}
+
+type watcherMatchFetcherAdapter struct {
+	client *replay.Client
+}
+
+func (a watcherMatchFetcherAdapter) RecentMatches(ctx context.Context, steam32ID int64) ([]watcher.RecentMatch, error) {
+	if a.client == nil {
+		return nil, errors.New("opendota client not configured")
+	}
+	matches, _, err := a.client.RecentMatchesWithMeta(ctx, steam32ID)
+	if err != nil {
+		if errors.Is(err, replay.ErrRateLimited) {
+			return nil, watcher.ErrRateLimited
+		}
+		return nil, err
+	}
+	out := make([]watcher.RecentMatch, 0, len(matches))
+	for _, m := range matches {
+		out = append(out, watcher.RecentMatch{
+			MatchID:       m.MatchID,
+			HeroID:        m.HeroID,
+			HeroCN:        m.HeroCN,
+			Win:           m.Win,
+			Kills:         m.Kills,
+			Deaths:        m.Deaths,
+			Assists:       m.Assists,
+			Duration:      m.Duration,
+			StartTime:     m.StartTime,
+			ReplayExpired: m.ReplayExpired,
+		})
+	}
+	return out, nil
 }

@@ -71,6 +71,7 @@ type RenderOptions struct {
 	Watermark   *bool           `json:"watermark,omitempty"`
 	CustomTag   string          `json:"custom_tag,omitempty"`
 	CustomClips []CustomClipReq `json:"custom_clips,omitempty"`
+	ClipSource  string          `json:"clip_source,omitempty"`
 }
 
 // WorkerRenderOptions 是 POST /api/worker/claim 透传给渲染 worker 的精简选项视图。
@@ -107,13 +108,22 @@ func (o *RenderOptions) Normalize() *RenderOptions {
 				Label:    strings.TrimSpace(c.Label),
 			}
 		}
+		out.ClipSource = strings.TrimSpace(o.ClipSource)
 	}
 	return out
 }
 
 // Validate 校验渲染选项是否合法；建议先调用 Normalize。
 func (o *RenderOptions) Validate() error {
+	if o != nil {
+		if rawCS := strings.TrimSpace(o.ClipSource); rawCS != "" && rawCS != "custom" && rawCS != "preview" {
+			return fmt.Errorf("clip_source 仅支持 %q 或 %q", "custom", "preview")
+		}
+	}
 	n := o.Normalize()
+	if n.ClipSource != "" && n.ClipSource != "custom" && n.ClipSource != "preview" {
+		return fmt.Errorf("clip_source 仅支持 %q 或 %q", "custom", "preview")
+	}
 	if n.Quality != QualitySocial && n.Quality != QualityHigh {
 		return fmt.Errorf("quality 仅支持 %q 或 %q", QualitySocial, QualityHigh)
 	}
@@ -206,9 +216,10 @@ type LifecycleHooks struct {
 	OnJobFailedTx func(tx *sql.Tx, info JobBillingInfo) (newBillingState string, err error)
 }
 
-// CreateParams 描述单事务创建任务所需的完整参数（含 Phase 2 归属、计费与分享令牌）。
+// CreateParams 描述单事务创建任务所需的完整参数（含 Phase 2/4 归属、批次、计费与分享令牌）。
 type CreateParams struct {
 	ID           string
+	BatchID      string
 	MatchID      int64
 	Steam32ID    int64
 	TemplateID   string
@@ -221,9 +232,28 @@ type CreateParams struct {
 	ShareToken   string
 }
 
+// BatchCreateItem 描述批量单事务建单中的单个子任务及前置扣费/扣配额回调。
+type BatchCreateItem struct {
+	Params       CreateParams
+	BeforeInsert func(tx *sql.Tx) error
+}
+
+// MatchPreview 表示缓存于 SQLite match_previews 表的对局高光预览结果。
+type MatchPreview struct {
+	MatchID    int64
+	Steam32ID  int64
+	Highlights *analyzer.Highlights
+	ReplayPath string
+	CreatedAt  time.Time
+	ExpiresAt  time.Time
+}
+
+const maxMatchPreviews = 500
+
 // Job 是一条任务记录的完整视图。
 type Job struct {
 	ID            string               `json:"job_id"`
+	BatchID       string               `json:"batch_id,omitempty"`
 	MatchID       int64                `json:"match_id"`
 	Steam32ID     int64                `json:"steam32_id"`
 	TemplateID    string               `json:"template_id"`
@@ -237,6 +267,7 @@ type Job struct {
 	Highlights    *analyzer.Highlights `json:"highlights,omitempty"`
 	VideoURL      string               `json:"video_url,omitempty"`
 	PosterURL     string               `json:"poster_url,omitempty"`
+	CoverURL      string               `json:"cover_url,omitempty"`
 	RetryCount    int                  `json:"retry_count,omitempty"`
 	WorkerID      string               `json:"worker_id,omitempty"`
 	UserID        string               `json:"user_id,omitempty"`
@@ -246,6 +277,7 @@ type Job struct {
 	ClientIP      string               `json:"-"`
 	VideoKey      string               `json:"-"`
 	PosterKey     string               `json:"-"`
+	CoverKey      string               `json:"-"`
 	ReplayPath    string               `json:"-"`
 	CreatedAt     time.Time            `json:"created_at"`
 	UpdatedAt     time.Time            `json:"updated_at"`
@@ -351,6 +383,11 @@ func (s *Store) PosterPath(jobID string) string {
 	return filepath.Join(s.OutputDir(), jobID+".jpg")
 }
 
+// CoverPath 返回某任务的自动电竞封面图路径。
+func (s *Store) CoverPath(jobID string) string {
+	return filepath.Join(s.OutputDir(), jobID+"-cover.jpg")
+}
+
 // HasMasterTape 检查 data/clips/{match_id}_{steam32_id} 是否已存在干净母带（timeline.json 或非空 .mp4）。
 func (s *Store) HasMasterTape(matchID, steam32ID int64) bool {
 	if s == nil || matchID <= 0 || steam32ID <= 0 {
@@ -417,6 +454,8 @@ CREATE INDEX IF NOT EXISTS idx_jobs_created ON jobs(created_at DESC);
 		{"cost_credits", `ALTER TABLE jobs ADD COLUMN cost_credits INTEGER NOT NULL DEFAULT 0`},
 		{"billing_state", `ALTER TABLE jobs ADD COLUMN billing_state TEXT NOT NULL DEFAULT 'none'`},
 		{"share_token", `ALTER TABLE jobs ADD COLUMN share_token TEXT NOT NULL DEFAULT ''`},
+		{"batch_id", `ALTER TABLE jobs ADD COLUMN batch_id TEXT NOT NULL DEFAULT ''`},
+		{"cover_key", `ALTER TABLE jobs ADD COLUMN cover_key TEXT NOT NULL DEFAULT ''`},
 	}
 	for _, m := range migrations {
 		has, err := s.hasColumn("jobs", m.column)
@@ -444,6 +483,24 @@ CREATE INDEX IF NOT EXISTS idx_jobs_created ON jobs(created_at DESC);
 	}
 	if _, err := s.db.Exec(`CREATE INDEX IF NOT EXISTS idx_jobs_share_token ON jobs(share_token) WHERE share_token != ''`); err != nil {
 		return fmt.Errorf("创建分享令牌索引失败: %w", err)
+	}
+	if _, err := s.db.Exec(`CREATE INDEX IF NOT EXISTS idx_jobs_batch_id ON jobs(batch_id) WHERE batch_id != ''`); err != nil {
+		return fmt.Errorf("创建批次索引失败: %w", err)
+	}
+	const previewSchema = `
+CREATE TABLE IF NOT EXISTS match_previews (
+	match_id INTEGER NOT NULL,
+	steam32_id INTEGER NOT NULL,
+	highlights_json TEXT NOT NULL,
+	replay_path TEXT NOT NULL DEFAULT '',
+	created_at INTEGER NOT NULL,
+	expires_at INTEGER NOT NULL,
+	PRIMARY KEY (match_id, steam32_id)
+);
+CREATE INDEX IF NOT EXISTS idx_match_previews_exp ON match_previews(expires_at);
+`
+	if _, err := s.db.Exec(previewSchema); err != nil {
+		return fmt.Errorf("初始化 match_previews 表失败: %w", err)
 	}
 	return nil
 }
@@ -517,9 +574,9 @@ func (s *Store) CreateInTx(tx *sql.Tx, p CreateParams) error {
 	}
 	now := time.Now().Unix()
 	_, err = tx.Exec(
-		`INSERT INTO jobs (id, match_id, steam32_id, template_id, priority, options_json, status, stage, client_ip, user_id, cost_credits, billing_state, share_token, created_at, updated_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		p.ID, p.MatchID, p.Steam32ID, templateID, p.Priority, string(optRaw),
+		`INSERT INTO jobs (id, batch_id, match_id, steam32_id, template_id, priority, options_json, status, stage, client_ip, user_id, cost_credits, billing_state, share_token, created_at, updated_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		p.ID, strings.TrimSpace(p.BatchID), p.MatchID, p.Steam32ID, templateID, p.Priority, string(optRaw),
 		StatusAnalyzing, "queued", strings.TrimSpace(p.ClientIP),
 		strings.TrimSpace(p.UserID), p.CostCredits, billingState, strings.TrimSpace(p.ShareToken),
 		now, now,
@@ -547,6 +604,186 @@ func (s *Store) CreateWithBillingTx(p CreateParams, beforeInsert func(tx *sql.Tx
 		return nil, err
 	}
 	return s.Get(p.ID)
+}
+
+// CreateBatchWithBillingTx 在单个 SQLite 事务内顺序执行所有子项的计费回调并插入任务，
+// 任意子项失败时整体回滚，绝不产生半截批次或部分冻结积分。
+func (s *Store) CreateBatchWithBillingTx(items []BatchCreateItem) ([]*Job, error) {
+	if len(items) == 0 {
+		return []*Job{}, nil
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+
+	for _, item := range items {
+		if item.BeforeInsert != nil {
+			if err := item.BeforeInsert(tx); err != nil {
+				return nil, err
+			}
+		}
+		if err := s.CreateInTx(tx, item.Params); err != nil {
+			return nil, err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+
+	out := make([]*Job, 0, len(items))
+	for _, item := range items {
+		j, gerr := s.Get(item.Params.ID)
+		if gerr != nil {
+			return nil, gerr
+		}
+		out = append(out, j)
+	}
+	return out, nil
+}
+
+// GetValidPreview 查询未过期的对局高光预览缓存；不存在或已过期时返回 (nil, nil)。
+func (s *Store) GetValidPreview(matchID, steam32ID int64, now time.Time) (*MatchPreview, error) {
+	if s == nil || matchID <= 0 || steam32ID <= 0 {
+		return nil, nil
+	}
+	if now.IsZero() {
+		now = time.Now()
+	}
+	var (
+		raw        string
+		replayPath string
+		createdAt  int64
+		expiresAt  int64
+	)
+	err := s.db.QueryRow(
+		`SELECT highlights_json, replay_path, created_at, expires_at FROM match_previews WHERE match_id = ? AND steam32_id = ? AND expires_at > ?`,
+		matchID, steam32ID, now.Unix(),
+	).Scan(&raw, &replayPath, &createdAt, &expiresAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var h analyzer.Highlights
+	if err := json.Unmarshal([]byte(raw), &h); err != nil {
+		return nil, fmt.Errorf("解析 match_previews.highlights_json 失败: %w", err)
+	}
+	return &MatchPreview{
+		MatchID:    matchID,
+		Steam32ID:  steam32ID,
+		Highlights: &h,
+		ReplayPath: replayPath,
+		CreatedAt:  time.Unix(createdAt, 0).UTC(),
+		ExpiresAt:  time.Unix(expiresAt, 0).UTC(),
+	}, nil
+}
+
+// GetMatchPreview 是 GetValidPreview 的规范别名。
+func (s *Store) GetMatchPreview(matchID, steam32ID int64, now time.Time) (*MatchPreview, error) {
+	return s.GetValidPreview(matchID, steam32ID, now)
+}
+
+// HasValidPreview 检查 (match_id, steam32_id) 当前是否命中未过期的预览缓存，
+// 供 billing/jobs 服务端防伪造 clip_source="preview" 校验使用。
+func (s *Store) HasValidPreview(matchID, steam32ID int64) bool {
+	if s == nil || matchID <= 0 || steam32ID <= 0 {
+		return false
+	}
+	var exists int
+	err := s.db.QueryRow(
+		`SELECT 1 FROM match_previews WHERE match_id = ? AND steam32_id = ? AND expires_at > ? LIMIT 1`,
+		matchID, steam32ID, time.Now().Unix(),
+	).Scan(&exists)
+	return err == nil && exists == 1
+}
+
+// UpsertPreview 写入或刷新对局预览缓存：先清理过期记录，再按 500 条上限淘汰最旧记录。
+func (s *Store) UpsertPreview(matchID, steam32ID int64, h *analyzer.Highlights, replayPath string, now, expiresAt time.Time) error {
+	if s == nil || matchID <= 0 || steam32ID <= 0 || h == nil {
+		return errors.New("jobs: invalid match preview arguments")
+	}
+	if now.IsZero() {
+		now = time.Now()
+	}
+	if !expiresAt.After(now) {
+		expiresAt = now.Add(24 * time.Hour)
+	}
+	raw, err := json.Marshal(h)
+	if err != nil {
+		return fmt.Errorf("序列化预览高光失败: %w", err)
+	}
+
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
+	nowUnix := now.Unix()
+	expUnix := expiresAt.Unix()
+
+	if _, err := tx.Exec(`DELETE FROM match_previews WHERE expires_at <= ?`, nowUnix); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`
+		INSERT INTO match_previews (match_id, steam32_id, highlights_json, replay_path, created_at, expires_at)
+		VALUES (?, ?, ?, ?, ?, ?)
+		ON CONFLICT(match_id, steam32_id) DO UPDATE SET
+			highlights_json = excluded.highlights_json,
+			replay_path = excluded.replay_path,
+			created_at = excluded.created_at,
+			expires_at = excluded.expires_at
+	`, matchID, steam32ID, string(raw), strings.TrimSpace(replayPath), nowUnix, expUnix); err != nil {
+		return err
+	}
+
+	var count int
+	if err := tx.QueryRow(`SELECT COUNT(*) FROM match_previews`).Scan(&count); err != nil {
+		return err
+	}
+	if count > maxMatchPreviews {
+		excess := count - maxMatchPreviews
+		if _, err := tx.Exec(`
+			DELETE FROM match_previews
+			WHERE rowid IN (
+				SELECT rowid FROM match_previews
+				WHERE NOT (match_id = ? AND steam32_id = ?)
+				ORDER BY created_at ASC, rowid ASC
+				LIMIT ?
+			)
+		`, matchID, steam32ID, excess); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+// SaveMatchPreview 是 UpsertPreview 的规范别名。
+func (s *Store) SaveMatchPreview(matchID, steam32ID int64, h *analyzer.Highlights, replayPath string, now, expiresAt time.Time) error {
+	return s.UpsertPreview(matchID, steam32ID, h, replayPath, now, expiresAt)
+}
+
+// PrunePreviews 清理全部已过期的 match_previews 缓存条目。
+func (s *Store) PrunePreviews(now time.Time) (int64, error) {
+	if s == nil {
+		return 0, nil
+	}
+	if now.IsZero() {
+		now = time.Now()
+	}
+	res, err := s.db.Exec(`DELETE FROM match_previews WHERE expires_at <= ?`, now.Unix())
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
+}
+
+// PruneExpiredPreviews 是 PrunePreviews 的规范别名。
+func (s *Store) PruneExpiredPreviews(now time.Time) (int64, error) {
+	return s.PrunePreviews(now)
 }
 
 // CountInFlightByIP 统计指定客户端 IP 当前在途（analyzing/ready_to_render/rendering）任务数。
@@ -589,7 +826,7 @@ func (s *Store) SetPriority(id string, priority int) error {
 	return nil
 }
 
-const jobColumns = `id, match_id, steam32_id, template_id, priority, options_json, status, stage, progress, error, highlights, replay_path, retry_count, worker_id, client_ip, video_key, poster_key, user_id, cost_credits, billing_state, share_token, created_at, updated_at`
+const jobColumns = `id, batch_id, match_id, steam32_id, template_id, priority, options_json, status, stage, progress, error, highlights, replay_path, retry_count, worker_id, client_ip, video_key, poster_key, cover_key, user_id, cost_credits, billing_state, share_token, created_at, updated_at`
 
 func scanJob(sc interface{ Scan(...any) error }) (*Job, error) {
 	var (
@@ -599,9 +836,9 @@ func scanJob(sc interface{ Scan(...any) error }) (*Job, error) {
 		created     int64
 		updated     int64
 	)
-	if err := sc.Scan(&j.ID, &j.MatchID, &j.Steam32ID, &j.TemplateID, &j.Priority, &optionsJSON,
+	if err := sc.Scan(&j.ID, &j.BatchID, &j.MatchID, &j.Steam32ID, &j.TemplateID, &j.Priority, &optionsJSON,
 		&j.Status, &j.Stage, &j.Progress, &j.Error, &highlights, &j.ReplayPath,
-		&j.RetryCount, &j.WorkerID, &j.ClientIP, &j.VideoKey, &j.PosterKey,
+		&j.RetryCount, &j.WorkerID, &j.ClientIP, &j.VideoKey, &j.PosterKey, &j.CoverKey,
 		&j.UserID, &j.CostCredits, &j.BillingState, &j.ShareToken,
 		&created, &updated); err != nil {
 		return nil, err
@@ -627,6 +864,9 @@ func scanJob(sc interface{ Scan(...any) error }) (*Job, error) {
 		j.VideoURL = fmt.Sprintf("/api/jobs/%s/video", j.ID)
 		if j.PosterKey != "" {
 			j.PosterURL = fmt.Sprintf("/api/jobs/%s/poster", j.ID)
+		}
+		if j.CoverKey != "" {
+			j.CoverURL = fmt.Sprintf("/api/jobs/%s/cover", j.ID)
 		}
 	}
 	return &j, nil
@@ -976,9 +1216,15 @@ func (s *Store) Delete(id string) error {
 // DeleteReturningMedia 删除任务记录、清理本地成片与封面文件，并返回已持久化的对象存储键（video_key/poster_key）。
 // 当任务处于 ready_to_render 且注入了 LifecycleHooks 时，在同一 SQLite 事务内先触发退款钩子再删除记录，杜绝 ClaimNext 抢单窗口。
 func (s *Store) DeleteReturningMedia(id string) (videoKey, posterKey string, err error) {
+	videoKey, posterKey, _, err = s.DeleteReturningAllMedia(id)
+	return videoKey, posterKey, err
+}
+
+// DeleteReturningAllMedia 删除任务记录、清理本地成片/poster/cover 文件，并返回全部持久化对象键。
+func (s *Store) DeleteReturningAllMedia(id string) (videoKey, posterKey, coverKey string, err error) {
 	tx, err := s.db.Begin()
 	if err != nil {
-		return "", "", err
+		return "", "", "", err
 	}
 	defer tx.Rollback()
 
@@ -991,17 +1237,17 @@ func (s *Store) DeleteReturningMedia(id string) (videoKey, posterKey string, err
 		createdUnix  int64
 	)
 	err = tx.QueryRow(
-		`SELECT status, video_key, poster_key, user_id, client_ip, billing_state, cost_credits, created_at FROM jobs WHERE id = ?`,
+		`SELECT status, video_key, poster_key, cover_key, user_id, client_ip, billing_state, cost_credits, created_at FROM jobs WHERE id = ?`,
 		id,
-	).Scan(&status, &videoKey, &posterKey, &userID, &clientIP, &billingState, &costCredits, &createdUnix)
+	).Scan(&status, &videoKey, &posterKey, &coverKey, &userID, &clientIP, &billingState, &costCredits, &createdUnix)
 	if errors.Is(err, sql.ErrNoRows) {
-		return "", "", ErrNotFound
+		return "", "", "", ErrNotFound
 	}
 	if err != nil {
-		return "", "", err
+		return "", "", "", err
 	}
 	if status == StatusAnalyzing || status == StatusRendering {
-		return "", "", ErrJobActive
+		return "", "", "", ErrJobActive
 	}
 	if status == StatusReadyToRender && s.hooks != nil && s.hooks.OnJobFailedTx != nil {
 		info := JobBillingInfo{
@@ -1013,27 +1259,30 @@ func (s *Store) DeleteReturningMedia(id string) (videoKey, posterKey string, err
 			CreatedAt:    time.Unix(createdUnix, 0).UTC(),
 		}
 		if _, herr := s.hooks.OnJobFailedTx(tx, info); herr != nil {
-			return "", "", herr
+			return "", "", "", herr
 		}
 	}
 	res, err := tx.Exec(`DELETE FROM jobs WHERE id = ? AND status NOT IN (?, ?)`,
 		id, StatusAnalyzing, StatusRendering)
 	if err != nil {
-		return "", "", err
+		return "", "", "", err
 	}
 	if n, _ := res.RowsAffected(); n != 1 {
-		return "", "", ErrJobActive
+		return "", "", "", ErrJobActive
 	}
 	if err := tx.Commit(); err != nil {
-		return "", "", err
+		return "", "", "", err
 	}
 	if err := os.Remove(s.VideoPath(id)); err != nil && !os.IsNotExist(err) {
-		return videoKey, posterKey, fmt.Errorf("清理成片失败: %w", err)
+		return videoKey, posterKey, coverKey, fmt.Errorf("清理成片失败: %w", err)
 	}
 	if err := os.Remove(s.PosterPath(id)); err != nil && !os.IsNotExist(err) {
-		return videoKey, posterKey, fmt.Errorf("清理封面失败: %w", err)
+		return videoKey, posterKey, coverKey, fmt.Errorf("清理封面帧失败: %w", err)
 	}
-	return videoKey, posterKey, nil
+	if err := os.Remove(s.CoverPath(id)); err != nil && !os.IsNotExist(err) {
+		return videoKey, posterKey, coverKey, fmt.Errorf("清理电竞封面失败: %w", err)
+	}
+	return videoKey, posterKey, coverKey, nil
 }
 
 // RecoverInFlight 在控制面启动时收口上次进程遗留的在途任务：
@@ -1284,8 +1533,14 @@ func (s *Store) Finish(id, status, reason, videoPath string) error {
 }
 
 // FinishWithMedia 在单个 SQLite 事务内带严格 Worker 归属校验地终结 rendering 任务，
-// 持久化 video_key / poster_key，并原子执行核销/邀请返点或失败退款钩子。
+// 持久化 video_key / poster_key，并原子执行核销/邀请返点或失败退款钩子（向后兼容入口）。
 func (s *Store) FinishWithMedia(id, workerID, status, reason, videoKey, posterKey string) error {
+	return s.FinishWithAllMedia(id, workerID, status, reason, videoKey, posterKey, "")
+}
+
+// FinishWithAllMedia 在单个 SQLite 事务内带严格 Worker 归属校验地终结 rendering 任务，
+// 持久化 video_key / poster_key / cover_key，并原子执行核销/邀请返点或失败退款钩子。
+func (s *Store) FinishWithAllMedia(id, workerID, status, reason, videoKey, posterKey, coverKey string) error {
 	tx, err := s.db.Begin()
 	if err != nil {
 		return err
@@ -1320,9 +1575,9 @@ func (s *Store) FinishWithMedia(id, workerID, status, reason, videoKey, posterKe
 	var res sql.Result
 	now := time.Now().Unix()
 	if status == StatusDone {
-		res, err = tx.Exec(`UPDATE jobs SET status = ?, stage = ?, progress = 100, error = '', video_key = ?, poster_key = ?, updated_at = ?
+		res, err = tx.Exec(`UPDATE jobs SET status = ?, stage = ?, progress = 100, error = '', video_key = ?, poster_key = ?, cover_key = ?, updated_at = ?
 			WHERE id = ? AND status = ? AND (worker_id = '' OR worker_id = ?)`,
-			StatusDone, "rendered", videoKey, posterKey, now, id, StatusRendering, workerID)
+			StatusDone, "rendered", videoKey, posterKey, coverKey, now, id, StatusRendering, workerID)
 	} else {
 		res, err = tx.Exec(`UPDATE jobs SET status = ?, error = ?, updated_at = ?
 			WHERE id = ? AND status = ? AND (worker_id = '' OR worker_id = ?)`,

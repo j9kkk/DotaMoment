@@ -29,11 +29,13 @@ import (
 	"github.com/j9kkk/dotamoment/internal/analyzer"
 	"github.com/j9kkk/dotamoment/internal/auth"
 	"github.com/j9kkk/dotamoment/internal/billing"
+	"github.com/j9kkk/dotamoment/internal/creator"
 	"github.com/j9kkk/dotamoment/internal/notify"
 	"github.com/j9kkk/dotamoment/internal/obs"
 	"github.com/j9kkk/dotamoment/internal/payment"
 	"github.com/j9kkk/dotamoment/internal/replay"
 	"github.com/j9kkk/dotamoment/internal/storage"
+	"github.com/j9kkk/dotamoment/internal/watcher"
 )
 
 // maxVideoUpload 限制成片上传大小（256 MiB），避免单请求把磁盘打满。
@@ -41,6 +43,9 @@ const maxVideoUpload = 256 << 20
 
 // maxPosterUpload 限制成片封面帧上传大小（4 MiB）。
 const maxPosterUpload = 4 << 20
+
+// maxCoverUpload 限制自动电竞封面图上传大小（4 MiB）。
+const maxCoverUpload = 4 << 20
 
 // Server 是 Control Plane 的 HTTP 服务。
 type Server struct {
@@ -104,6 +109,19 @@ type Server struct {
 	AnalyticsStore *analytics.Store
 	// AnalyticsHandlers 注册 POST /api/analytics/events 与 GET /api/admin/funnel 路由。
 	AnalyticsHandlers *analytics.Handlers
+	// CreatorHandlers 注册 /api/me/presets*、/api/jobs/{id}/publish-kit 与 /api/jobs/{id}/jianying-draft 路由。
+	CreatorHandlers *creator.Handlers
+	// WatcherHandlers 注册 /api/me/watch* 赛后自动监测路由。
+	WatcherHandlers *watcher.Handlers
+	// WatcherStore 用于在任务建单成功后将同 match_id 的未读提醒自动标记为 rendered。
+	WatcherStore *watcher.Store
+	// PreviewCacheTTL 控制 match_previews SQLite 缓存有效期（默认 24 小时）。
+	PreviewCacheTTL time.Duration
+	// PreviewTimeout 控制单次 POST /api/matches/{match_id}/preview 等待槽位及解析超时（默认 120 秒）。
+	PreviewTimeout time.Duration
+	// previewMu 与 previewFlights 实现 per-(match_id, steam32_id) singleflight 并发合并。
+	previewMu      sync.Mutex
+	previewFlights map[[2]int64]*previewCall
 	// analyzeSlots 限制同时进行的回放解析数（每个解析约占数百 MB 内存）。
 	analyzeSlots chan struct{}
 	// finishMu 串行化「状态复核 → 本地 rename → Finish」临界区（与 Reaper 共享，绝不跨 S3 上传持锁）：
@@ -127,6 +145,7 @@ func NewServer(store *Store, web func() []byte) *Server {
 		TemplatesDir:       TemplatesDirFromEnv(),
 		Workers:            NewWorkerRegistry(),
 		WorkerOfflineAfter: time.Duration(defaultWorkerOfflineSec) * time.Second,
+		previewFlights:     make(map[[2]int64]*previewCall),
 		analyzeSlots:       make(chan struct{}, 1),
 	}
 }
@@ -242,7 +261,7 @@ func NewBillingLifecycleHooks(authStore *auth.Store, billingStore *billing.Store
 	}
 }
 
-// decorateJobMediaURLs 为已完成任务填充对外展示的 video_url / poster_url：
+// decorateJobMediaURLs 为已完成任务填充对外展示的 video_url / poster_url / cover_url：
 // local 模式与预签名 S3 模式输出控制面端点（302 跳转避免过期）；配置固定 CDN 域名时直接输出 CDN URL。
 // 当 shareToken 非空时，仅对控制面相对路径（/api/jobs/...）自动附加 ?share_token=<token>，绝不污染外链 CDN URL。
 func (s *Server) decorateJobMediaURLs(job *Job, shareToken string) {
@@ -252,6 +271,9 @@ func (s *Server) decorateJobMediaURLs(job *Job, shareToken string) {
 	job.VideoURL = fmt.Sprintf("/api/jobs/%s/video", job.ID)
 	if job.PosterKey != "" {
 		job.PosterURL = fmt.Sprintf("/api/jobs/%s/poster", job.ID)
+	}
+	if job.CoverKey != "" {
+		job.CoverURL = fmt.Sprintf("/api/jobs/%s/cover", job.ID)
 	}
 	if s.isS3Mode() && s.hasStaticCDN() {
 		if job.VideoKey != "" {
@@ -264,6 +286,11 @@ func (s *Server) decorateJobMediaURLs(job *Job, shareToken string) {
 				job.PosterURL = u
 			}
 		}
+		if job.CoverKey != "" {
+			if u, err := s.Storage.PublicURL(job.CoverKey, s.storagePresignTTL()); err == nil && u != "" {
+				job.CoverURL = u
+			}
+		}
 	}
 	if tok := strings.TrimSpace(shareToken); tok != "" {
 		q := "?share_token=" + url.QueryEscape(tok)
@@ -272,6 +299,9 @@ func (s *Server) decorateJobMediaURLs(job *Job, shareToken string) {
 		}
 		if strings.HasPrefix(job.PosterURL, "/api/jobs/") {
 			job.PosterURL += q
+		}
+		if strings.HasPrefix(job.CoverURL, "/api/jobs/") {
+			job.CoverURL += q
 		}
 	}
 }
@@ -326,12 +356,16 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/templates/{id}/poster", s.handleTemplatePoster)
 	mux.HandleFunc("GET /api/players/{steam32_id}/recent-matches", s.handleRecentMatches)
 	mux.HandleFunc("POST /api/players/{steam32_id}/refresh", s.handleRefreshPlayer)
+	mux.HandleFunc("POST /api/matches/{match_id}/preview", s.handleMatchPreview)
+	mux.HandleFunc("POST /api/jobs/batch/estimate", s.handleEstimateBatch)
+	mux.HandleFunc("POST /api/jobs/batch", s.handleCreateBatch)
 	mux.HandleFunc("POST /api/jobs", s.handleCreateJob)
 	mux.HandleFunc("GET /api/jobs", s.handleListJobs)
 	mux.HandleFunc("GET /api/jobs/{id}", s.handleGetJob)
 	mux.HandleFunc("DELETE /api/jobs/{id}", s.handleDeleteJob)
 	mux.HandleFunc("GET /api/jobs/{id}/video", s.handleVideo)
 	mux.HandleFunc("GET /api/jobs/{id}/poster", s.handlePoster)
+	mux.HandleFunc("GET /api/jobs/{id}/cover", s.handleCover)
 
 	mux.Handle("POST /api/worker/claim", workerAuth(http.HandlerFunc(s.handleClaim)))
 	mux.Handle("GET /api/worker/jobs/{id}/replay", workerAuth(http.HandlerFunc(s.handleWorkerReplay)))
@@ -355,6 +389,12 @@ func (s *Server) Handler() http.Handler {
 	}
 	if s.AnalyticsHandlers != nil {
 		s.AnalyticsHandlers.Register(mux)
+	}
+	if s.CreatorHandlers != nil {
+		s.CreatorHandlers.Register(mux)
+	}
+	if s.WatcherHandlers != nil {
+		s.WatcherHandlers.Register(mux)
 	}
 
 	if s.WebFS != nil {
@@ -524,7 +564,11 @@ func (s *Server) handleShare(w http.ResponseWriter, r *http.Request) {
 			if !s.AuthEnabled || job.ShareToken == "" || allowed {
 				s.decorateJobMediaURLs(job, shareTok)
 				publicBase := ResolvePublicBaseURL(r, s.PublicBaseURL, s.TrustProxyHeaders)
-				htmlBytes = InjectShareMeta(htmlBytes, job, publicBase, job.PosterURL)
+				shareImg := job.CoverURL
+				if shareImg == "" {
+					shareImg = job.PosterURL
+				}
+				htmlBytes = InjectShareMeta(htmlBytes, job, publicBase, shareImg)
 			}
 		}
 	}
@@ -639,6 +683,7 @@ type createJobReq struct {
 	Watermark   *bool           `json:"watermark"`
 	CustomTag   string          `json:"custom_tag"`
 	CustomClips []CustomClipReq `json:"custom_clips"`
+	ClipSource  string          `json:"clip_source"`
 }
 
 func (s *Server) handleCreateJob(w http.ResponseWriter, r *http.Request) {
@@ -652,17 +697,19 @@ func (s *Server) handleCreateJob(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	opts := (&RenderOptions{
+	rawOpts := &RenderOptions{
 		Quality:     req.Quality,
 		BGM:         req.BGM,
 		Watermark:   req.Watermark,
 		CustomTag:   req.CustomTag,
 		CustomClips: req.CustomClips,
-	}).Normalize()
-	if err := opts.Validate(); err != nil {
+		ClipSource:  req.ClipSource,
+	}
+	if err := rawOpts.Validate(); err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	opts := rawOpts.Normalize()
 
 	templates, defaultID, loaded := s.templates()
 	templateID := strings.TrimSpace(req.TemplateID)
@@ -745,7 +792,8 @@ func (s *Server) handleCreateJob(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.recordJobSubmitEvent(r, job)
-	go s.analyze(job.ID, job.MatchID, job.Steam32ID, job.RenderOptions)
+	s.markWatchRendered(r, job.MatchID)
+	go s.analyzeWithForce(job.ID, job.MatchID, job.Steam32ID, job.RenderOptions, req.Force)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"job_id":         job.ID,
 		"status":         job.Status,
@@ -777,6 +825,7 @@ func (s *Server) evaluateCreatePolicy(
 	if engine == nil {
 		engine = billing.NewPolicyEngine(billing.DefaultPricingConfig())
 	}
+	effectiveClipSource := s.resolveEffectiveClipSource(matchID, steam32ID, opts)
 	in := billing.PolicyInput{
 		AuthEnabled:   true,
 		Identity:      id,
@@ -786,6 +835,7 @@ func (s *Server) evaluateCreatePolicy(
 		Watermark:     opts.Watermark,
 		CustomTag:     opts.CustomTag,
 		CustomClips:   len(opts.CustomClips),
+		ClipSource:    effectiveClipSource,
 		HasMasterTape: s.Store.HasMasterTape(matchID, steam32ID),
 	}
 	var activeSub *billing.Subscription
@@ -912,6 +962,9 @@ func (s *Server) handleCreateJobAuthed(
 	effectiveOpts.Quality = decision.EffectiveQuality
 	wm = decision.EffectiveWatermark
 	effectiveOpts.Watermark = &wm
+	if len(effectiveOpts.CustomClips) > 0 {
+		effectiveOpts.ClipSource = s.resolveEffectiveClipSource(req.MatchID, req.Steam32ID, opts)
+	}
 
 	// 4. 在单个 SQLite 事务内原子冻结积分/扣减月卡配额/扣减访客配额 + INSERT jobs。
 	jobID, err := newJobID()
@@ -998,7 +1051,8 @@ func (s *Server) handleCreateJobAuthed(
 	}
 
 	s.recordJobSubmitEvent(r, job)
-	go s.analyze(job.ID, job.MatchID, job.Steam32ID, job.RenderOptions)
+	s.markWatchRendered(r, job.MatchID)
+	go s.analyzeWithForce(job.ID, job.MatchID, job.Steam32ID, job.RenderOptions, req.Force)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"job_id":         job.ID,
 		"status":         job.Status,
@@ -1147,7 +1201,7 @@ func (s *Server) handleDeleteJob(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	videoKey, posterKey, err := s.Store.DeleteReturningMedia(id)
+	videoKey, posterKey, coverKey, err := s.Store.DeleteReturningAllMedia(id)
 	if err != nil {
 		switch {
 		case errors.Is(err, ErrNotFound):
@@ -1160,7 +1214,7 @@ func (s *Server) handleDeleteJob(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if s.isS3Mode() {
-		s.deleteS3BestEffort(videoKey, posterKey)
+		s.deleteS3BestEffort(videoKey, posterKey, coverKey)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "job_id": id})
 }
@@ -1249,6 +1303,69 @@ func (s *Server) handlePoster(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "image/jpeg")
 	http.ServeFile(w, r, path)
+}
+
+func (s *Server) handleCover(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	job, err := s.Store.Get(id)
+	if err == ErrNotFound {
+		writeErr(w, http.StatusNotFound, "任务不存在")
+		return
+	}
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "读取任务失败: "+err.Error())
+		return
+	}
+	if allowed, _, _ := s.authorizeJobRead(r, job); !allowed {
+		writeJSON(w, http.StatusForbidden, billing.APIError{
+			Error: "无权访问该封面",
+			Code:  "FORBIDDEN",
+		})
+		return
+	}
+	if job.Status != StatusDone {
+		writeErr(w, http.StatusNotFound, "封面尚未生成")
+		return
+	}
+
+	// 优先分发自动电竞封面图（S3 302 或本地 CoverPath）
+	if job.CoverKey != "" {
+		if s.isS3Mode() {
+			u, uerr := s.Storage.PublicURL(job.CoverKey, s.storagePresignTTL())
+			if uerr != nil {
+				writeErr(w, http.StatusInternalServerError, "生成封面访问链接失败: "+uerr.Error())
+				return
+			}
+			w.Header().Set("Cache-Control", "private, max-age=300")
+			http.Redirect(w, r, u, http.StatusFound)
+			return
+		}
+		coverPath := s.Store.CoverPath(id)
+		if _, err := os.Stat(coverPath); err == nil {
+			w.Header().Set("Content-Type", "image/jpeg")
+			http.ServeFile(w, r, coverPath)
+			return
+		}
+	}
+
+	// 优雅回退至 poster（兼容旧任务或封面生成降级场景）
+	if s.isS3Mode() && job.PosterKey != "" {
+		u, uerr := s.Storage.PublicURL(job.PosterKey, s.storagePresignTTL())
+		if uerr != nil {
+			writeErr(w, http.StatusInternalServerError, "生成封面访问链接失败: "+uerr.Error())
+			return
+		}
+		w.Header().Set("Cache-Control", "private, max-age=300")
+		http.Redirect(w, r, u, http.StatusFound)
+		return
+	}
+	posterPath := s.Store.PosterPath(id)
+	if _, err := os.Stat(posterPath); err == nil {
+		w.Header().Set("Content-Type", "image/jpeg")
+		http.ServeFile(w, r, posterPath)
+		return
+	}
+	writeErr(w, http.StatusNotFound, "封面文件不存在")
 }
 
 func (s *Server) handleClaim(w http.ResponseWriter, r *http.Request) {
@@ -1433,7 +1550,7 @@ func (s *Server) handleResult(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	maxResultBody := int64(maxVideoUpload + maxPosterUpload + formFieldSlack)
+	maxResultBody := int64(maxVideoUpload + maxPosterUpload + maxCoverUpload + formFieldSlack)
 	// 入口先挡一次：已终态/未领取或归属不匹配的任务一律 409，且完全不碰磁盘。
 	// 必须先把（有上限的）请求体读完再回 409：否则 worker 还在上传 30+ MiB 成片时
 	// 服务端就关闭连接，TCP 以 RST 结束，worker 侧看到的是连接重置而不是明确的状态码。
@@ -1488,6 +1605,8 @@ func (s *Server) handleResult(w http.ResponseWriter, r *http.Request) {
 	var (
 		posterTmpFile *os.File
 		posterTmpPath string
+		coverTmpFile  *os.File
+		coverTmpPath  string
 	)
 	defer func() {
 		if posterTmpFile != nil {
@@ -1496,14 +1615,22 @@ func (s *Server) handleResult(w http.ResponseWriter, r *http.Request) {
 		if posterTmpPath != "" {
 			_ = os.Remove(posterTmpPath)
 		}
+		if coverTmpFile != nil {
+			_ = coverTmpFile.Close()
+		}
+		if coverTmpPath != "" {
+			_ = os.Remove(coverTmpPath)
+		}
 	}()
 
 	var (
 		status, reason string
 		written        int64
 		posterWritten  int64
+		coverWritten   int64
 		hasVideo       bool
 		hasPoster      bool
+		hasCover       bool
 	)
 	for {
 		part, perr := mr.NextPart()
@@ -1577,6 +1704,37 @@ func (s *Server) handleResult(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			posterWritten = n
+		case "cover":
+			if hasCover {
+				part.Close()
+				writeErr(w, http.StatusBadRequest, "只能上传一个 cover 文件")
+				return
+			}
+			hasCover = true
+			var cerr2 error
+			coverTmpFile, cerr2 = os.CreateTemp(s.Store.OutputDir(), id+".*.cover.part")
+			if cerr2 != nil {
+				part.Close()
+				writeErr(w, http.StatusInternalServerError, "创建电竞封面临时文件失败: "+cerr2.Error())
+				return
+			}
+			coverTmpPath = coverTmpFile.Name()
+			n, werr := writeUploadLimit(part, coverTmpFile, maxCoverUpload)
+			if werr != nil {
+				part.Close()
+				if isBodyTooLargeErr(werr) {
+					writeErr(w, http.StatusRequestEntityTooLarge, "电竞封面图超过 4 MiB 上限")
+					return
+				}
+				writeErr(w, http.StatusInternalServerError, "写入电竞封面失败: "+werr.Error())
+				return
+			}
+			if n > maxCoverUpload {
+				part.Close()
+				writeErr(w, http.StatusRequestEntityTooLarge, "电竞封面图超过 4 MiB 上限")
+				return
+			}
+			coverWritten = n
 		default:
 			_, _ = io.Copy(io.Discard, io.LimitReader(part, maxFormField))
 		}
@@ -1630,6 +1788,10 @@ func (s *Server) handleResult(w http.ResponseWriter, r *http.Request) {
 			if posterWritten > 0 {
 				posterKey = fmt.Sprintf("outputs/%s-r%d.jpg", id, cur.RetryCount)
 			}
+			var coverKey string
+			if coverWritten > 0 {
+				coverKey = fmt.Sprintf("outputs/%s-r%d-cover.jpg", id, cur.RetryCount)
+			}
 
 			if uerr := s.putFileToStorage(r.Context(), videoKey, tmp, written, "video/mp4"); uerr != nil {
 				writeErr(w, http.StatusInternalServerError, "上传成片到对象存储失败: "+uerr.Error())
@@ -1642,37 +1804,45 @@ func (s *Server) handleResult(w http.ResponseWriter, r *http.Request) {
 					return
 				}
 			}
+			if coverKey != "" {
+				if uerr := s.putFileToStorage(r.Context(), coverKey, coverTmpPath, coverWritten, "image/jpeg"); uerr != nil {
+					s.deleteS3BestEffort(videoKey, posterKey)
+					writeErr(w, http.StatusInternalServerError, "上传电竞封面到对象存储失败: "+uerr.Error())
+					return
+				}
+			}
 
-			var keptVideo, keptPoster bool
+			var keptVideo, keptPoster, keptCover bool
 			posterDest := s.Store.PosterPath(id)
+			coverDest := s.Store.CoverPath(id)
 			s.finishMu.Lock()
 			cur2, gerr2 := s.Store.Get(id)
 			switch {
 			case gerr2 != nil:
 				s.finishMu.Unlock()
-				s.deleteS3BestEffort(videoKey, posterKey)
+				s.deleteS3BestEffort(videoKey, posterKey, coverKey)
 				writeFinishErr(w, gerr2)
 				return
 			case cur2.Status != StatusRendering:
 				s.finishMu.Unlock()
-				s.deleteS3BestEffort(videoKey, posterKey)
+				s.deleteS3BestEffort(videoKey, posterKey, coverKey)
 				writeErr(w, http.StatusConflict, "任务不在 rendering 状态，拒绝改写结果")
 				return
 			case cur2.WorkerID != "" && cur2.WorkerID != workerID:
 				s.finishMu.Unlock()
-				s.deleteS3BestEffort(videoKey, posterKey)
+				s.deleteS3BestEffort(videoKey, posterKey, coverKey)
 				writeErr(w, http.StatusConflict, "任务已被其他 worker 接管，拒绝改写结果")
 				return
 			case cur2.RetryCount != cur.RetryCount:
 				s.finishMu.Unlock()
-				s.deleteS3BestEffort(videoKey, posterKey)
+				s.deleteS3BestEffort(videoKey, posterKey, coverKey)
 				writeErr(w, http.StatusConflict, "任务已进入新一轮重试，拒绝旧尝试结果")
 				return
 			}
 			if s.StorageConfig.KeepLocalCopy {
 				if rerr := os.Rename(tmp, dest); rerr != nil {
 					s.finishMu.Unlock()
-					s.deleteS3BestEffort(videoKey, posterKey)
+					s.deleteS3BestEffort(videoKey, posterKey, coverKey)
 					writeErr(w, http.StatusInternalServerError, "保存本地成片副本失败: "+rerr.Error())
 					return
 				}
@@ -1681,14 +1851,27 @@ func (s *Server) handleResult(w http.ResponseWriter, r *http.Request) {
 					if rerr := os.Rename(posterTmpPath, posterDest); rerr != nil {
 						_ = os.Remove(dest)
 						s.finishMu.Unlock()
-						s.deleteS3BestEffort(videoKey, posterKey)
+						s.deleteS3BestEffort(videoKey, posterKey, coverKey)
 						writeErr(w, http.StatusInternalServerError, "保存本地封面副本失败: "+rerr.Error())
 						return
 					}
 					keptPoster = true
 				}
+				if coverWritten > 0 {
+					if rerr := os.Rename(coverTmpPath, coverDest); rerr != nil {
+						_ = os.Remove(dest)
+						if keptPoster {
+							_ = os.Remove(posterDest)
+						}
+						s.finishMu.Unlock()
+						s.deleteS3BestEffort(videoKey, posterKey, coverKey)
+						writeErr(w, http.StatusInternalServerError, "保存本地电竞封面副本失败: "+rerr.Error())
+						return
+					}
+					keptCover = true
+				}
 			}
-			ferr := s.Store.FinishWithMedia(id, workerID, StatusDone, "", videoKey, posterKey)
+			ferr := s.Store.FinishWithAllMedia(id, workerID, StatusDone, "", videoKey, posterKey, coverKey)
 			s.finishMu.Unlock()
 			if ferr != nil {
 				if keptVideo {
@@ -1697,14 +1880,17 @@ func (s *Server) handleResult(w http.ResponseWriter, r *http.Request) {
 				if keptPoster {
 					_ = os.Remove(posterDest)
 				}
-				s.deleteS3BestEffort(videoKey, posterKey)
+				if keptCover {
+					_ = os.Remove(coverDest)
+				}
+				s.deleteS3BestEffort(videoKey, posterKey, coverKey)
 				writeFinishErr(w, ferr)
 				return
 			}
 
 			s.recordRenderSuccess()
 			s.emitJobTerminal(id, StatusDone, "")
-			doneJob := &Job{ID: id, Status: StatusDone, VideoKey: videoKey, PosterKey: posterKey}
+			doneJob := &Job{ID: id, Status: StatusDone, VideoKey: videoKey, PosterKey: posterKey, CoverKey: coverKey}
 			s.decorateJobMediaURLs(doneJob, "")
 			resp := map[string]any{
 				"ok":        true,
@@ -1712,6 +1898,9 @@ func (s *Server) handleResult(w http.ResponseWriter, r *http.Request) {
 			}
 			if doneJob.PosterURL != "" {
 				resp["poster_url"] = doneJob.PosterURL
+			}
+			if doneJob.CoverURL != "" {
+				resp["cover_url"] = doneJob.CoverURL
 			}
 			writeJSON(w, http.StatusOK, resp)
 			return
@@ -1724,7 +1913,12 @@ func (s *Server) handleResult(w http.ResponseWriter, r *http.Request) {
 		if posterWritten > 0 {
 			posterKey = fmt.Sprintf("outputs/%s.jpg", id)
 		}
+		var coverKey string
+		if coverWritten > 0 {
+			coverKey = fmt.Sprintf("outputs/%s-cover.jpg", id)
+		}
 		posterDest := s.Store.PosterPath(id)
+		coverDest := s.Store.CoverPath(id)
 
 		s.finishMu.Lock()
 		cur, gerr := s.Store.Get(id)
@@ -1755,13 +1949,27 @@ func (s *Server) handleResult(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
-		ferr := s.Store.FinishWithMedia(id, workerID, StatusDone, "", videoKey, posterKey)
+		if coverWritten > 0 {
+			if rerr := os.Rename(coverTmpPath, coverDest); rerr != nil {
+				_ = os.Remove(dest)
+				if posterWritten > 0 {
+					_ = os.Remove(posterDest)
+				}
+				s.finishMu.Unlock()
+				writeErr(w, http.StatusInternalServerError, "保存电竞封面失败: "+rerr.Error())
+				return
+			}
+		}
+		ferr := s.Store.FinishWithAllMedia(id, workerID, StatusDone, "", videoKey, posterKey, coverKey)
 		s.finishMu.Unlock()
 		if ferr != nil {
-			// 持锁期间已完成状态复核，dest/posterDest 一定是本次 rename 出来的，删掉不涉及已发布产物。
+			// 持锁期间已完成状态复核，dest/posterDest/coverDest 一定是本次 rename 出来的，删掉不涉及已发布产物。
 			_ = os.Remove(dest)
 			if posterWritten > 0 {
 				_ = os.Remove(posterDest)
+			}
+			if coverWritten > 0 {
+				_ = os.Remove(coverDest)
 			}
 			writeFinishErr(w, ferr)
 			return
@@ -1774,6 +1982,9 @@ func (s *Server) handleResult(w http.ResponseWriter, r *http.Request) {
 		}
 		if posterKey != "" {
 			resp["poster_url"] = fmt.Sprintf("/api/jobs/%s/poster", id)
+		}
+		if coverKey != "" {
+			resp["cover_url"] = fmt.Sprintf("/api/jobs/%s/cover", id)
 		}
 		writeJSON(w, http.StatusOK, resp)
 	default:
@@ -1820,6 +2031,10 @@ func (s *Server) handleResultForm(w http.ResponseWriter, r *http.Request, id, wo
 
 // analyze 是后台任务：拉回放 → 解析高光 → 落库。串行执行，避免并发解析打满内存。
 func (s *Server) analyze(jobID string, matchID, steam32ID int64, opts *RenderOptions) {
+	s.analyzeWithForce(jobID, matchID, steam32ID, opts, false)
+}
+
+func (s *Server) analyzeWithForce(jobID string, matchID, steam32ID int64, opts *RenderOptions, force bool) {
 	s.analyzeSlots <- struct{}{}
 	defer func() { <-s.analyzeSlots }()
 
@@ -1834,46 +2049,74 @@ func (s *Server) analyze(jobID string, matchID, steam32ID int64, opts *RenderOpt
 		s.emitJobTerminal(jobID, StatusFailed, msg)
 	}
 
-	if err := s.Store.SetStage(jobID, "fetching_replay", 5); errors.Is(err, ErrNotAnalyzing) {
-		s.logger().Warn("job left analyzing state before fetch", "job_id", jobID)
-		return
-	}
-	replayURL, demPath, size, err := replay.FetchReplay(s.OpenDota, matchID, s.Store.ReplayDir())
-	if err != nil {
-		fail("拉取回放失败: " + err.Error())
-		return
-	}
-	s.logger().Info("job replay ready", "job_id", jobID, "dem_path", demPath, "size", replay.HumanSize(size))
+	var (
+		h                *analyzer.Highlights
+		demPath          string
+		usedPreviewCache bool
+	)
 
-	if err := s.Store.SetStage(jobID, analyzer.StageParsing, 40); errors.Is(err, ErrNotAnalyzing) {
-		s.logger().Warn("job left analyzing state before parse", "job_id", jobID)
-		return
+	// 预览缓存直通加速（自动检测模式且非 force，且本地 .dem 完整）
+	if !force && (opts == nil || len(opts.CustomClips) == 0) {
+		if prev, perr := s.Store.GetValidPreview(matchID, steam32ID, time.Now()); perr == nil && prev != nil && prev.Highlights != nil {
+			candDem := prev.ReplayPath
+			if candDem == "" {
+				candDem = s.Store.DemPath(matchID)
+			}
+			if ok, _ := replay.IsCompleteDem(candDem); ok {
+				h = prev.Highlights
+				demPath = candDem
+				usedPreviewCache = true
+			}
+		}
 	}
-	parseFn := s.parseFile
-	if parseFn == nil {
-		parseFn = analyzer.ParseFile
-	}
+
 	var customClips []analyzer.CustomClipInput
 	if opts != nil && len(opts.CustomClips) > 0 {
 		customClips = toAnalyzerCustomClips(opts.CustomClips)
 	}
-	h, err := parseFn(demPath, analyzer.Options{
-		MatchID:     matchID,
-		Steam32ID:   steam32ID,
-		ReplayURL:   replayURL,
-		CustomClips: customClips,
-		Progress: func(stage string, pct int) {
-			_ = s.Store.SetStage(jobID, stage, 40+pct*55/100)
-		},
-	})
-	if err != nil {
-		fail("解析回放失败: " + err.Error())
-		return
+
+	if !usedPreviewCache {
+		if err := s.Store.SetStage(jobID, "fetching_replay", 5); errors.Is(err, ErrNotAnalyzing) {
+			s.logger().Warn("job left analyzing state before fetch", "job_id", jobID)
+			return
+		}
+		replayURL, fetchedPath, size, err := replay.FetchReplay(s.OpenDota, matchID, s.Store.ReplayDir())
+		if err != nil {
+			fail("拉取回放失败: " + err.Error())
+			return
+		}
+		demPath = fetchedPath
+		s.logger().Info("job replay ready", "job_id", jobID, "dem_path", demPath, "size", replay.HumanSize(size))
+
+		if err := s.Store.SetStage(jobID, analyzer.StageParsing, 40); errors.Is(err, ErrNotAnalyzing) {
+			s.logger().Warn("job left analyzing state before parse", "job_id", jobID)
+			return
+		}
+		parseFn := s.parseFile
+		if parseFn == nil {
+			parseFn = analyzer.ParseFile
+		}
+		parsed, err := parseFn(demPath, analyzer.Options{
+			MatchID:     matchID,
+			Steam32ID:   steam32ID,
+			ReplayURL:   replayURL,
+			CustomClips: customClips,
+			Progress: func(stage string, pct int) {
+				_ = s.Store.SetStage(jobID, stage, 40+pct*55/100)
+			},
+		})
+		if err != nil {
+			fail("解析回放失败: " + err.Error())
+			return
+		}
+		h = parsed
 	}
+
 	if h == nil {
 		fail("解析回放失败: 解析结果为空")
 		return
 	}
+	// 无论是否命中预览缓存，均必须强制校验 len(h.Clips) == 0，绝不把 0 片段推进 ready_to_render。
 	if len(h.Clips) == 0 {
 		if len(customClips) > 0 {
 			fail(fmt.Sprintf("比赛 %d 的自定义片段均无效，未生成可渲染片段", matchID))
@@ -1979,6 +2222,13 @@ func (s *Server) recordJobSubmitEvent(r *http.Request, job *Job) {
 			sessionKey = "guest:" + gid
 		}
 	}
+	meta := map[string]any{
+		"match_id":     job.MatchID,
+		"cost_credits": job.CostCredits,
+	}
+	if job.BatchID != "" {
+		meta["batch_id"] = job.BatchID
+	}
 	if err := s.AnalyticsStore.RecordServerEvent(analytics.Event{
 		EventName:  analytics.EventJobSubmit,
 		UserID:     userID,
@@ -1986,13 +2236,159 @@ func (s *Server) recordJobSubmitEvent(r *http.Request, job *Job) {
 		Source:     resolveAnalyticsSource(r),
 		TemplateID: job.TemplateID,
 		JobID:      job.ID,
-		Meta: map[string]any{
-			"match_id":     job.MatchID,
-			"cost_credits": job.CostCredits,
-		},
+		Meta:       meta,
 	}); err != nil {
 		s.logger().Warn("record job_submit analytics event failed", "job_id", job.ID, "error", err)
 	}
+}
+
+// markWatchRendered 在任务建单成功后将同 match_id 的未读赛后监测提醒自动标记为 rendered。
+// AUTH_ENABLED=0 且未登录时回落 watcher.DefaultLocalOwnerID。
+func (s *Server) markWatchRendered(r *http.Request, matchID int64) {
+	if s == nil || s.WatcherStore == nil || matchID <= 0 {
+		return
+	}
+	ownerID := ""
+	if r != nil {
+		id := auth.IdentityFromContext(r.Context())
+		if id.Authenticated && id.User != nil && strings.TrimSpace(id.User.ID) != "" {
+			ownerID = strings.TrimSpace(id.User.ID)
+		}
+	}
+	if ownerID == "" && !s.AuthEnabled {
+		ownerID = watcher.DefaultLocalOwnerID
+	}
+	if ownerID == "" {
+		return
+	}
+	if err := s.WatcherStore.MarkRenderedByMatch(ownerID, matchID); err != nil {
+		s.logger().Warn("mark watch alert rendered failed", "owner_id", ownerID, "match_id", matchID, "error", err)
+	}
+}
+
+type serverCreatorJobLookup struct {
+	srv *Server
+}
+
+// NewCreatorJobLookup 返回与 Server 鉴权/媒体 URL/模板参数一致的 creator.JobLookup 适配器，
+// 供 cmd/server 与端到端集成测试共享。
+func (s *Server) NewCreatorJobLookup() creator.JobLookup {
+	return serverCreatorJobLookup{srv: s}
+}
+
+func (a serverCreatorJobLookup) GetJobForRead(r *http.Request, jobID string) (*creator.JobSnapshot, error) {
+	if a.srv == nil || a.srv.Store == nil {
+		return nil, creator.ErrJobNotFound
+	}
+	job, err := a.srv.Store.Get(jobID)
+	if errors.Is(err, ErrNotFound) {
+		return nil, creator.ErrJobNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	allowed, isShareVisitor, shareTok := a.srv.authorizeJobRead(r, job)
+	if !allowed {
+		return nil, creator.ErrJobForbidden
+	}
+	return a.srv.buildCreatorJobSnapshot(r, job, isShareVisitor, shareTok), nil
+}
+
+func (a serverCreatorJobLookup) GetJobForOwner(r *http.Request, jobID string) (*creator.JobSnapshot, error) {
+	if a.srv == nil || a.srv.Store == nil {
+		return nil, creator.ErrJobNotFound
+	}
+	job, err := a.srv.Store.Get(jobID)
+	if errors.Is(err, ErrNotFound) {
+		return nil, creator.ErrJobNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	if !a.srv.authorizeJobWrite(r, job) {
+		return nil, creator.ErrJobForbidden
+	}
+	return a.srv.buildCreatorJobSnapshot(r, job, false, ""), nil
+}
+
+func (s *Server) buildCreatorJobSnapshot(r *http.Request, job *Job, isShareVisitor bool, shareTok string) *creator.JobSnapshot {
+	s.decorateJobMediaURLs(job, shareTok)
+
+	aspect, width, height, fps := "16:9", 1920, 1080, 60
+	if strings.Contains(job.TemplateID, "9x16") {
+		aspect, width, height = "9:16", 1080, 1920
+	}
+	templates, _, _ := s.templates()
+	for _, tpl := range templates {
+		if tpl.ID == job.TemplateID {
+			if tpl.Aspect != "" {
+				aspect = tpl.Aspect
+			}
+			if tpl.Width > 0 {
+				width = tpl.Width
+			}
+			if tpl.Height > 0 {
+				height = tpl.Height
+			}
+			if tpl.FPS > 0 {
+				fps = tpl.FPS
+			}
+			break
+		}
+	}
+
+	publicBase := ResolvePublicBaseURL(r, s.PublicBaseURL, s.TrustProxyHeaders)
+	shareURL := buildShareURL(job, publicBase)
+	tok := shareTok
+	if !isShareVisitor && tok == "" {
+		tok = strings.TrimSpace(job.ShareToken)
+	}
+	if tok != "" && shareURL != "" {
+		shareURL += "?t=" + url.QueryEscape(tok)
+	}
+
+	snap := &creator.JobSnapshot{
+		JobID:          job.ID,
+		UserID:         job.UserID,
+		IsShareVisitor: isShareVisitor,
+		MatchID:        job.MatchID,
+		Steam32ID:      job.Steam32ID,
+		TemplateID:     job.TemplateID,
+		Aspect:         aspect,
+		Width:          width,
+		Height:         height,
+		FPS:            fps,
+		Status:         job.Status,
+		CoverURL:       job.CoverURL,
+		PosterURL:      job.PosterURL,
+		ShareURL:       shareURL,
+		ClipsDir:       filepath.Join(s.Store.ClipsDir(), fmt.Sprintf("%d_%d", job.MatchID, job.Steam32ID)),
+	}
+	if job.RenderOptions != nil {
+		snap.CustomTag = strings.TrimSpace(job.RenderOptions.CustomTag)
+	}
+	if h := job.Highlights; h != nil {
+		snap.HeroName = h.HeroName
+		snap.HeroCN = h.HeroCN
+		snap.Kills = h.Kills
+		snap.Deaths = h.Deaths
+		snap.Assists = h.Assists
+		snap.Win = h.Win
+		if len(h.Clips) > 0 {
+			snap.Clips = make([]creator.ClipSnapshot, 0, len(h.Clips))
+			for _, c := range h.Clips {
+				snap.Clips = append(snap.Clips, creator.ClipSnapshot{
+					ID:       c.ID,
+					Type:     c.Type,
+					Label:    c.Label,
+					StartSec: c.StartSec,
+					EndSec:   c.EndSec,
+					Score:    c.Score,
+				})
+			}
+		}
+	}
+	return snap
 }
 
 func resolveAnalyticsSource(r *http.Request) string {

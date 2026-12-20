@@ -100,6 +100,19 @@ type chatEvent struct {
 	sec float64 // 游戏时间（ChatEvent.Time 已经是游戏秒）
 }
 
+// buybackRecord 是一条玩家买活记录（来自 CombatLog BUYBACK 或 ChatEvent BUYBACK）。
+type buybackRecord struct {
+	playerIdx int
+	tick      uint32
+	chatSec   float64 // ChatEvent.Time > 0 时优先使用，否则回退 toSec(tick)
+}
+
+// heroLowHP 记录英雄受到有效伤害后剩余血量落入残血阈值的时刻。
+type heroLowHP struct {
+	tick   uint32
+	target string
+}
+
 // BuildCustomHighlights 解析 .dem 回放基础信息（英雄、KDA、胜负、时长、游戏时钟零点），
 // 并按 customClips 精确映射 StartTick/EndTick 生成 Highlights。
 func BuildCustomHighlights(demPath string, opts Options, customClips []CustomClipInput) (*Highlights, error) {
@@ -143,14 +156,17 @@ func ParseFile(path string, opts Options) (*Highlights, error) {
 		assistTicksByPlayer = map[int][]uint32{}    // 索引 -> PlayerResource.m_iAssists 递增时刻
 		seenHeroEnt         = map[int32]bool{}
 
-		lastDmgTick    = map[[2]string]uint32{} // [attackerNPC, targetNPC] -> 最近一次英雄伤害 tick
-		kills          []heroKill               // 真实英雄击杀（排除幻象/非英雄/复生目标，作为连杀窗口的兜底来源）
-		deaths         []heroDeath              // 真实英雄死亡（用于连杀链重置、团战与 KDA 统计）
-		multi          []multikill              // 战斗日志 MULTIKILL（type 15）：Dota 引擎自己判定的连杀
-		killstreaks    []killstreakLog          // 战斗日志 KILLSTREAK（type 16）：连续击杀未阵亡
-		endKillstreaks []killstreakLog          // 战斗日志 END_KILLSTREAK（type 37）：终结敌方连杀
-		roshans        []chatEvent
-		aegises        []chatEvent
+		lastDmgTick      = map[[2]string]uint32{} // [attackerNPC, targetNPC] -> 最近一次英雄伤害 tick
+		kills            []heroKill               // 真实英雄击杀（排除幻象/非英雄/复生目标，作为连杀窗口的兜底来源）
+		deaths           []heroDeath              // 真实英雄死亡（用于连杀链重置、团战与 KDA 统计）
+		multi            []multikill              // 战斗日志 MULTIKILL（type 15）：Dota 引擎自己判定的连杀
+		killstreaks      []killstreakLog          // 战斗日志 KILLSTREAK（type 16）：连续击杀未阵亡
+		endKillstreaks   []killstreakLog          // 战斗日志 END_KILLSTREAK（type 37）：终结敌方连杀
+		roshans          []chatEvent
+		roshanDeathTicks []uint32
+		aegises          []chatEvent
+		buybacks         []buybackRecord
+		lowHPDamages     []heroLowHP
 	)
 
 	p.Callbacks.OnCDemoFileInfo(func(m *dota.CDemoFileInfo) error {
@@ -256,20 +272,35 @@ func ParseFile(path string, opts Options) (*Highlights, error) {
 				gotPostGame = true
 			}
 		case dota.DOTA_COMBATLOG_TYPES_DOTA_COMBATLOG_DAMAGE:
-			if !m.GetIsAttackerHero() || !m.GetIsTargetHero() || m.GetIsTargetIllusion() || m.GetValue() == 0 {
+			if !m.GetIsTargetHero() || m.GetIsTargetIllusion() || m.GetValue() == 0 {
+				return nil
+			}
+			tgt, _ := p.LookupStringByIndex("CombatLogNames", int32(m.GetTargetName()))
+			if tgt == "" {
+				return nil
+			}
+			// 必须在 !m.GetIsAttackerHero() 提前返回之前记录残血，以覆盖防御塔/小兵/肉山打残后的反杀。
+			if hp := m.GetHealth(); hp > 0 && hp <= ClutchMaxHealth {
+				lowHPDamages = append(lowHPDamages, heroLowHP{tick: p.Tick, target: tgt})
+			}
+			if !m.GetIsAttackerHero() {
 				return nil
 			}
 			att, _ := p.LookupStringByIndex("CombatLogNames", int32(m.GetAttackerName()))
-			tgt, _ := p.LookupStringByIndex("CombatLogNames", int32(m.GetTargetName()))
-			if att != "" && tgt != "" && att != tgt {
+			if att != "" && att != tgt {
 				lastDmgTick[[2]string{att, tgt}] = p.Tick
 			}
 		case dota.DOTA_COMBATLOG_TYPES_DOTA_COMBATLOG_DEATH:
+			tgt, _ := p.LookupStringByIndex("CombatLogNames", int32(m.GetTargetName()))
+			// 必须在 !m.GetIsTargetHero() || m.GetIsTargetIllusion() 提前返回之前检测 Roshan 死亡。
+			if tgt == "npc_dota_roshan" {
+				roshanDeathTicks = append(roshanDeathTicks, p.Tick)
+				return nil
+			}
 			// 幻象与非英雄单位的死亡都不是真实击杀。
 			if !m.GetIsTargetHero() || m.GetIsTargetIllusion() {
 				return nil
 			}
-			tgt, _ := p.LookupStringByIndex("CombatLogNames", int32(m.GetTargetName()))
 			if tgt == "" {
 				return nil
 			}
@@ -322,6 +353,10 @@ func ParseFile(path string, opts Options) (*Highlights, error) {
 				return nil
 			}
 			kills = append(kills, heroKill{tick: p.Tick, attacker: att, target: tgt})
+		case dota.DOTA_COMBATLOG_TYPES_DOTA_COMBATLOG_BUYBACK:
+			if idx, ok := normalizePlayerIndex(int(m.GetValue())); ok {
+				buybacks = append(buybacks, buybackRecord{playerIdx: idx, tick: p.Tick})
+			}
 		case dota.DOTA_COMBATLOG_TYPES_DOTA_COMBATLOG_MULTIKILL:
 			// Dota 引擎自己判定的连杀（Type=15，Value=连杀人数，AttackerName=击杀者英雄）。
 			att, _ := p.LookupStringByIndex("CombatLogNames", int32(m.GetAttackerName()))
@@ -356,6 +391,14 @@ func ParseFile(path string, opts Options) (*Highlights, error) {
 				pick = PlayerSlotToIndex(pick)
 			}
 			aegises = append(aegises, chatEvent{p1: pick, sec: float64(m.GetTime())})
+		case dota.DOTA_CHAT_MESSAGE_CHAT_MESSAGE_BUYBACK:
+			if idx, ok := normalizePlayerIndex(int(m.GetPlayerid_1())); ok {
+				buybacks = append(buybacks, buybackRecord{
+					playerIdx: idx,
+					tick:      p.Tick,
+					chatSec:   float64(m.GetTime()),
+				})
+			}
 		}
 		return nil
 	})
@@ -498,6 +541,18 @@ func ParseFile(path string, opts Options) (*Highlights, error) {
 		// 团战：18 秒窗口内敌方至少阵亡 3 名英雄且目标玩家参与 >= 2 次击杀/助攻。
 		// 其中含主角直接击杀的团战作为主高光，纯助攻团战作为辅助位兜底。
 		events = append(events, TeamfightEvents(enemyDeaths)...)
+
+		// 买活反杀：玩家买活后 45s 内（下一次真实阵亡前）直接击杀 >=1 或参与 >=2 次。
+		buybackSecs := collectBuybackSecs(buybacks, target.index, toSec)
+		events = append(events, BuybackTurnaroundEvents(buybackSecs, realDeathSecs, enemyDeaths)...)
+
+		// 肉山团灭：Roshan 死亡 ±30s 内敌方阵亡 >=3 名且目标玩家参与 >=1 次。
+		roshanSecs := collectRoshanSecs(roshans, roshanDeathTicks, toSec)
+		events = append(events, RoshanWipeEvents(roshanSecs, enemyDeaths)...)
+
+		// 残血反杀：受伤后剩余血量 0 < HP <= 200 且 8s 内未阵亡并直接击杀敌方英雄。
+		lowHPSecs := collectLowHPSecs(lowHPDamages, target.heroNPC, toSec)
+		events = append(events, ClutchKillEvents(lowHPSecs, killSecs, deathSecs)...)
 
 		// 超神 / 终结敌方超神：连续击杀未阵亡达到 9 杀，或终结敌方 >= 9 杀连杀。
 		engineStreaks := targetKillstreakRecords(killstreaks, playerOf, target.index, toSec)
@@ -751,6 +806,58 @@ func PlayerSlotToIndex(slot int) int {
 		return 5 + (slot - 128)
 	}
 	return slot
+}
+
+func normalizePlayerIndex(raw int) (int, bool) {
+	idx := raw
+	if idx >= 128 {
+		idx = PlayerSlotToIndex(idx)
+	}
+	if idx < 0 || idx >= 10 {
+		return 0, false
+	}
+	return idx, true
+}
+
+func collectBuybackSecs(records []buybackRecord, targetIdx int, toSec func(uint32) float64) []float64 {
+	var out []float64
+	for _, bb := range records {
+		if bb.playerIdx != targetIdx {
+			continue
+		}
+		sec := bb.chatSec
+		if sec <= 0 {
+			sec = toSec(bb.tick)
+		}
+		out = append(out, sec)
+	}
+	return out
+}
+
+func collectRoshanSecs(chatRoshans []chatEvent, deathTicks []uint32, toSec func(uint32) float64) []float64 {
+	out := make([]float64, 0, len(chatRoshans)+len(deathTicks))
+	for _, rs := range chatRoshans {
+		if rs.sec > 0 {
+			out = append(out, rs.sec)
+		}
+	}
+	for _, rt := range deathTicks {
+		out = append(out, toSec(rt))
+	}
+	return out
+}
+
+func collectLowHPSecs(damages []heroLowHP, targetHeroNPC string, toSec func(uint32) float64) []float64 {
+	if targetHeroNPC == "" {
+		return nil
+	}
+	var out []float64
+	for _, lh := range damages {
+		if lh.target == targetHeroNPC {
+			out = append(out, toSec(lh.tick))
+		}
+	}
+	return out
 }
 
 // multiChain 是引擎自己判定的一条连杀链：

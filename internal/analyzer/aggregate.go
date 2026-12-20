@@ -35,53 +35,80 @@ const (
 	SoloKillScore = 35
 	// AssistTeamfightScore 主角 0 击杀、仅参与助攻的团战分值（低于主角击杀类事件）。
 	AssistTeamfightScore = 30
+
+	// BuybackTurnaroundWindow 买活反杀判定窗口（秒）。
+	BuybackTurnaroundWindow = 45.0
+	// BuybackAnchorMaxGap 首次击杀/助攻距买活不超过该间隔（秒）时，片段锚点包含买活时刻。
+	BuybackAnchorMaxGap = 15.0
+	// RoshanWipeWindow 肉山团灭判定窗口（Roshan 死亡前后 ±秒）。
+	RoshanWipeWindow = 30.0
+	// RoshanWipeMinEnemyDeaths 肉山团灭窗口内敌方最少阵亡英雄数。
+	RoshanWipeMinEnemyDeaths = 3
+	// RoshanWipeMinParticipation 目标玩家在肉山团灭窗口内最少参与次数。
+	RoshanWipeMinParticipation = 1
+	// ClutchMaxHealth 残血反杀判定的受伤后剩余血量上限（0 < HP <= 200）。
+	ClutchMaxHealth = 200
+	// ClutchKillWindow 残血后完成直接击杀的最大窗口（秒）。
+	ClutchKillWindow = 8.0
 )
 
 // 高光类型与标签。
 const (
-	TypeSoloKill    = "solo_kill"
-	TypeDoubleKill  = "double_kill"
-	TypeGodlike     = "godlike"
-	TypeTeamfight   = "teamfight"
-	TypeTripleKill  = "triple_kill"
-	TypeUltraKill   = "ultra_kill"
-	TypeRampage     = "rampage"
-	TypeAegisSnatch = "aegis_snatch"
-	TypeCustom      = "custom"
+	TypeSoloKill          = "solo_kill"
+	TypeDoubleKill        = "double_kill"
+	TypeGodlike           = "godlike"
+	TypeTeamfight         = "teamfight"
+	TypeTripleKill        = "triple_kill"
+	TypeClutchKill        = "clutch_kill"
+	TypeAegisSnatch       = "aegis_snatch"
+	TypeBuybackTurnaround = "buyback_turnaround"
+	TypeRoshanWipe        = "roshan_wipe"
+	TypeUltraKill         = "ultra_kill"
+	TypeRampage           = "rampage"
+	TypeCustom            = "custom"
 
-	LabelSoloKill    = "HERO KILL"
-	LabelDoubleKill  = "DOUBLE KILL"
-	LabelGodlike     = "GODLIKE"
-	LabelTeamfight   = "TEAMFIGHT"
-	LabelTripleKill  = "TRIPLE KILL"
-	LabelUltraKill   = "ULTRA KILL"
-	LabelRampage     = "RAMPAGE"
-	LabelAegisSnatch = "AEGIS SNATCH"
-	LabelCustom      = "CUSTOM CLIP"
+	LabelSoloKill          = "HERO KILL"
+	LabelDoubleKill        = "DOUBLE KILL"
+	LabelGodlike           = "GODLIKE"
+	LabelTeamfight         = "TEAMFIGHT"
+	LabelTripleKill        = "TRIPLE KILL"
+	LabelClutchKill        = "CLUTCH KILL"
+	LabelAegisSnatch       = "AEGIS SNATCH"
+	LabelBuybackTurnaround = "BUYBACK TURNAROUND"
+	LabelRoshanWipe        = "ROSHAN WIPE"
+	LabelUltraKill         = "ULTRA KILL"
+	LabelRampage           = "RAMPAGE"
+	LabelCustom            = "CUSTOM CLIP"
 )
 
 // 合并重叠区间时取的优先级（主角直接击杀优先于纯团战）：
-// rampage > ultra_kill > aegis_snatch > triple_kill > double_kill > godlike > teamfight > solo_kill。
+// rampage > ultra_kill > roshan_wipe > buyback_turnaround > aegis_snatch > clutch_kill > triple_kill > double_kill > godlike > teamfight > solo_kill。
 var typePriority = map[string]int{
-	TypeSoloKill:    1,
-	TypeTeamfight:   2,
-	TypeGodlike:     3,
-	TypeDoubleKill:  4,
-	TypeTripleKill:  5,
-	TypeAegisSnatch: 6,
-	TypeUltraKill:   7,
-	TypeRampage:     8,
+	TypeSoloKill:          1,
+	TypeTeamfight:         2,
+	TypeGodlike:           3,
+	TypeDoubleKill:        4,
+	TypeTripleKill:        5,
+	TypeClutchKill:        6,
+	TypeAegisSnatch:       7,
+	TypeBuybackTurnaround: 8,
+	TypeRoshanWipe:        9,
+	TypeUltraKill:         10,
+	TypeRampage:           11,
 }
 
 var typeScore = map[string]int{
-	TypeSoloKill:    SoloKillScore, // 主角零散单杀，高分片段不足时优先于纯助攻团战兜底
-	TypeTeamfight:   45,            // 含主角击杀的团战；纯助攻团战通过 eventScore 降为 AssistTeamfightScore (30)
-	TypeGodlike:     42,
-	TypeDoubleKill:  48,
-	TypeTripleKill:  50,
-	TypeAegisSnatch: 60,
-	TypeUltraKill:   80,
-	TypeRampage:     100,
+	TypeSoloKill:          SoloKillScore, // 主角零散单杀，高分片段不足时优先于纯助攻团战兜底
+	TypeTeamfight:         45,            // 含主角击杀的团战；纯助攻团战通过 eventScore 降为 AssistTeamfightScore (30)
+	TypeGodlike:           42,
+	TypeDoubleKill:        48,
+	TypeTripleKill:        50,
+	TypeClutchKill:        55,
+	TypeAegisSnatch:       60,
+	TypeBuybackTurnaround: 65,
+	TypeRoshanWipe:        70,
+	TypeUltraKill:         80,
+	TypeRampage:           100,
 }
 
 // Event 是一次被识别出的高光事件（尚未扩展、未合并）。
@@ -118,12 +145,18 @@ func (e Event) label() string {
 		return LabelTeamfight
 	case TypeTripleKill:
 		return LabelTripleKill
+	case TypeClutchKill:
+		return LabelClutchKill
+	case TypeAegisSnatch:
+		return LabelAegisSnatch
+	case TypeBuybackTurnaround:
+		return LabelBuybackTurnaround
+	case TypeRoshanWipe:
+		return LabelRoshanWipe
 	case TypeUltraKill:
 		return LabelUltraKill
 	case TypeRampage:
 		return LabelRampage
-	case TypeAegisSnatch:
-		return LabelAegisSnatch
 	case TypeCustom:
 		return LabelCustom
 	}
@@ -361,6 +394,263 @@ func GodlikeEvents(killSecs, deathSecs []float64, engineStreaks, shutdowns []Kil
 	}
 
 	sort.SliceStable(events, func(i, j int) bool { return events[i].StartSec < events[j].StartSec })
+	return events
+}
+
+// ClipLabelCN 将高光类型（如 "buyback_turnaround"）或英文标签（如 "BUYBACK TURNAROUND"）
+// 映射为统一的中文高光短标题。空串回退 "高光时刻"，未知非空字符串原样返回以保留自定义标题。
+func ClipLabelCN(clipTypeOrLabel string) string {
+	raw := strings.TrimSpace(clipTypeOrLabel)
+	if raw == "" {
+		return "高光时刻"
+	}
+	norm := strings.Join(strings.Fields(strings.ReplaceAll(strings.ToUpper(raw), "_", " ")), " ")
+	switch norm {
+	case "RAMPAGE":
+		return "五杀暴走"
+	case "ULTRA KILL":
+		return "四杀狂飙"
+	case "TRIPLE KILL":
+		return "三杀收割"
+	case "DOUBLE KILL":
+		return "双杀斩获"
+	case "AEGIS SNATCH":
+		return "极限抢盾"
+	case "GODLIKE":
+		return "超越神杀"
+	case "TEAMFIGHT":
+		return "高能团战"
+	case "HERO KILL", "SOLO KILL":
+		return "精准单杀"
+	case "BUYBACK TURNAROUND":
+		return "买活反杀"
+	case "ROSHAN WIPE":
+		return "肉山团灭"
+	case "CLUTCH KILL":
+		return "残血反杀"
+	case "CUSTOM", "CUSTOM CLIP":
+		return "自定义高光"
+	case "HIGHLIGHT":
+		return "天秀高光"
+	default:
+		return raw
+	}
+}
+
+// dedupSortedSecs 将时间戳副本排序并按 tol（秒）去重。
+func dedupSortedSecs(secs []float64, tol float64) []float64 {
+	if len(secs) == 0 {
+		return nil
+	}
+	cp := make([]float64, len(secs))
+	copy(cp, secs)
+	sort.Float64s(cp)
+	out := make([]float64, 0, len(cp))
+	for _, s := range cp {
+		if len(out) == 0 || s-out[len(out)-1] > tol {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+// BuybackTurnaroundEvents 检测买活反杀：
+// 玩家买活时刻 bbSec 后 45.0s 内（且在玩家下一次真实阵亡前），目标玩家直接击杀敌方英雄 >= 1 次
+// 或参与敌方阵亡（击杀+助攻）>= 2 次；若首次行动距 bbSec <= 15s 取 [bbSec, lastActionSec]，
+// 否则取 [firstActionSec, lastActionSec]（避免前扩过多泉水跑图）。
+// 同一买活在 2.0s 内的重复记录自动去重。
+func BuybackTurnaroundEvents(buybackSecs, targetDeathSecs []float64, enemyDeaths []CombatDeath) []Event {
+	const buybackDedupTol = 2.0
+
+	bbs := dedupSortedSecs(buybackSecs, buybackDedupTol)
+	if len(bbs) == 0 || len(enemyDeaths) == 0 {
+		return nil
+	}
+
+	tDeaths := make([]float64, len(targetDeathSecs))
+	copy(tDeaths, targetDeathSecs)
+	sort.Float64s(tDeaths)
+
+	eDeaths := make([]CombatDeath, len(enemyDeaths))
+	copy(eDeaths, enemyDeaths)
+	sort.SliceStable(eDeaths, func(i, j int) bool { return eDeaths[i].Sec < eDeaths[j].Sec })
+
+	var events []Event
+	for _, bbSec := range bbs {
+		windowEnd := bbSec + BuybackTurnaroundWindow
+		// 查找买活之后目标玩家的下一次真实阵亡时刻（严格晚于 bbSec）。
+		hasNextDeath := false
+		nextDeath := 0.0
+		di := sort.Search(len(tDeaths), func(i int) bool { return tDeaths[i] > bbSec })
+		if di < len(tDeaths) {
+			hasNextDeath = true
+			nextDeath = tDeaths[di]
+		}
+
+		kills := 0
+		participations := 0
+		firstAction := 0.0
+		lastAction := 0.0
+		for _, ed := range eDeaths {
+			if ed.Sec < bbSec {
+				continue
+			}
+			if ed.Sec > windowEnd {
+				break
+			}
+			if hasNextDeath && ed.Sec >= nextDeath {
+				break
+			}
+			if !ed.TargetParticipated && !ed.TargetKilled {
+				continue
+			}
+			if participations == 0 {
+				firstAction = ed.Sec
+			}
+			lastAction = ed.Sec
+			participations++
+			if ed.TargetKilled {
+				kills++
+			}
+		}
+
+		if kills < 1 && participations < 2 {
+			continue
+		}
+		startSec := firstAction
+		if firstAction-bbSec <= BuybackAnchorMaxGap {
+			startSec = bbSec
+		}
+		events = append(events, Event{
+			Type:        TypeBuybackTurnaround,
+			StartSec:    startSec,
+			EndSec:      lastAction,
+			TargetKills: kills,
+		})
+	}
+	sort.SliceStable(events, func(i, j int) bool { return events[i].StartSec < events[j].StartSec })
+	return events
+}
+
+// RoshanWipeEvents 检测肉山团灭：
+// 任一 Roshan 死亡时刻 rSec 前后 ±30.0s 窗口内，敌方真实英雄阵亡 >= 3 名
+// 且目标玩家参与（击杀或助攻）其中 >= 1 次；事件区间取 [firstEnemyDeathSec, lastEnemyDeathSec]。
+// 同一 Roshan 死亡在 5.0s 内的重复记录自动去重。
+func RoshanWipeEvents(roshanSecs []float64, enemyDeaths []CombatDeath) []Event {
+	const roshanDedupTol = 5.0
+
+	roshans := dedupSortedSecs(roshanSecs, roshanDedupTol)
+	if len(roshans) == 0 || len(enemyDeaths) < RoshanWipeMinEnemyDeaths {
+		return nil
+	}
+
+	eDeaths := make([]CombatDeath, len(enemyDeaths))
+	copy(eDeaths, enemyDeaths)
+	sort.SliceStable(eDeaths, func(i, j int) bool { return eDeaths[i].Sec < eDeaths[j].Sec })
+
+	var events []Event
+	for _, rSec := range roshans {
+		lo := rSec - RoshanWipeWindow
+		hi := rSec + RoshanWipeWindow
+		count := 0
+		participations := 0
+		kills := 0
+		firstDeath := 0.0
+		lastDeath := 0.0
+		for _, ed := range eDeaths {
+			if ed.Sec < lo {
+				continue
+			}
+			if ed.Sec > hi {
+				break
+			}
+			if count == 0 {
+				firstDeath = ed.Sec
+			}
+			lastDeath = ed.Sec
+			count++
+			if ed.TargetParticipated || ed.TargetKilled {
+				participations++
+			}
+			if ed.TargetKilled {
+				kills++
+			}
+		}
+		if count < RoshanWipeMinEnemyDeaths || participations < RoshanWipeMinParticipation {
+			continue
+		}
+		events = append(events, Event{
+			Type:        TypeRoshanWipe,
+			StartSec:    firstDeath,
+			EndSec:      lastDeath,
+			TargetKills: kills,
+		})
+	}
+	sort.SliceStable(events, func(i, j int) bool { return events[i].StartSec < events[j].StartSec })
+	return events
+}
+
+// ClutchKillEvents 检测残血反杀：
+// 目标玩家受伤后剩余血量满足 0 < health <= 200（由调用方按 ClutchMaxHealth 过滤后传入 lowHPSecs），
+// 且在随后 8.0s 内（ClutchKillWindow）未阵亡并完成敌方英雄直接击杀；
+// 事件区间为 [lowHPSec, killSec]，连续 10s 内自动合并去重。
+func ClutchKillEvents(lowHPSecs, killSecs, deathSecs []float64) []Event {
+	const clutchMergeGap = 10.0
+
+	if len(lowHPSecs) == 0 || len(killSecs) == 0 {
+		return nil
+	}
+
+	lows := make([]float64, len(lowHPSecs))
+	copy(lows, lowHPSecs)
+	sort.Float64s(lows)
+
+	ks := make([]float64, len(killSecs))
+	copy(ks, killSecs)
+	sort.Float64s(ks)
+
+	ds := make([]float64, len(deathSecs))
+	copy(ds, deathSecs)
+	sort.Float64s(ds)
+
+	diedBetween := func(from, to float64) bool {
+		i := sort.SearchFloat64s(ds, from)
+		return i < len(ds) && ds[i] <= to
+	}
+
+	var events []Event
+	for _, k := range ks {
+		lo := k - ClutchKillWindow
+		startIdx := sort.SearchFloat64s(lows, lo)
+		matched := false
+		matchedLow := 0.0
+		for i := startIdx; i < len(lows) && lows[i] <= k; i++ {
+			if !diedBetween(lows[i], k) {
+				matchedLow = lows[i]
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			continue
+		}
+		if n := len(events); n > 0 && matchedLow <= events[n-1].EndSec+clutchMergeGap {
+			if matchedLow < events[n-1].StartSec {
+				events[n-1].StartSec = matchedLow
+			}
+			if k > events[n-1].EndSec {
+				events[n-1].EndSec = k
+			}
+			events[n-1].TargetKills++
+			continue
+		}
+		events = append(events, Event{
+			Type:        TypeClutchKill,
+			StartSec:    matchedLow,
+			EndSec:      k,
+			TargetKills: 1,
+		})
+	}
 	return events
 }
 

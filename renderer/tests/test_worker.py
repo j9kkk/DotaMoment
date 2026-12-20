@@ -49,6 +49,15 @@ def parse_multipart(body: bytes, content_type: str):
                 fields["poster_content_type"] = (
                     head.split(b"Content-Type:", 1)[1].split(b"\r\n", 1)[0].decode().strip()
                 )
+        elif b'name="cover"' in part:
+            head, data = part.split(b"\r\n\r\n", 1)
+            payload = data[:data.rfind(b"\r\n")]
+            fields["cover_bytes"] = len(payload)
+            fields["cover_name"] = head.split(b'filename="')[1].split(b'"')[0].decode()
+            if b"Content-Type:" in head:
+                fields["cover_content_type"] = (
+                    head.split(b"Content-Type:", 1)[1].split(b"\r\n", 1)[0].decode().strip()
+                )
     return fields
 
 
@@ -585,6 +594,55 @@ class WorkerTests(unittest.TestCase):
         self.assertEqual(plane.results[0]["poster_name"], "abc123.jpg")
         self.assertEqual(plane.results[0]["poster_content_type"], "image/jpeg")
 
+    def test_generate_cover_failure_does_not_fail_main_job(self):
+        plane = self._plane([make_job()])
+        fake_jpg = b"\xff\xd8\xff\xe0" + b"P" * 64 + b"\xff\xd9"
+
+        def fake_extract(video_path, dest_path, at_sec=None, *, template=None):
+            with open(dest_path, "wb") as fh:
+                fh.write(fake_jpg)
+            return dest_path
+
+        with mock.patch.object(worker_mod, "extract_poster", side_effect=fake_extract), \
+                mock.patch.object(worker_mod.cover, "generate_cover",
+                                  side_effect=RuntimeError("pillow boom")):
+            with self.assertLogs("worker", level="WARNING") as cm:
+                self.assertEqual(self._worker(plane).run(), 0)
+        self.assertEqual(len(plane.results), 1)
+        self.assertEqual(plane.results[0]["status"], "done")
+        self.assertEqual(plane.results[0]["video_bytes"], 4108)
+        self.assertEqual(plane.results[0]["poster_bytes"], len(fake_jpg))
+        self.assertNotIn("cover_bytes", plane.results[0])
+        self.assertTrue(any("生成电竞封面失败" in m for m in cm.output))
+
+    def test_generate_cover_success_attaches_cover_to_result(self):
+        plane = self._plane([make_job()])
+        fake_poster = b"\xff\xd8\xff\xe0" + b"P" * 64 + b"\xff\xd9"
+        fake_cover = b"\xff\xd8\xff\xe0" + b"C" * 192 + b"\xff\xd9"
+
+        def fake_extract(video_path, dest_path, at_sec=None, *, template=None):
+            with open(dest_path, "wb") as fh:
+                fh.write(fake_poster)
+            return dest_path
+
+        def fake_cover_gen(highlights, template, dest_path, *,
+                           render_options=None, templates_dir=None, poster_path=None):
+            self.assertEqual(poster_path.endswith("abc123.jpg"), True)
+            with open(dest_path, "wb") as fh:
+                fh.write(fake_cover)
+            return dest_path
+
+        with mock.patch.object(worker_mod, "extract_poster", side_effect=fake_extract), \
+                mock.patch.object(worker_mod.cover, "generate_cover", side_effect=fake_cover_gen):
+            self.assertEqual(self._worker(plane).run(), 0)
+        self.assertEqual(len(plane.results), 1)
+        self.assertEqual(plane.results[0]["status"], "done")
+        self.assertEqual(plane.results[0]["video_bytes"], 4108)
+        self.assertEqual(plane.results[0]["poster_bytes"], len(fake_poster))
+        self.assertEqual(plane.results[0]["cover_bytes"], len(fake_cover))
+        self.assertEqual(plane.results[0]["cover_name"], "abc123-cover.jpg")
+        self.assertEqual(plane.results[0]["cover_content_type"], "image/jpeg")
+
 
 class ControlPlaneUnitTests(unittest.TestCase):
     def test_claim_maps_204_to_none(self):
@@ -794,6 +852,77 @@ class ControlPlaneUnitTests(unittest.TestCase):
             self.assertNotIn("poster", seen["files"])
         finally:
             for p in (video, poster, empty_poster):
+                if os.path.exists(p):
+                    os.unlink(p)
+
+    def test_post_result_with_cover_attaches_all_and_closes_handles(self):
+        seen = {}
+        captured_handles = []
+
+        class Resp:
+            status_code = 200
+            text = ""
+
+            def raise_for_status(self):
+                pass
+
+            def json(self):
+                return {"ok": True}
+
+        class Session:
+            def __init__(self, boom=False):
+                self.boom = boom
+                self.headers = {}
+
+            def post(self, url, data=None, files=None, timeout=None):
+                seen.clear()
+                seen.update(data=data, files=files)
+                captured_handles.clear()
+                for key in ("video", "poster", "cover"):
+                    if key in files:
+                        fh = files[key][1]
+                        assert not fh.closed, "%s handle must be open during post" % key
+                        captured_handles.append(fh)
+                if self.boom:
+                    raise RuntimeError("network drop")
+                return Resp()
+
+        with tempfile.NamedTemporaryFile(suffix=".mp4", delete=False) as vfh:
+            vfh.write(b"\x00" * 64)
+            video = vfh.name
+        with tempfile.NamedTemporaryFile(suffix=".jpg", delete=False) as pfh:
+            pfh.write(b"\xff\xd8\xff\xd9")
+            poster = pfh.name
+        with tempfile.NamedTemporaryFile(suffix="-cover.jpg", delete=False) as cfh:
+            cfh.write(b"\xff\xd8\xff\xe0" + b"C" * 32 + b"\xff\xd9")
+            cover_path = cfh.name
+        with tempfile.NamedTemporaryFile(suffix="-empty.jpg", delete=False) as efh:
+            empty_cover = efh.name
+        try:
+            out = ControlPlane("http://x", session=Session()).post_result(
+                "j1", "done", video_path=video, poster_path=poster, cover_path=cover_path)
+            self.assertEqual(out, {"ok": True})
+            self.assertEqual(seen["files"]["cover"][0], os.path.basename(cover_path))
+            self.assertEqual(seen["files"]["cover"][2], "image/jpeg")
+            self.assertEqual(len(captured_handles), 3)
+            self.assertTrue(all(fh.closed for fh in captured_handles),
+                            "video/poster/cover 全部文件句柄必须在 finally 中关闭")
+
+            with self.assertRaises(RuntimeError):
+                ControlPlane("http://x", session=Session(boom=True)).post_result(
+                    "j1", "done", video_path=video, poster_path=poster, cover_path=cover_path)
+            self.assertEqual(len(captured_handles), 3)
+            self.assertTrue(all(fh.closed for fh in captured_handles))
+
+            # Empty or missing cover file is ignored gracefully.
+            ControlPlane("http://x", session=Session()).post_result(
+                "j1", "done", video_path=video, cover_path=empty_cover)
+            self.assertNotIn("cover", seen["files"])
+            ControlPlane("http://x", session=Session()).post_result(
+                "j1", "done", video_path=video, cover_path="/nonexistent/cover.jpg")
+            self.assertNotIn("cover", seen["files"])
+        finally:
+            for p in (video, poster, cover_path, empty_cover):
                 if os.path.exists(p):
                     os.unlink(p)
 

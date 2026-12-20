@@ -175,8 +175,12 @@ CLIP_LABEL_CN_MAP: Dict[str, str] = {
     "TEAMFIGHT": "高能团战",
     "HERO KILL": "精准单杀",
     "SOLO KILL": "精准单杀",
+    "BUYBACK TURNAROUND": "买活反杀",
+    "ROSHAN WIPE": "肉山团灭",
+    "CLUTCH KILL": "残血反杀",
     "HIGHLIGHT": "天秀高光",
     "CUSTOM": "高光时刻",
+    "CUSTOM CLIP": "自定义高光",
 }
 
 

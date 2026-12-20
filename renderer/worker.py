@@ -5,7 +5,7 @@ Contract (see the P0 card / internal/jobs/api.go):
     POST /api/worker/claim                      -> 204 (idle) | 200 job JSON
     GET  /api/worker/jobs/{id}/replay           -> streamed .dem (Range aware)
     POST /api/worker/jobs/{id}/heartbeat        -> {"stage","progress","message"} -> 200
-    POST /api/worker/jobs/{id}/result           -> multipart: status/reason/video[/poster] -> 200
+    POST /api/worker/jobs/{id}/result           -> multipart: status/reason/video[/poster][/cover] -> 200
 
 Environment:
 
@@ -45,6 +45,7 @@ from typing import Dict, Optional
 import requests
 
 import compositor
+import cover
 import recorder
 import templates
 
@@ -266,7 +267,8 @@ class ControlPlane:
 
     def post_result(self, job_id: str, status: str, reason: str = "",
                     video_path: Optional[str] = None,
-                    poster_path: Optional[str] = None) -> Dict:
+                    poster_path: Optional[str] = None,
+                    cover_path: Optional[str] = None) -> Dict:
         """Report a job result. Always multipart/form-data.
 
         The control plane reads the body with ``r.MultipartReader()`` (it streams
@@ -288,6 +290,10 @@ class ControlPlane:
                 poster_fh = open(poster_path, "rb")
                 handles.append(poster_fh)
                 files["poster"] = (os.path.basename(poster_path), poster_fh, "image/jpeg")
+            if cover_path and os.path.isfile(cover_path) and os.path.getsize(cover_path) > 0:
+                cover_fh = open(cover_path, "rb")
+                handles.append(cover_fh)
+                files["cover"] = (os.path.basename(cover_path), cover_fh, "image/jpeg")
             resp = self.session.post(
                 self._url("/api/worker/jobs/%s/result" % job_id),
                 files=files, timeout=3600)
@@ -477,10 +483,22 @@ class RenderWorker:
                 video = renderer.render(job.get("highlights") or {}, dem, job_id)
             poster = extract_poster(video, os.path.join(work, "%s.jpg" % job_id),
                                     template=template)
+            try:
+                cover_file = cover.generate_cover(
+                    job.get("highlights") or {},
+                    template,
+                    os.path.join(work, "%s-cover.jpg" % job_id),
+                    render_options=render_options,
+                    templates_dir=self.templates_dir,
+                    poster_path=poster,
+                )
+            except Exception as exc:  # noqa: BLE001 - best-effort, never fail the job
+                log.warning("生成电竞封面失败（忽略，不影响成片上传）: %s", exc)
+                cover_file = None
             progress("uploading", 95, "上传成片 %s（%.1f MB）"
                      % (os.path.basename(video), os.path.getsize(video) / 1e6))
             result = self.plane.post_result(job_id, "done", video_path=video,
-                                            poster_path=poster)
+                                            poster_path=poster, cover_path=cover_file)
             log.info("job %s done: %s", job_id, result)
         except WorkerStopped:
             self._fail(job_id, "worker 收到退出信号，渲染中断")

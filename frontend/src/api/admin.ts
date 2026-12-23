@@ -4,6 +4,7 @@ import type {
   AdminJobItem,
   AdminOverview,
   AdminUserItem,
+  AuditLogEntry,
   FunnelReport,
   Order,
 } from '../types/api';
@@ -66,8 +67,50 @@ export function adjustAdminUserCredits(
   );
 }
 
+export function updateAdminUserStatus(
+  userId: string,
+  status: 'active' | 'banned',
+): Promise<{ ok: boolean; user_id: string; status: string; revoked_sessions: number }> {
+  return apiRequest<{ ok: boolean; user_id: string; status: string; revoked_sessions: number }>(
+    `/api/admin/users/${encodeURIComponent(userId)}/status`,
+    {
+      method: 'PATCH',
+      body: JSON.stringify({ status }),
+    },
+  );
+}
+
+export function updateAdminUserRole(
+  userId: string,
+  role: 'user' | 'admin',
+): Promise<{ ok: boolean; user_id: string; role: string }> {
+  return apiRequest<{ ok: boolean; user_id: string; role: string }>(
+    `/api/admin/users/${encodeURIComponent(userId)}/role`,
+    {
+      method: 'PATCH',
+      body: JSON.stringify({ role }),
+    },
+  );
+}
+
 export function getAdminFunnel(days = 7): Promise<FunnelReport> {
   const sp = new URLSearchParams();
   sp.set('days', String(days));
   return apiRequest<FunnelReport>(`/api/admin/funnel?${sp.toString()}`);
+}
+
+export function getAdminAuditLogs(params: {
+  action?: string;
+  user_id?: string;
+  limit?: number;
+  offset?: number;
+} = {}): Promise<{ items: AuditLogEntry[]; total: number }> {
+  const sp = new URLSearchParams();
+  if (params.action) sp.set('action', params.action);
+  if (params.user_id) sp.set('user_id', params.user_id);
+  sp.set('limit', String(params.limit ?? 50));
+  sp.set('offset', String(params.offset ?? 0));
+  return apiRequest<{ items: AuditLogEntry[]; total: number }>(
+    `/api/admin/audit-logs?${sp.toString()}`,
+  );
 }

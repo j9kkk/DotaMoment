@@ -53,25 +53,36 @@ export function Navbar() {
           ) : auth.authenticated && auth.user ? (
             <>
               <Link to="/billing" className="balance-chip" title="前往会员与积分中心">
-                {auth.subscription && auth.subscription.status === 'active' ? (
-                  <span className="vip-dot">
-                    ★ {PLAN_NAME_TEXT[auth.subscription.plan_code] || '会员'} 剩{' '}
-                    {auth.subscription.quota_remaining} 次
-                  </span>
-                ) : null}
-                <span>
-                  积分 <strong>{auth.balance}</strong>
-                  {auth.frozen > 0 ? ` (冻结 ${auth.frozen})` : ''}
-                </span>
+                {isAdmin || auth.unlimited_credits ? (
+                  <>
+                    <span className="vip-dot">★ 管理员最高权限</span>
+                    <span>
+                      积分 <strong>∞ 无限</strong>
+                    </span>
+                  </>
+                ) : (
+                  <>
+                    {auth.subscription && auth.subscription.status === 'active' ? (
+                      <span className="vip-dot">
+                        ★ {PLAN_NAME_TEXT[auth.subscription.plan_code] || '会员'} 剩{' '}
+                        {auth.subscription.quota_remaining} 次
+                      </span>
+                    ) : null}
+                    <span>
+                      积分 <strong>{auth.balance}</strong>
+                      {auth.frozen > 0 ? ` (冻结 ${auth.frozen})` : ''}
+                    </span>
+                  </>
+                )}
               </Link>
               <button
                 type="button"
                 className="secondary sm"
                 onClick={() => openAuthModal('steam')}
-                title="绑定或修改常用 Steam32 好友代码"
+                title="管理主邮箱与绑定微信 / 手机 / Steam32"
               >
-                {auth.user.nickname || auth.user.user_id}
-                {auth.user.steam32_id > 0 ? ` · #${auth.user.steam32_id}` : ' · 绑定 Steam32'}
+                {auth.user.nickname || auth.user.email || auth.user.user_id}
+                {auth.user.steam32_id > 0 ? ` · #${auth.user.steam32_id}` : ' · 账号绑定'}
               </button>
               <button type="button" className="secondary sm" onClick={() => void logout()}>
                 退出

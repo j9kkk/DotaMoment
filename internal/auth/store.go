@@ -52,15 +52,21 @@ func BeijingDay(t time.Time) string {
 	return t.In(BeijingLocation).Format("2006-01-02")
 }
 
-// User 表示持久化注册用户。
+// User 表示持久化注册用户（邮箱作为主账号标识，支持后期可选绑定微信/手机/Steam32）。
 type User struct {
 	ID              string    `json:"user_id"`
+	Email           string    `json:"email,omitempty"`
+	EmailVerified   bool      `json:"email_verified"`
+	Phone           string    `json:"phone,omitempty"`
+	HasPassword     bool      `json:"has_password"`
+	WeChatBound     bool      `json:"wechat_bound"`
 	Role            string    `json:"role"`
 	Nickname        string    `json:"nickname"`
 	AvatarURL       string    `json:"avatar_url,omitempty"`
 	WeChatUnionID   string    `json:"-"`
 	WeChatWebOpenID string    `json:"-"`
 	WeChatMPOpenID  string    `json:"-"`
+	PasswordHash    string    `json:"-"`
 	Steam32ID       int64     `json:"steam32_id"`
 	ReferralCode    string    `json:"referral_code"`
 	ReferredBy      string    `json:"referred_by,omitempty"`
@@ -103,9 +109,10 @@ type GuestQuotaStatus struct {
 	Remaining int    `json:"remaining"`
 }
 
-// Config 控制鉴权、会话、访客配额与微信登录参数。
+// Config 控制鉴权、会话、访客配额、邮箱自主注册与微信登录参数。
 type Config struct {
 	Enabled            bool     // AUTH_ENABLED（默认 false）
+	DisableEmailAuth   bool     // AUTH_EMAIL_ENABLED=0 时关闭邮箱注册/登录（默认开启）
 	SessionSecret      string   // AUTH_SESSION_SECRET（为空时在 AUTH_ENABLED=1 时自动生成进程临时密钥并打 WARN）
 	SessionTTLDays     int      // AUTH_SESSION_TTL_DAYS（默认 30）
 	CookieSecure       bool     // AUTH_COOKIE_SECURE（默认 false，生产 HTTPS 设 1）
@@ -113,18 +120,32 @@ type Config struct {
 	GuestDailyLimit    int      // GUEST_DAILY_LIMIT（默认 2）
 	GuestDailyIPLimit  int      // GUEST_DAILY_IP_LIMIT（默认 GuestDailyLimit*2 = 4）
 	AdminUserIDs       []string // ADMIN_USER_IDS（逗号分隔 user_id）
+	AdminEmails        []string // ADMIN_EMAILS（逗号分隔邮箱，自动提升为 admin）
 	PublicBaseURL      string   // PUBLIC_BASE_URL（拼装微信回调 URL 与邀请链接）
 	WeChatWebAppID     string   // WECHAT_WEB_APP_ID
 	WeChatWebAppSecret string   // WECHAT_WEB_APP_SECRET
 	WeChatWebRedirect  string   // WECHAT_WEB_REDIRECT_URI（默认 {PUBLIC_BASE_URL}/api/auth/wechat/callback）
-	WeChatMPAppID      string   // WECHAT_MP_APP_ID
-	WeChatMPAppSecret  string   // WECHAT_MP_APP_SECRET
-	TrustProxyHeaders  bool     // TRUST_PROXY_HEADERS
+	WeChatMPAppID       string   // WECHAT_MP_APP_ID
+	WeChatMPAppSecret   string   // WECHAT_MP_APP_SECRET
+	TrustProxyHeaders   bool     // TRUST_PROXY_HEADERS
+	EmailVerifyRequired bool     // AUTH_EMAIL_VERIFY_REQUIRED（默认 false）
+	EmailProvider       string   // EMAIL_PROVIDER（"sandbox" | "smtp"，默认 "sandbox"）
+	SMTPHost            string   // SMTP_HOST
+	SMTPPort            int      // SMTP_PORT（默认 465）
+	SMTPUsername        string   // SMTP_USERNAME
+	SMTPPassword        string   // SMTP_PASSWORD
+	SMTPFrom            string   // SMTP_FROM
+}
+
+// EmailAuthEnabled 返回邮箱注册与密码登录是否开启（默认开启）。
+func (c Config) EmailAuthEnabled() bool {
+	return !c.DisableEmailAuth
 }
 
 // ConfigFromEnv 从环境变量加载鉴权配置（全部具备安全默认值）。
 func ConfigFromEnv() Config {
 	enabled := envBool("AUTH_ENABLED", false)
+	emailEnabled := envBool("AUTH_EMAIL_ENABLED", true)
 	secret := strings.TrimSpace(os.Getenv("AUTH_SESSION_SECRET"))
 	if secret == "" && enabled {
 		secret = GenerateEphemeralSecret()
@@ -147,22 +168,44 @@ func ConfigFromEnv() Config {
 	if redirectURI == "" && pubBase != "" {
 		redirectURI = pubBase + "/api/auth/wechat/callback"
 	}
+	smtpHost := strings.TrimSpace(os.Getenv("SMTP_HOST"))
+	emailProvider := strings.ToLower(strings.TrimSpace(os.Getenv("EMAIL_PROVIDER")))
+	if emailProvider == "" {
+		if smtpHost != "" {
+			emailProvider = EmailProviderSMTP
+		} else {
+			emailProvider = EmailProviderSandbox
+		}
+	}
+	smtpPort := envInt("SMTP_PORT", defaultSMTPPort)
+	if smtpPort <= 0 {
+		smtpPort = defaultSMTPPort
+	}
 	return Config{
-		Enabled:            enabled,
-		SessionSecret:      secret,
-		SessionTTLDays:     ttlDays,
-		CookieSecure:       envBool("AUTH_COOKIE_SECURE", false),
-		DevLoginEnabled:    envBool("AUTH_DEV_LOGIN", false),
-		GuestDailyLimit:    guestLimit,
-		GuestDailyIPLimit:  guestIPLimit,
-		AdminUserIDs:       splitCSV(os.Getenv("ADMIN_USER_IDS")),
-		PublicBaseURL:      pubBase,
-		WeChatWebAppID:     strings.TrimSpace(os.Getenv("WECHAT_WEB_APP_ID")),
-		WeChatWebAppSecret: strings.TrimSpace(os.Getenv("WECHAT_WEB_APP_SECRET")),
-		WeChatWebRedirect:  redirectURI,
-		WeChatMPAppID:      strings.TrimSpace(os.Getenv("WECHAT_MP_APP_ID")),
-		WeChatMPAppSecret:  strings.TrimSpace(os.Getenv("WECHAT_MP_APP_SECRET")),
-		TrustProxyHeaders:  envBool("TRUST_PROXY_HEADERS", false),
+		Enabled:             enabled,
+		DisableEmailAuth:    !emailEnabled,
+		SessionSecret:       secret,
+		SessionTTLDays:      ttlDays,
+		CookieSecure:        envBool("AUTH_COOKIE_SECURE", false),
+		DevLoginEnabled:     envBool("AUTH_DEV_LOGIN", false),
+		GuestDailyLimit:     guestLimit,
+		GuestDailyIPLimit:   guestIPLimit,
+		AdminUserIDs:        splitCSV(os.Getenv("ADMIN_USER_IDS")),
+		AdminEmails:         splitCSV(os.Getenv("ADMIN_EMAILS")),
+		PublicBaseURL:       pubBase,
+		WeChatWebAppID:      strings.TrimSpace(os.Getenv("WECHAT_WEB_APP_ID")),
+		WeChatWebAppSecret:  strings.TrimSpace(os.Getenv("WECHAT_WEB_APP_SECRET")),
+		WeChatWebRedirect:   redirectURI,
+		WeChatMPAppID:       strings.TrimSpace(os.Getenv("WECHAT_MP_APP_ID")),
+		WeChatMPAppSecret:   strings.TrimSpace(os.Getenv("WECHAT_MP_APP_SECRET")),
+		TrustProxyHeaders:   envBool("TRUST_PROXY_HEADERS", false),
+		EmailVerifyRequired: envBool("AUTH_EMAIL_VERIFY_REQUIRED", false),
+		EmailProvider:       emailProvider,
+		SMTPHost:            smtpHost,
+		SMTPPort:            smtpPort,
+		SMTPUsername:        strings.TrimSpace(os.Getenv("SMTP_USERNAME")),
+		SMTPPassword:        strings.TrimSpace(os.Getenv("SMTP_PASSWORD")),
+		SMTPFrom:            strings.TrimSpace(os.Getenv("SMTP_FROM")),
 	}
 }
 
@@ -186,15 +229,23 @@ func normalizeConfig(cfg Config) Config {
 			slog.Warn("AUTH_SESSION_SECRET is empty; generated ephemeral signing secret")
 		}
 	}
+	cfg.EmailProvider = strings.ToLower(strings.TrimSpace(cfg.EmailProvider))
+	cfg.SMTPHost = strings.TrimSpace(cfg.SMTPHost)
+	if cfg.SMTPPort <= 0 {
+		cfg.SMTPPort = defaultSMTPPort
+	}
+	cfg.SMTPUsername = strings.TrimSpace(cfg.SMTPUsername)
+	cfg.SMTPFrom = strings.TrimSpace(cfg.SMTPFrom)
 	return cfg
 }
 
 // Store 持久化用户、会话与访客每日配额，共享 jobs.Store 的同一个 *sql.DB。
 type Store struct {
-	db       *sql.DB
-	cfg      Config
-	adminIDs map[string]struct{}
-	now      func() time.Time
+	db          *sql.DB
+	cfg         Config
+	adminIDs    map[string]struct{}
+	adminEmails map[string]struct{}
+	now         func() time.Time
 }
 
 // NewStore 在共享 SQLite *sql.DB 上初始化 auth 表结构并返回 Store。
@@ -209,11 +260,18 @@ func NewStore(db *sql.DB, cfg Config) (*Store, error) {
 			admins[trimmed] = struct{}{}
 		}
 	}
+	adminEmails := make(map[string]struct{}, len(norm.AdminEmails))
+	for _, rawEmail := range norm.AdminEmails {
+		if trimmed := strings.ToLower(strings.TrimSpace(rawEmail)); trimmed != "" {
+			adminEmails[trimmed] = struct{}{}
+		}
+	}
 	s := &Store{
-		db:       db,
-		cfg:      norm,
-		adminIDs: admins,
-		now:      time.Now,
+		db:          db,
+		cfg:         norm,
+		adminIDs:    admins,
+		adminEmails: adminEmails,
+		now:         time.Now,
 	}
 	if err := s.Migrate(); err != nil {
 		return nil, err
@@ -240,11 +298,15 @@ func (s *Store) SetClock(fn func() time.Time) {
 	s.now = fn
 }
 
-// Migrate 执行 users / sessions / guest_daily_usage 幂等建表与建索引。
+// Migrate 执行 users / sessions / guest_daily_usage 幂等建表、增量加列与建索引。
 func (s *Store) Migrate() error {
 	const ddl = `
 CREATE TABLE IF NOT EXISTS users (
 	id TEXT PRIMARY KEY,
+	email TEXT NOT NULL DEFAULT '',
+	email_verified INTEGER NOT NULL DEFAULT 0,
+	password_hash TEXT NOT NULL DEFAULT '',
+	phone TEXT NOT NULL DEFAULT '',
 	role TEXT NOT NULL DEFAULT 'user',
 	nickname TEXT NOT NULL DEFAULT '',
 	avatar_url TEXT NOT NULL DEFAULT '',
@@ -292,25 +354,97 @@ CREATE INDEX IF NOT EXISTS idx_guest_daily_day ON guest_daily_usage(day);
 	if _, err := s.db.Exec(ddl); err != nil {
 		return fmt.Errorf("auth migrate: %w", err)
 	}
+
+	// 兼容旧版 jobs.db：幂等补齐邮箱、密码哈希、手机号列。
+	addCols := []struct {
+		name string
+		spec string
+	}{
+		{name: "email", spec: "TEXT NOT NULL DEFAULT ''"},
+		{name: "email_verified", spec: "INTEGER NOT NULL DEFAULT 0"},
+		{name: "password_hash", spec: "TEXT NOT NULL DEFAULT ''"},
+		{name: "phone", spec: "TEXT NOT NULL DEFAULT ''"},
+	}
+	for _, col := range addCols {
+		exists, err := s.hasColumn("users", col.name)
+		if err != nil {
+			return fmt.Errorf("auth migrate check column %s: %w", col.name, err)
+		}
+		if !exists {
+			if _, err := s.db.Exec(`ALTER TABLE users ADD COLUMN ` + col.name + ` ` + col.spec); err != nil {
+				return fmt.Errorf("auth migrate add column %s: %w", col.name, err)
+			}
+		}
+	}
+
+	const idxDDL = `
+CREATE UNIQUE INDEX IF NOT EXISTS idx_users_email
+	ON users(email) WHERE email != '';
+CREATE UNIQUE INDEX IF NOT EXISTS idx_users_phone
+	ON users(phone) WHERE phone != '';
+`
+	if _, err := s.db.Exec(idxDDL); err != nil {
+		return fmt.Errorf("auth migrate email/phone indexes: %w", err)
+	}
+	if err := s.migrateVerifyTables(); err != nil {
+		return err
+	}
 	return nil
 }
 
-func (s *Store) applyAdminOverride(u *User) {
+func (s *Store) hasColumn(table, column string) (bool, error) {
+	rows, err := s.db.Query(`PRAGMA table_info(` + table + `)`)
+	if err != nil {
+		return false, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var (
+			cid       int
+			name      string
+			ctype     string
+			notNull   int
+			dfltValue sql.NullString
+			pk        int
+		)
+		if err := rows.Scan(&cid, &name, &ctype, &notNull, &dfltValue, &pk); err != nil {
+			return false, err
+		}
+		if name == column {
+			return true, nil
+		}
+	}
+	return false, rows.Err()
+}
+
+func (s *Store) hydrateUser(u *User) {
 	if u == nil {
 		return
 	}
+	u.HasPassword = u.PasswordHash != ""
+	u.WeChatBound = u.WeChatUnionID != "" || u.WeChatWebOpenID != "" || u.WeChatMPOpenID != ""
 	if _, ok := s.adminIDs[u.ID]; ok {
 		u.Role = RoleAdmin
 	}
+	if u.Email != "" {
+		if _, ok := s.adminEmails[strings.ToLower(u.Email)]; ok {
+			u.Role = RoleAdmin
+		}
+	}
 }
 
-const userSelectCols = `id, role, nickname, avatar_url, wechat_unionid, wechat_web_openid, wechat_mp_openid, steam32_id, referral_code, referred_by, status, created_at, updated_at`
+const userSelectCols = `id, email, email_verified, password_hash, phone, role, nickname, avatar_url, wechat_unionid, wechat_web_openid, wechat_mp_openid, steam32_id, referral_code, referred_by, status, created_at, updated_at`
 
 func scanUser(scanner interface{ Scan(dest ...any) error }) (*User, error) {
 	var u User
+	var emailVerifiedInt int
 	var createdUnix, updatedUnix int64
 	if err := scanner.Scan(
 		&u.ID,
+		&u.Email,
+		&emailVerifiedInt,
+		&u.PasswordHash,
+		&u.Phone,
 		&u.Role,
 		&u.Nickname,
 		&u.AvatarURL,
@@ -326,6 +460,9 @@ func scanUser(scanner interface{ Scan(dest ...any) error }) (*User, error) {
 	); err != nil {
 		return nil, err
 	}
+	u.EmailVerified = emailVerifiedInt != 0
+	u.HasPassword = u.PasswordHash != ""
+	u.WeChatBound = u.WeChatUnionID != "" || u.WeChatWebOpenID != "" || u.WeChatMPOpenID != ""
 	u.CreatedAt = time.Unix(createdUnix, 0).UTC()
 	u.UpdatedAt = time.Unix(updatedUnix, 0).UTC()
 	return &u, nil
@@ -341,7 +478,25 @@ func (s *Store) GetUserByID(id string) (*User, error) {
 	if err != nil {
 		return nil, err
 	}
-	s.applyAdminOverride(u)
+	s.hydrateUser(u)
+	return u, nil
+}
+
+// GetUserByEmail 按规范化邮箱查询用户。
+func (s *Store) GetUserByEmail(rawEmail string) (*User, error) {
+	email, err := NormalizeEmail(rawEmail)
+	if err != nil {
+		return nil, ErrUserNotFound
+	}
+	row := s.db.QueryRow(`SELECT `+userSelectCols+` FROM users WHERE email = ?`, email)
+	u, err := scanUser(row)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrUserNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	s.hydrateUser(u)
 	return u, nil
 }
 
@@ -359,7 +514,7 @@ func (s *Store) GetUserByReferralCode(code string) (*User, error) {
 	if err != nil {
 		return nil, err
 	}
-	s.applyAdminOverride(u)
+	s.hydrateUser(u)
 	return u, nil
 }
 
@@ -373,6 +528,10 @@ func (s *Store) insertUserTx(tx *sql.Tx, u *User) error {
 	if u.Status == "" {
 		u.Status = StatusActive
 	}
+	emailVerifiedInt := 0
+	if u.EmailVerified {
+		emailVerifiedInt = 1
+	}
 	for attempt := 0; attempt < 8; attempt++ {
 		code, err := NewReferralCode()
 		if err != nil {
@@ -381,18 +540,26 @@ func (s *Store) insertUserTx(tx *sql.Tx, u *User) error {
 		u.ReferralCode = code
 		_, err = tx.Exec(`
 INSERT INTO users (
-	id, role, nickname, avatar_url, wechat_unionid, wechat_web_openid, wechat_mp_openid,
+	id, email, email_verified, password_hash, phone,
+	role, nickname, avatar_url, wechat_unionid, wechat_web_openid, wechat_mp_openid,
 	steam32_id, referral_code, referred_by, status, created_at, updated_at
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-			u.ID, u.Role, u.Nickname, u.AvatarURL, u.WeChatUnionID, u.WeChatWebOpenID, u.WeChatMPOpenID,
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			u.ID, u.Email, emailVerifiedInt, u.PasswordHash, u.Phone,
+			u.Role, u.Nickname, u.AvatarURL, u.WeChatUnionID, u.WeChatWebOpenID, u.WeChatMPOpenID,
 			u.Steam32ID, u.ReferralCode, u.ReferredBy, u.Status, nowUnix, nowUnix,
 		)
 		if err == nil {
-			s.applyAdminOverride(u)
+			s.hydrateUser(u)
 			return nil
 		}
 		if strings.Contains(err.Error(), "referral_code") {
 			continue
+		}
+		if strings.Contains(err.Error(), "users.email") || strings.Contains(err.Error(), "idx_users_email") {
+			return ErrEmailAlreadyExists
+		}
+		if strings.Contains(err.Error(), "users.phone") || strings.Contains(err.Error(), "idx_users_phone") {
+			return ErrPhoneAlreadyBound
 		}
 		return err
 	}
@@ -444,7 +611,7 @@ func (s *Store) UpsertDevUser(username, nickname, role string, steam32ID int64) 
 		if err := tx.Commit(); err != nil {
 			return nil, false, err
 		}
-		s.applyAdminOverride(existing)
+		s.hydrateUser(existing)
 		return existing, false, nil
 	}
 	if !errors.Is(err, sql.ErrNoRows) {
@@ -531,7 +698,7 @@ func (s *Store) UpsertWeChatWebUser(unionID, webOpenID, nickname, avatarURL stri
 		if err := tx.Commit(); err != nil {
 			return nil, false, err
 		}
-		s.applyAdminOverride(existing)
+		s.hydrateUser(existing)
 		return existing, false, nil
 	}
 
@@ -618,7 +785,7 @@ func (s *Store) UpsertWeChatMPUser(unionID, mpOpenID, nickname, avatarURL string
 		if err := tx.Commit(); err != nil {
 			return nil, false, err
 		}
-		s.applyAdminOverride(existing)
+		s.hydrateUser(existing)
 		return existing, false, nil
 	}
 
@@ -645,6 +812,304 @@ func (s *Store) UpsertWeChatMPUser(unionID, mpOpenID, nickname, avatarURL string
 		return nil, false, err
 	}
 	return u, true, nil
+}
+
+// RegisterEmailUser 使用邮箱作为账号主标识自主注册新用户。
+func (s *Store) RegisterEmailUser(rawEmail, password, nickname string, steam32ID int64) (*User, error) {
+	return s.RegisterEmailUserVerified(rawEmail, password, nickname, steam32ID, false)
+}
+
+// AuthenticateEmailUser 校验邮箱与密码，通过后返回活跃用户。
+func (s *Store) AuthenticateEmailUser(rawEmail, password string) (*User, error) {
+	email, err := NormalizeEmail(rawEmail)
+	if err != nil || strings.TrimSpace(password) == "" {
+		dummyPasswordVerify(password)
+		return nil, ErrInvalidCredentials
+	}
+	u, err := scanUser(s.db.QueryRow(`SELECT `+userSelectCols+` FROM users WHERE email = ?`, email))
+	if errors.Is(err, sql.ErrNoRows) {
+		dummyPasswordVerify(password)
+		return nil, ErrInvalidCredentials
+	}
+	if err != nil {
+		return nil, err
+	}
+	if u.PasswordHash == "" || !VerifyPassword(password, u.PasswordHash) {
+		return nil, ErrInvalidCredentials
+	}
+	if u.Status != StatusActive {
+		return nil, ErrUserBanned
+	}
+	s.hydrateUser(u)
+	return u, nil
+}
+
+// UpdateEmail 为已登录用户绑定主邮箱或修改邮箱（若已有密码则需校验 currentPassword；若无密码可同时设置初始 newPassword）。
+func (s *Store) UpdateEmail(userID, rawEmail, currentPassword, newPassword string) (*User, error) {
+	return s.UpdateEmailVerified(userID, rawEmail, currentPassword, newPassword, false)
+}
+
+// UpdatePassword 为已登录用户设置或修改登录密码。
+func (s *Store) UpdatePassword(userID, currentPassword, newPassword string) error {
+	if err := ValidatePassword(newPassword); err != nil {
+		return err
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
+	u, err := scanUser(tx.QueryRow(`SELECT `+userSelectCols+` FROM users WHERE id = ?`, userID))
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrUserNotFound
+	}
+	if err != nil {
+		return err
+	}
+	if u.PasswordHash != "" && !VerifyPassword(currentPassword, u.PasswordHash) {
+		return ErrInvalidCredentials
+	}
+	pwHash, err := HashPassword(newPassword)
+	if err != nil {
+		return err
+	}
+	if _, err := tx.Exec(
+		`UPDATE users SET password_hash = ?, updated_at = ? WHERE id = ?`,
+		pwHash, s.now().UTC().Unix(), userID,
+	); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// UpdatePhone 绑定、修改或解绑（空串）用户的可选手机号。
+func (s *Store) UpdatePhone(userID, rawPhone string) (string, error) {
+	phone, err := NormalizePhone(rawPhone)
+	if err != nil {
+		return "", err
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return "", err
+	}
+	defer tx.Rollback()
+
+	var exists int
+	if err := tx.QueryRow(`SELECT 1 FROM users WHERE id = ?`, userID).Scan(&exists); errors.Is(err, sql.ErrNoRows) {
+		return "", ErrUserNotFound
+	} else if err != nil {
+		return "", err
+	}
+
+	if phone != "" {
+		var holderID string
+		err := tx.QueryRow(`SELECT id FROM users WHERE phone = ? AND id != ? LIMIT 1`, phone, userID).Scan(&holderID)
+		if err == nil {
+			return "", ErrPhoneAlreadyBound
+		}
+		if !errors.Is(err, sql.ErrNoRows) {
+			return "", err
+		}
+	}
+
+	if _, err := tx.Exec(
+		`UPDATE users SET phone = ?, updated_at = ? WHERE id = ?`,
+		phone, s.now().UTC().Unix(), userID,
+	); err != nil {
+		if strings.Contains(err.Error(), "users.phone") || strings.Contains(err.Error(), "idx_users_phone") {
+			return "", ErrPhoneAlreadyBound
+		}
+		return "", err
+	}
+	if err := tx.Commit(); err != nil {
+		return "", err
+	}
+	return phone, nil
+}
+
+// BindWeChatWeb 将微信开放平台身份绑定到已有注册账号（已被其他账号绑定则返回 ErrWeChatAlreadyBound）。
+func (s *Store) BindWeChatWeb(userID, unionID, webOpenID, nickname, avatarURL string) (*User, error) {
+	unionID = strings.TrimSpace(unionID)
+	webOpenID = strings.TrimSpace(webOpenID)
+	nickname = strings.TrimSpace(nickname)
+	avatarURL = strings.TrimSpace(avatarURL)
+	if unionID == "" && webOpenID == "" {
+		return nil, errors.New("wechat unionid and openid are both empty")
+	}
+
+	tx, err := s.db.Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+
+	u, err := scanUser(tx.QueryRow(`SELECT `+userSelectCols+` FROM users WHERE id = ?`, userID))
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrUserNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	if unionID != "" {
+		var holderID string
+		qerr := tx.QueryRow(`SELECT id FROM users WHERE wechat_unionid = ? AND id != ? LIMIT 1`, unionID, userID).Scan(&holderID)
+		if qerr == nil {
+			return nil, ErrWeChatAlreadyBound
+		}
+		if !errors.Is(qerr, sql.ErrNoRows) {
+			return nil, qerr
+		}
+	}
+	if webOpenID != "" {
+		var holderID string
+		qerr := tx.QueryRow(`SELECT id FROM users WHERE wechat_web_openid = ? AND id != ? LIMIT 1`, webOpenID, userID).Scan(&holderID)
+		if qerr == nil {
+			return nil, ErrWeChatAlreadyBound
+		}
+		if !errors.Is(qerr, sql.ErrNoRows) {
+			return nil, qerr
+		}
+	}
+
+	if unionID != "" {
+		u.WeChatUnionID = unionID
+	}
+	if webOpenID != "" {
+		u.WeChatWebOpenID = webOpenID
+	}
+	if u.Nickname == "" && nickname != "" {
+		u.Nickname = nickname
+	}
+	if u.AvatarURL == "" && avatarURL != "" {
+		u.AvatarURL = avatarURL
+	}
+	nowUnix := s.now().UTC().Unix()
+	if _, err := tx.Exec(
+		`UPDATE users SET wechat_unionid = ?, wechat_web_openid = ?, nickname = ?, avatar_url = ?, updated_at = ? WHERE id = ?`,
+		u.WeChatUnionID, u.WeChatWebOpenID, u.Nickname, u.AvatarURL, nowUnix, userID,
+	); err != nil {
+		if strings.Contains(err.Error(), "wechat_unionid") || strings.Contains(err.Error(), "wechat_web_openid") {
+			return nil, ErrWeChatAlreadyBound
+		}
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	u.UpdatedAt = time.Unix(nowUnix, 0).UTC()
+	s.hydrateUser(u)
+	return u, nil
+}
+
+// BindWeChatMP 将微信小程序身份绑定到已有注册账号（已被其他账号绑定则返回 ErrWeChatAlreadyBound）。
+func (s *Store) BindWeChatMP(userID, unionID, mpOpenID, nickname, avatarURL string) (*User, error) {
+	unionID = strings.TrimSpace(unionID)
+	mpOpenID = strings.TrimSpace(mpOpenID)
+	nickname = strings.TrimSpace(nickname)
+	avatarURL = strings.TrimSpace(avatarURL)
+	if unionID == "" && mpOpenID == "" {
+		return nil, errors.New("wechat mp unionid and openid are both empty")
+	}
+
+	tx, err := s.db.Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+
+	u, err := scanUser(tx.QueryRow(`SELECT `+userSelectCols+` FROM users WHERE id = ?`, userID))
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrUserNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	if unionID != "" {
+		var holderID string
+		qerr := tx.QueryRow(`SELECT id FROM users WHERE wechat_unionid = ? AND id != ? LIMIT 1`, unionID, userID).Scan(&holderID)
+		if qerr == nil {
+			return nil, ErrWeChatAlreadyBound
+		}
+		if !errors.Is(qerr, sql.ErrNoRows) {
+			return nil, qerr
+		}
+	}
+	if mpOpenID != "" {
+		var holderID string
+		qerr := tx.QueryRow(`SELECT id FROM users WHERE wechat_mp_openid = ? AND id != ? LIMIT 1`, mpOpenID, userID).Scan(&holderID)
+		if qerr == nil {
+			return nil, ErrWeChatAlreadyBound
+		}
+		if !errors.Is(qerr, sql.ErrNoRows) {
+			return nil, qerr
+		}
+	}
+
+	if unionID != "" {
+		u.WeChatUnionID = unionID
+	}
+	if mpOpenID != "" {
+		u.WeChatMPOpenID = mpOpenID
+	}
+	if u.Nickname == "" && nickname != "" {
+		u.Nickname = nickname
+	}
+	if u.AvatarURL == "" && avatarURL != "" {
+		u.AvatarURL = avatarURL
+	}
+	nowUnix := s.now().UTC().Unix()
+	if _, err := tx.Exec(
+		`UPDATE users SET wechat_unionid = ?, wechat_mp_openid = ?, nickname = ?, avatar_url = ?, updated_at = ? WHERE id = ?`,
+		u.WeChatUnionID, u.WeChatMPOpenID, u.Nickname, u.AvatarURL, nowUnix, userID,
+	); err != nil {
+		if strings.Contains(err.Error(), "wechat_unionid") || strings.Contains(err.Error(), "wechat_mp_openid") {
+			return nil, ErrWeChatAlreadyBound
+		}
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	u.UpdatedAt = time.Unix(nowUnix, 0).UTC()
+	s.hydrateUser(u)
+	return u, nil
+}
+
+// UnbindWeChat 解绑账号的微信关联；仅当账号已配置邮箱与密码时允许解绑，防止失去唯一登录方式。
+func (s *Store) UnbindWeChat(userID string) (*User, error) {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+
+	u, err := scanUser(tx.QueryRow(`SELECT `+userSelectCols+` FROM users WHERE id = ?`, userID))
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrUserNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	if u.Email == "" || u.PasswordHash == "" {
+		return nil, ErrCannotUnbindLastLogin
+	}
+	nowUnix := s.now().UTC().Unix()
+	if _, err := tx.Exec(
+		`UPDATE users SET wechat_unionid = '', wechat_web_openid = '', wechat_mp_openid = '', updated_at = ? WHERE id = ?`,
+		nowUnix, userID,
+	); err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	u.WeChatUnionID = ""
+	u.WeChatWebOpenID = ""
+	u.WeChatMPOpenID = ""
+	u.UpdatedAt = time.Unix(nowUnix, 0).UTC()
+	s.hydrateUser(u)
+	return u, nil
 }
 
 // UpdateSteam32 绑定或解绑（0）用户的 Steam32 ID。
@@ -720,7 +1185,7 @@ func (s *Store) BindReferrer(inviteeUserID, referralCode string) (*User, error) 
 	if err := tx.Commit(); err != nil {
 		return nil, err
 	}
-	s.applyAdminOverride(inviter)
+	s.hydrateUser(inviter)
 	return inviter, nil
 }
 
@@ -759,21 +1224,24 @@ func (s *Store) GetSessionUser(rawToken string, now time.Time) (*User, string, e
 	nowUTC := now.UTC()
 
 	var (
-		u           User
-		createdUnix int64
-		updatedUnix int64
-		expiresUnix int64
-		lastSeen    int64
+		u                User
+		emailVerifiedInt int
+		createdUnix      int64
+		updatedUnix      int64
+		expiresUnix      int64
+		lastSeen         int64
 	)
 	err := s.db.QueryRow(`
 SELECT
-	u.id, u.role, u.nickname, u.avatar_url, u.wechat_unionid, u.wechat_web_openid, u.wechat_mp_openid,
+	u.id, u.email, u.email_verified, u.password_hash, u.phone,
+	u.role, u.nickname, u.avatar_url, u.wechat_unionid, u.wechat_web_openid, u.wechat_mp_openid,
 	u.steam32_id, u.referral_code, u.referred_by, u.status, u.created_at, u.updated_at,
 	s.expires_at, s.last_seen_at
 FROM sessions s
 JOIN users u ON u.id = s.user_id
 WHERE s.token_hash = ?`, tokenHash).Scan(
-		&u.ID, &u.Role, &u.Nickname, &u.AvatarURL, &u.WeChatUnionID, &u.WeChatWebOpenID, &u.WeChatMPOpenID,
+		&u.ID, &u.Email, &emailVerifiedInt, &u.PasswordHash, &u.Phone,
+		&u.Role, &u.Nickname, &u.AvatarURL, &u.WeChatUnionID, &u.WeChatWebOpenID, &u.WeChatMPOpenID,
 		&u.Steam32ID, &u.ReferralCode, &u.ReferredBy, &u.Status, &createdUnix, &updatedUnix,
 		&expiresUnix, &lastSeen,
 	)
@@ -790,9 +1258,10 @@ WHERE s.token_hash = ?`, tokenHash).Scan(
 	if u.Status != StatusActive {
 		return nil, "", ErrUserBanned
 	}
+	u.EmailVerified = emailVerifiedInt != 0
 	u.CreatedAt = time.Unix(createdUnix, 0).UTC()
 	u.UpdatedAt = time.Unix(updatedUnix, 0).UTC()
-	s.applyAdminOverride(&u)
+	s.hydrateUser(&u)
 
 	if nowUTC.Sub(time.Unix(lastSeen, 0).UTC()) >= sessionTouchMinInterval {
 		_, _ = s.db.Exec(`UPDATE sessions SET last_seen_at = ? WHERE token_hash = ?`, nowUTC.Unix(), tokenHash)
@@ -1027,8 +1496,8 @@ func (s *Store) ListUsers(q string, limit, offset int) ([]User, int, error) {
 	} else {
 		like := "%" + q + "%"
 		err = s.db.QueryRow(
-			`SELECT COUNT(*) FROM users WHERE id LIKE ? OR nickname LIKE ? OR referral_code LIKE ? OR CAST(steam32_id AS TEXT) = ?`,
-			like, like, like, q,
+			`SELECT COUNT(*) FROM users WHERE id LIKE ? OR email LIKE ? OR phone LIKE ? OR nickname LIKE ? OR referral_code LIKE ? OR CAST(steam32_id AS TEXT) = ?`,
+			like, like, like, like, like, q,
 		).Scan(&total)
 	}
 	if err != nil {
@@ -1044,8 +1513,8 @@ func (s *Store) ListUsers(q string, limit, offset int) ([]User, int, error) {
 	} else {
 		like := "%" + q + "%"
 		rows, err = s.db.Query(
-			`SELECT `+userSelectCols+` FROM users WHERE id LIKE ? OR nickname LIKE ? OR referral_code LIKE ? OR CAST(steam32_id AS TEXT) = ? ORDER BY created_at DESC LIMIT ? OFFSET ?`,
-			like, like, like, q, limit, offset,
+			`SELECT `+userSelectCols+` FROM users WHERE id LIKE ? OR email LIKE ? OR phone LIKE ? OR nickname LIKE ? OR referral_code LIKE ? OR CAST(steam32_id AS TEXT) = ? ORDER BY created_at DESC LIMIT ? OFFSET ?`,
+			like, like, like, like, like, q, limit, offset,
 		)
 	}
 	if err != nil {
@@ -1059,13 +1528,97 @@ func (s *Store) ListUsers(q string, limit, offset int) ([]User, int, error) {
 		if serr != nil {
 			return nil, 0, serr
 		}
-		s.applyAdminOverride(u)
+		s.hydrateUser(u)
 		out = append(out, *u)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, 0, err
 	}
 	return out, total, nil
+}
+
+// UpdateUserStatus 更新用户账号状态（active / banned）；封禁时同事务吊销该用户全部活跃会话立即踢下线。
+func (s *Store) UpdateUserStatus(userID, status string) (*User, int64, error) {
+	status = strings.TrimSpace(status)
+	if status != StatusActive && status != StatusBanned {
+		return nil, 0, fmt.Errorf("auth: invalid status %q", status)
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return nil, 0, err
+	}
+	defer tx.Rollback()
+
+	u, err := scanUser(tx.QueryRow(`SELECT `+userSelectCols+` FROM users WHERE id = ?`, userID))
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, 0, ErrUserNotFound
+	}
+	if err != nil {
+		return nil, 0, err
+	}
+
+	nowUnix := s.now().UTC().Unix()
+	if _, err := tx.Exec(`UPDATE users SET status = ?, updated_at = ? WHERE id = ?`, status, nowUnix, userID); err != nil {
+		return nil, 0, err
+	}
+	var revoked int64
+	if status == StatusBanned {
+		res, derr := tx.Exec(`DELETE FROM sessions WHERE user_id = ?`, userID)
+		if derr != nil {
+			return nil, 0, derr
+		}
+		revoked, _ = res.RowsAffected()
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, 0, err
+	}
+	u.Status = status
+	u.UpdatedAt = time.Unix(nowUnix, 0).UTC()
+	s.hydrateUser(u)
+	return u, revoked, nil
+}
+
+// UpdateUserRole 更新用户角色（user / admin）；受 ADMIN_USER_IDS / ADMIN_EMAILS 环境变量锁定的超管不可降权。
+func (s *Store) UpdateUserRole(userID, role string) (*User, error) {
+	role = strings.TrimSpace(role)
+	if role != RoleUser && role != RoleAdmin {
+		return nil, fmt.Errorf("auth: invalid role %q", role)
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+
+	u, err := scanUser(tx.QueryRow(`SELECT `+userSelectCols+` FROM users WHERE id = ?`, userID))
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrUserNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	if role != RoleAdmin {
+		if _, pinnedID := s.adminIDs[u.ID]; pinnedID {
+			return nil, errors.New("该超管由环境变量 ADMIN_USER_IDS 锁定，无法降权")
+		}
+		if u.Email != "" {
+			if _, pinnedEmail := s.adminEmails[strings.ToLower(u.Email)]; pinnedEmail {
+				return nil, errors.New("该超管由环境变量 ADMIN_EMAILS 锁定，无法降权")
+			}
+		}
+	}
+
+	nowUnix := s.now().UTC().Unix()
+	if _, err := tx.Exec(`UPDATE users SET role = ?, updated_at = ? WHERE id = ?`, role, nowUnix, userID); err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	u.Role = role
+	u.UpdatedAt = time.Unix(nowUnix, 0).UTC()
+	s.hydrateUser(u)
+	return u, nil
 }
 
 // CountUsers 返回注册用户总数。

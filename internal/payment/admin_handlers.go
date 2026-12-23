@@ -55,6 +55,9 @@ type AdminJobItem struct {
 // AdminUserItem 是 GET /api/admin/users 的单条用户视图（对齐 docs/phase2-spec.md §2.5）。
 type AdminUserItem struct {
 	UserID       string     `json:"user_id"`
+	Email        string     `json:"email,omitempty"`
+	Phone        string     `json:"phone,omitempty"`
+	WeChatBound  bool       `json:"wechat_bound"`
 	Role         string     `json:"role"`
 	Nickname     string     `json:"nickname"`
 	Steam32ID    int64      `json:"steam32_id"`
@@ -82,6 +85,12 @@ type AdminBackend interface {
 	ListJobs(ctx context.Context, filter AdminJobFilter) ([]AdminJobItem, int, error)
 	ListUsers(ctx context.Context, q string, limit, offset int) ([]AdminUserItem, int, error)
 	AdjustUserCredits(ctx context.Context, userID string, delta int, reason, idempotencyKey, operatorID string) (*AdminCreditAdjustResult, error)
+}
+
+// AdminUserControlBackend 为可选扩展接口，供管理员执行账号封禁/解封与角色提权/降权。
+type AdminUserControlBackend interface {
+	UpdateUserStatus(ctx context.Context, userID, status string) (newStatus string, revokedSessions int64, err error)
+	UpdateUserRole(ctx context.Context, userID, role string) (newRole string, err error)
 }
 
 // AdminHandlers 提供 /api/admin/* 轻量管理后台接口。
@@ -114,6 +123,8 @@ func (h *AdminHandlers) Register(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/admin/orders", h.handleListOrders)
 	mux.HandleFunc("GET /api/admin/users", h.handleListUsers)
 	mux.HandleFunc("POST /api/admin/users/{id}/credits", h.handleAdjustCredits)
+	mux.HandleFunc("PATCH /api/admin/users/{id}/status", h.handleUpdateUserStatus)
+	mux.HandleFunc("PATCH /api/admin/users/{id}/role", h.handleUpdateUserRole)
 }
 
 func (h *AdminHandlers) authorize(w http.ResponseWriter, r *http.Request) (CallerInfo, bool) {
@@ -313,6 +324,105 @@ func (h *AdminHandlers) handleAdjustCredits(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	writeJSON(w, http.StatusOK, res)
+}
+
+func (h *AdminHandlers) handleUpdateUserStatus(w http.ResponseWriter, r *http.Request) {
+	caller, ok := h.authorize(w, r)
+	if !ok {
+		return
+	}
+	ctrl, ok := h.backend.(AdminUserControlBackend)
+	if !ok || ctrl == nil {
+		writeAPIError(w, http.StatusServiceUnavailable, "账号状态管控未启用", "SERVICE_UNAVAILABLE")
+		return
+	}
+	userID := strings.TrimSpace(r.PathValue("id"))
+	if userID == "" {
+		writeAPIError(w, http.StatusBadRequest, "缺少用户 ID", "BAD_REQUEST")
+		return
+	}
+	var req struct {
+		Status string `json:"status"`
+	}
+	if err := decodeJSONBody(r, maxPaymentJSONBody, &req); err != nil {
+		writeAPIError(w, http.StatusBadRequest, "请求体 JSON 格式错误", "BAD_REQUEST")
+		return
+	}
+	status := strings.TrimSpace(req.Status)
+	if status != "active" && status != "banned" {
+		writeAPIError(w, http.StatusBadRequest, `status 仅支持 "active" 或 "banned"`, "BAD_REQUEST")
+		return
+	}
+	if status == "banned" && caller.UserID == userID {
+		writeAPIError(w, http.StatusConflict, "不能封禁当前登录的管理员账号自身", "CONFLICT")
+		return
+	}
+	newStatus, revoked, err := ctrl.UpdateUserStatus(r.Context(), userID, status)
+	if err != nil {
+		if errors.Is(err, ErrUserNotFound) {
+			writeAPIError(w, http.StatusNotFound, "用户不存在", "NOT_FOUND")
+			return
+		}
+		writeAPIError(w, http.StatusInternalServerError, "更新用户状态失败: "+err.Error(), "INTERNAL_ERROR")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":               true,
+		"user_id":          userID,
+		"status":           newStatus,
+		"revoked_sessions": revoked,
+	})
+}
+
+func (h *AdminHandlers) handleUpdateUserRole(w http.ResponseWriter, r *http.Request) {
+	caller, ok := h.authorize(w, r)
+	if !ok {
+		return
+	}
+	ctrl, ok := h.backend.(AdminUserControlBackend)
+	if !ok || ctrl == nil {
+		writeAPIError(w, http.StatusServiceUnavailable, "角色管控未启用", "SERVICE_UNAVAILABLE")
+		return
+	}
+	userID := strings.TrimSpace(r.PathValue("id"))
+	if userID == "" {
+		writeAPIError(w, http.StatusBadRequest, "缺少用户 ID", "BAD_REQUEST")
+		return
+	}
+	var req struct {
+		Role string `json:"role"`
+	}
+	if err := decodeJSONBody(r, maxPaymentJSONBody, &req); err != nil {
+		writeAPIError(w, http.StatusBadRequest, "请求体 JSON 格式错误", "BAD_REQUEST")
+		return
+	}
+	role := strings.TrimSpace(req.Role)
+	if role != "user" && role != RoleAdmin {
+		writeAPIError(w, http.StatusBadRequest, `role 仅支持 "user" 或 "admin"`, "BAD_REQUEST")
+		return
+	}
+	if role != RoleAdmin && caller.UserID == userID {
+		writeAPIError(w, http.StatusConflict, "不能撤销当前登录管理员自身的权限", "CONFLICT")
+		return
+	}
+	newRole, err := ctrl.UpdateUserRole(r.Context(), userID, role)
+	if err != nil {
+		if errors.Is(err, ErrUserNotFound) {
+			writeAPIError(w, http.StatusNotFound, "用户不存在", "NOT_FOUND")
+			return
+		}
+		if strings.Contains(err.Error(), "锁定") {
+			writeAPIError(w, http.StatusConflict, err.Error(), "CONFLICT")
+			return
+		}
+		writeAPIError(w, http.StatusInternalServerError, "更新用户角色失败: "+err.Error(), "INTERNAL_ERROR")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":      true,
+		"user_id": userID,
+		"role":    newRole,
+	})
 }
 
 func writeAdminAdjustError(w http.ResponseWriter, err error) {

@@ -726,3 +726,431 @@ func TestSteam32AndReferralBinding(t *testing.T) {
 		t.Fatalf("unexpected /api/me/referral resp: %+v", refResp)
 	}
 }
+
+func TestPasswordHashVerifyAndInputValidation(t *testing.T) {
+	// Email validation & normalization
+	got, err := NormalizeEmail("  Alice.Dota+1@Example.COM ")
+	if err != nil || got != "alice.dota+1@example.com" {
+		t.Fatalf("NormalizeEmail failed: got=%q err=%v", got, err)
+	}
+	for _, bad := range []string{"", "not-an-email", "a@b", "a@b.", "Name <a@b.com>", "a b@c.com", ".a@b.com"} {
+		if _, err := NormalizeEmail(bad); !errors.Is(err, ErrInvalidEmail) {
+			t.Fatalf("expected ErrInvalidEmail for %q, got %v", bad, err)
+		}
+	}
+
+	// Phone validation & normalization
+	if p, err := NormalizePhone("+86 138-0013-8000"); err != nil || p != "13800138000" {
+		t.Fatalf("NormalizePhone CN failed: got=%q err=%v", p, err)
+	}
+	if p, err := NormalizePhone("+1 415 555 2671"); err != nil || p != "+14155552671" {
+		t.Fatalf("NormalizePhone E.164 failed: got=%q err=%v", p, err)
+	}
+	if p, err := NormalizePhone("   "); err != nil || p != "" {
+		t.Fatalf("NormalizePhone empty unbind failed: got=%q err=%v", p, err)
+	}
+	if _, err := NormalizePhone("12345"); !errors.Is(err, ErrInvalidPhone) {
+		t.Fatalf("expected ErrInvalidPhone for 12345, got %v", err)
+	}
+
+	// PBKDF2 password hashing & verification
+	if _, err := HashPassword("short7"); !errors.Is(err, ErrInvalidPassword) {
+		t.Fatalf("expected ErrInvalidPassword for short password, got %v", err)
+	}
+	h1, err := HashPassword("SecretPass123!")
+	if err != nil {
+		t.Fatalf("HashPassword: %v", err)
+	}
+	h2, err := HashPassword("SecretPass123!")
+	if err != nil {
+		t.Fatalf("HashPassword second: %v", err)
+	}
+	if h1 == h2 {
+		t.Fatal("expected distinct salts for identical passwords")
+	}
+	if !VerifyPassword("SecretPass123!", h1) {
+		t.Fatal("expected VerifyPassword to succeed")
+	}
+	if VerifyPassword("WrongPass123!", h1) {
+		t.Fatal("expected VerifyPassword to reject wrong password")
+	}
+}
+
+func TestLegacyUsersTableMigration(t *testing.T) {
+	db := openTestDB(t)
+	// Simulate pre-email users table schema
+	_, err := db.Exec(`
+CREATE TABLE users (
+	id TEXT PRIMARY KEY,
+	role TEXT NOT NULL DEFAULT 'user',
+	nickname TEXT NOT NULL DEFAULT '',
+	avatar_url TEXT NOT NULL DEFAULT '',
+	wechat_unionid TEXT NOT NULL DEFAULT '',
+	wechat_web_openid TEXT NOT NULL DEFAULT '',
+	wechat_mp_openid TEXT NOT NULL DEFAULT '',
+	steam32_id INTEGER NOT NULL DEFAULT 0,
+	referral_code TEXT NOT NULL UNIQUE,
+	referred_by TEXT NOT NULL DEFAULT '',
+	status TEXT NOT NULL DEFAULT 'active',
+	created_at INTEGER NOT NULL,
+	updated_at INTEGER NOT NULL
+);
+INSERT INTO users (id, role, nickname, referral_code, created_at, updated_at)
+VALUES ('u_legacy0001', 'user', '老用户', 'LEGACY01', 1700000000, 1700000000);
+`)
+	if err != nil {
+		t.Fatalf("seed legacy table: %v", err)
+	}
+
+	store, err := NewStore(db, Config{Enabled: true, SessionSecret: "legacy-sec"})
+	if err != nil {
+		t.Fatalf("NewStore migrate legacy DB: %v", err)
+	}
+	u, err := store.GetUserByID("u_legacy0001")
+	if err != nil {
+		t.Fatalf("GetUserByID legacy: %v", err)
+	}
+	if u.Email != "" || u.Phone != "" || u.HasPassword || u.WeChatBound {
+		t.Fatalf("unexpected migrated legacy user flags: %+v", u)
+	}
+
+	// Legacy user can now bind primary email + password
+	updated, err := store.UpdateEmail("u_legacy0001", "Legacy@Example.com", "", "NewPass123!")
+	if err != nil {
+		t.Fatalf("UpdateEmail on legacy user: %v", err)
+	}
+	if updated.Email != "legacy@example.com" || !updated.HasPassword {
+		t.Fatalf("unexpected updated legacy user: %+v", updated)
+	}
+}
+
+func TestEmailRegisterLoginAndOptionalBindingsLifecycle(t *testing.T) {
+	db := openTestDB(t)
+
+	// Mock WeChat Open Platform server for bind-qr callback test
+	wxSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/sns/oauth2/access_token":
+			code := r.URL.Query().Get("code")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"access_token": "at_" + code,
+				"openid":       "web_openid_" + code,
+				"unionid":      "union_" + code,
+			})
+		case "/sns/userinfo":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"openid":     "web_openid_ok",
+				"unionid":    "union_ok",
+				"nickname":   "微信昵称",
+				"headimgurl": "https://img.example.com/wx.png",
+			})
+		case "/sns/jscode2session":
+			code := r.URL.Query().Get("js_code")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"openid":      "mp_openid_" + code,
+				"unionid":     "union_mp_" + code,
+				"session_key": "sk",
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer wxSrv.Close()
+
+	cfg := Config{
+		Enabled:            true,
+		SessionSecret:      "email-lifecycle-secret",
+		AdminEmails:        []string{"Boss@Example.com"},
+		PublicBaseURL:      "https://dotamoment.cn",
+		WeChatWebAppID:     "wx_web_app",
+		WeChatWebAppSecret: "wx_web_sec",
+		WeChatMPAppID:      "wx_mp_app",
+		WeChatMPAppSecret:  "wx_mp_sec",
+	}
+	store, err := NewStore(db, cfg)
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	wxClient := NewWeChatClient(cfg)
+	wxClient.OpenBaseURL = wxSrv.URL
+	wxClient.APIBaseURL = wxSrv.URL
+
+	newUserCount := 0
+	regEvents := 0
+	var migratedFrom, migratedTo string
+	var boundReferrals [][2]string
+
+	mw := NewMiddleware(store, cfg)
+	h := NewHandlers(store, cfg, HandlerDeps{
+		WeChat: wxClient,
+		OnNewUser: func(ctx context.Context, userID string) error {
+			newUserCount++
+			return nil
+		},
+		OnUserRegistered: func(ctx context.Context, userID, clientType string) {
+			regEvents++
+		},
+		OnUserLogin: func(ctx context.Context, guestOwnerKey, userID string) error {
+			migratedFrom = guestOwnerKey
+			migratedTo = userID
+			return nil
+		},
+		BindReferral: func(inviterID, inviteeID string) error {
+			boundReferrals = append(boundReferrals, [2]string{inviterID, inviteeID})
+			return nil
+		},
+	})
+	mux := http.NewServeMux()
+	h.Register(mux)
+	root := mw.Wrap(mux)
+
+	// 1. Register admin-by-email user (also tests guest migration & OnNewUser)
+	guestCookieVal := SignGuestCookie("aabbccddeeff0011", []byte(cfg.SessionSecret))
+	regReq1 := httptest.NewRequest(http.MethodPost, "/api/auth/register", strings.NewReader(`{
+		"email": "Boss@Example.com",
+		"password": "StrongPassword1!",
+		"nickname": "站长"
+	}`))
+	regReq1.AddCookie(&http.Cookie{Name: GuestCookieName, Value: guestCookieVal})
+	regRec1 := httptest.NewRecorder()
+	root.ServeHTTP(regRec1, regReq1)
+	if regRec1.Code != http.StatusCreated {
+		t.Fatalf("expected 201 register, got %d body=%s", regRec1.Code, regRec1.Body.String())
+	}
+	var regResp1 struct {
+		Token     string `json:"token"`
+		User      User   `json:"user"`
+		IsNewUser bool   `json:"is_new_user"`
+	}
+	if err := json.Unmarshal(regRec1.Body.Bytes(), &regResp1); err != nil {
+		t.Fatalf("decode regResp1: %v", err)
+	}
+	if regResp1.User.Email != "boss@example.com" || regResp1.User.Role != RoleAdmin || !regResp1.User.HasPassword || regResp1.User.WeChatBound || !regResp1.IsNewUser {
+		t.Fatalf("unexpected registered user1: %+v", regResp1)
+	}
+	if newUserCount != 1 || regEvents != 1 || migratedFrom != "guest:aabbccddeeff0011" || migratedTo != regResp1.User.ID {
+		t.Fatalf("lifecycle callbacks mismatch: new=%d reg=%d migrated=%s->%s", newUserCount, regEvents, migratedFrom, migratedTo)
+	}
+
+	// 2. Duplicate email (different casing) -> 409
+	dupReq := httptest.NewRequest(http.MethodPost, "/api/auth/register", strings.NewReader(`{
+		"email": "boss@EXAMPLE.com",
+		"password": "AnotherPassword1!"
+	}`))
+	dupRec := httptest.NewRecorder()
+	root.ServeHTTP(dupRec, dupReq)
+	if dupRec.Code != http.StatusConflict {
+		t.Fatalf("expected 409 duplicate email, got %d body=%s", dupRec.Code, dupRec.Body.String())
+	}
+
+	// 3. Register second user with referral_code -> auto binds referrer
+	regReq2 := httptest.NewRequest(http.MethodPost, "/api/auth/register", strings.NewReader(`{
+		"email": "player2@example.com",
+		"password": "Player2Password!",
+		"referral_code": "`+regResp1.User.ReferralCode+`"
+	}`))
+	regRec2 := httptest.NewRecorder()
+	root.ServeHTTP(regRec2, regReq2)
+	if regRec2.Code != http.StatusCreated {
+		t.Fatalf("expected 201 register user2, got %d body=%s", regRec2.Code, regRec2.Body.String())
+	}
+	var regResp2 struct {
+		Token string `json:"token"`
+		User  User   `json:"user"`
+	}
+	_ = json.Unmarshal(regRec2.Body.Bytes(), &regResp2)
+	if regResp2.User.Nickname != "player2" || regResp2.User.ReferredBy != regResp1.User.ID || len(boundReferrals) != 1 {
+		t.Fatalf("unexpected user2 register/referral: user=%+v bound=%+v", regResp2.User, boundReferrals)
+	}
+
+	// 4. Login wrong password -> 401; correct password -> 200
+	badLogin := httptest.NewRequest(http.MethodPost, "/api/auth/login", strings.NewReader(`{
+		"email": "player2@example.com",
+		"password": "WrongPassword!"
+	}`))
+	badLoginRec := httptest.NewRecorder()
+	root.ServeHTTP(badLoginRec, badLogin)
+	if badLoginRec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 wrong password, got %d", badLoginRec.Code)
+	}
+
+	okLogin := httptest.NewRequest(http.MethodPost, "/api/auth/login", strings.NewReader(`{
+		"email": "PLAYER2@example.com",
+		"password": "Player2Password!"
+	}`))
+	okLoginRec := httptest.NewRecorder()
+	root.ServeHTTP(okLoginRec, okLogin)
+	if okLoginRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 email login, got %d body=%s", okLoginRec.Code, okLoginRec.Body.String())
+	}
+
+	// 5. Optional binding: phone + uniqueness + unbind
+	phoneReq := httptest.NewRequest(http.MethodPatch, "/api/me/phone", strings.NewReader(`{"phone":"+86 139 1234 5678"}`))
+	phoneReq.Header.Set("Authorization", "Bearer "+regResp1.Token)
+	phoneRec := httptest.NewRecorder()
+	root.ServeHTTP(phoneRec, phoneReq)
+	if phoneRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 bind phone, got %d body=%s", phoneRec.Code, phoneRec.Body.String())
+	}
+
+	// Same phone on user2 -> 409
+	phoneDupReq := httptest.NewRequest(http.MethodPatch, "/api/me/phone", strings.NewReader(`{"phone":"13912345678"}`))
+	phoneDupReq.Header.Set("Authorization", "Bearer "+regResp2.Token)
+	phoneDupRec := httptest.NewRecorder()
+	root.ServeHTTP(phoneDupRec, phoneDupReq)
+	if phoneDupRec.Code != http.StatusConflict {
+		t.Fatalf("expected 409 duplicate phone, got %d body=%s", phoneDupRec.Code, phoneDupRec.Body.String())
+	}
+
+	// 6. Optional binding: WeChat Web bind-qr -> callback -> bound; duplicate on user2 -> 409; unbind succeeds for email user
+	bindQRReq := httptest.NewRequest(http.MethodGet, "/api/me/wechat/bind-qr?return_to=/studio", nil)
+	bindQRReq.Header.Set("Authorization", "Bearer "+regResp1.Token)
+	bindQRRec := httptest.NewRecorder()
+	root.ServeHTTP(bindQRRec, bindQRReq)
+	if bindQRRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 bind-qr, got %d body=%s", bindQRRec.Code, bindQRRec.Body.String())
+	}
+	var qrResp struct {
+		State string `json:"state"`
+	}
+	_ = json.Unmarshal(bindQRRec.Body.Bytes(), &qrResp)
+
+	// Callback without matching session -> 401
+	cbNoAuth := httptest.NewRequest(http.MethodGet, "/api/auth/wechat/callback?code=ok&state="+url.QueryEscape(qrResp.State), nil)
+	cbNoAuthRec := httptest.NewRecorder()
+	root.ServeHTTP(cbNoAuthRec, cbNoAuth)
+	if cbNoAuthRec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 bind callback without session, got %d", cbNoAuthRec.Code)
+	}
+
+	// Callback with matching session -> 302 redirect & user1 now has wechat_bound=true
+	cbAuth := httptest.NewRequest(http.MethodGet, "/api/auth/wechat/callback?code=ok&state="+url.QueryEscape(qrResp.State), nil)
+	cbAuth.Header.Set("Authorization", "Bearer "+regResp1.Token)
+	cbAuthRec := httptest.NewRecorder()
+	root.ServeHTTP(cbAuthRec, cbAuth)
+	if cbAuthRec.Code != http.StatusFound || cbAuthRec.Header().Get("Location") != "/studio" {
+		t.Fatalf("expected 302 /studio on bind callback, got %d loc=%q body=%s", cbAuthRec.Code, cbAuthRec.Header().Get("Location"), cbAuthRec.Body.String())
+	}
+	u1, _ := store.GetUserByID(regResp1.User.ID)
+	if !u1.WeChatBound || u1.WeChatUnionID != "union_ok" {
+		t.Fatalf("expected user1 wechat bound, got %+v", u1)
+	}
+
+	// User2 tries to bind same WeChat -> 409
+	bindQR2 := httptest.NewRequest(http.MethodGet, "/api/me/wechat/bind-qr", nil)
+	bindQR2.Header.Set("Authorization", "Bearer "+regResp2.Token)
+	bindQR2Rec := httptest.NewRecorder()
+	root.ServeHTTP(bindQR2Rec, bindQR2)
+	var qrResp2 struct {
+		State string `json:"state"`
+	}
+	_ = json.Unmarshal(bindQR2Rec.Body.Bytes(), &qrResp2)
+	cbDup := httptest.NewRequest(http.MethodGet, "/api/auth/wechat/callback?code=ok&state="+url.QueryEscape(qrResp2.State), nil)
+	cbDup.Header.Set("Authorization", "Bearer "+regResp2.Token)
+	cbDupRec := httptest.NewRecorder()
+	root.ServeHTTP(cbDupRec, cbDup)
+	if cbDupRec.Code != http.StatusConflict {
+		t.Fatalf("expected 409 duplicate wechat bind, got %d body=%s", cbDupRec.Code, cbDupRec.Body.String())
+	}
+
+	// User1 unbinds WeChat (allowed because email+password are set) -> 200
+	unbindReq := httptest.NewRequest(http.MethodDelete, "/api/me/wechat", nil)
+	unbindReq.Header.Set("Authorization", "Bearer "+regResp1.Token)
+	unbindRec := httptest.NewRecorder()
+	root.ServeHTTP(unbindRec, unbindReq)
+	if unbindRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 unbind wechat, got %d body=%s", unbindRec.Code, unbindRec.Body.String())
+	}
+	u1, _ = store.GetUserByID(regResp1.User.ID)
+	if u1.WeChatBound {
+		t.Fatalf("expected user1 wechat unbound, got %+v", u1)
+	}
+
+	// 7. WeChat-only user cannot unbind WeChat until binding email+password
+	wxOnly, _, err := store.UpsertWeChatMPUser("union_only", "mp_only", "微信纯用户", "")
+	if err != nil {
+		t.Fatalf("UpsertWeChatMPUser: %v", err)
+	}
+	wxOnlyTok, _, _, _ := store.CreateSession(wxOnly.ID, ClientTypeMiniprogram, "", "")
+	unbindFailReq := httptest.NewRequest(http.MethodDelete, "/api/me/wechat", nil)
+	unbindFailReq.Header.Set("Authorization", "Bearer "+wxOnlyTok)
+	unbindFailRec := httptest.NewRecorder()
+	root.ServeHTTP(unbindFailRec, unbindFailReq)
+	if unbindFailRec.Code != http.StatusConflict {
+		t.Fatalf("expected 409 unbind last login method, got %d body=%s", unbindFailRec.Code, unbindFailRec.Body.String())
+	}
+
+	// Search by email & phone in ListUsers
+	foundByEmail, totalEmail, err := store.ListUsers("boss@example.com", 20, 0)
+	if err != nil || totalEmail != 1 || len(foundByEmail) != 1 || foundByEmail[0].ID != regResp1.User.ID {
+		t.Fatalf("ListUsers by email failed: total=%d found=%+v err=%v", totalEmail, foundByEmail, err)
+	}
+	foundByPhone, totalPhone, err := store.ListUsers("13912345678", 20, 0)
+	if err != nil || totalPhone != 1 || len(foundByPhone) != 1 || foundByPhone[0].ID != regResp1.User.ID {
+		t.Fatalf("ListUsers by phone failed: total=%d found=%+v err=%v", totalPhone, foundByPhone, err)
+	}
+
+	// 8. Change password & verify new password works
+	pwReq := httptest.NewRequest(http.MethodPost, "/api/me/password", strings.NewReader(`{
+		"current_password": "Player2Password!",
+		"new_password": "Player2NewPass99!"
+	}`))
+	pwReq.Header.Set("Authorization", "Bearer "+regResp2.Token)
+	pwRec := httptest.NewRecorder()
+	root.ServeHTTP(pwRec, pwReq)
+	if pwRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 update password, got %d body=%s", pwRec.Code, pwRec.Body.String())
+	}
+	loginNewPW := httptest.NewRequest(http.MethodPost, "/api/auth/login", strings.NewReader(`{
+		"email": "player2@example.com",
+		"password": "Player2NewPass99!"
+	}`))
+	loginNewPWRec := httptest.NewRecorder()
+	root.ServeHTTP(loginNewPWRec, loginNewPW)
+	if loginNewPWRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 login with updated password, got %d body=%s", loginNewPWRec.Code, loginNewPWRec.Body.String())
+	}
+
+	// 9. AdminUpdateUserStatus bans user & revokes all sessions; AdminUpdateUserRole promotes/demotes & guards env-pinned superadmin
+	u2Updated, revoked, err := store.UpdateUserStatus(regResp2.User.ID, StatusBanned)
+	if err != nil || u2Updated.Status != StatusBanned || revoked < 1 {
+		t.Fatalf("UpdateUserStatus ban failed: user=%+v revoked=%d err=%v", u2Updated, revoked, err)
+	}
+	if _, _, err := store.GetSessionUser(regResp2.Token, time.Now()); !errors.Is(err, ErrSessionNotFound) {
+		t.Fatalf("expected revoked session ErrSessionNotFound after ban, got %v", err)
+	}
+	bannedLogin := httptest.NewRequest(http.MethodPost, "/api/auth/login", strings.NewReader(`{
+		"email": "player2@example.com",
+		"password": "Player2NewPass99!"
+	}`))
+	bannedLoginRec := httptest.NewRecorder()
+	root.ServeHTTP(bannedLoginRec, bannedLogin)
+	if bannedLoginRec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for banned email user, got %d body=%s", bannedLoginRec.Code, bannedLoginRec.Body.String())
+	}
+
+	// Unban user2 & promote to admin
+	if _, _, err := store.UpdateUserStatus(regResp2.User.ID, StatusActive); err != nil {
+		t.Fatalf("UpdateUserStatus unban failed: %v", err)
+	}
+	if promoted, err := store.UpdateUserRole(regResp2.User.ID, RoleAdmin); err != nil || promoted.Role != RoleAdmin {
+		t.Fatalf("UpdateUserRole promote failed: user=%+v err=%v", promoted, err)
+	}
+	// Env-pinned superadmin (boss@example.com) cannot be demoted
+	if _, err := store.UpdateUserRole(regResp1.User.ID, RoleUser); err == nil {
+		t.Fatal("expected error when demoting env-pinned ADMIN_EMAILS superadmin")
+	}
+
+	// /api/auth/me reports unlimited_credits=true for admin
+	meAdminReq := httptest.NewRequest(http.MethodGet, "/api/auth/me", nil)
+	meAdminReq.Header.Set("Authorization", "Bearer "+regResp1.Token)
+	meAdminRec := httptest.NewRecorder()
+	root.ServeHTTP(meAdminRec, meAdminReq)
+	var meAdminResp struct {
+		UnlimitedCredits bool `json:"unlimited_credits"`
+	}
+	_ = json.Unmarshal(meAdminRec.Body.Bytes(), &meAdminResp)
+	if !meAdminResp.UnlimitedCredits {
+		t.Fatalf("expected unlimited_credits=true for admin in /api/auth/me, body=%s", meAdminRec.Body.String())
+	}
+}

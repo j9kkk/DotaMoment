@@ -271,6 +271,7 @@ type PolicyDecision struct {
 	BillingMode        string              `json:"billing_mode"` // "none" | "guest_quota" | "sub_quota" | "credits"
 	Priority           int                 `json:"priority"`     // 服务端强制：guest=0, credits=5, creator_sub/admin=10
 	CostCredits        int                 `json:"cost_credits"` // 本次需冻结积分
+	UnlimitedCredits   bool                `json:"unlimited_credits,omitempty"`
 	EffectiveQuality   string              `json:"effective_quality"`
 	EffectiveWatermark bool                `json:"effective_watermark"`
 	HasMasterTape      bool                `json:"has_master_tape"`
@@ -377,7 +378,7 @@ func (p *PolicyEngine) EvaluatePolicy(in PolicyInput) PolicyDecision {
 		}
 	}
 
-	// 2. 管理员：全特权 0 扣点 + priority=10，Watermark==nil 时默认 false
+	// 2. 管理员：最高权限，无限积分 0 扣点 + priority=10，Watermark==nil 时默认 false
 	if in.Identity.IsAdmin() {
 		effWM := false
 		if in.Watermark != nil {
@@ -389,6 +390,7 @@ func (p *PolicyEngine) EvaluatePolicy(in PolicyInput) PolicyDecision {
 			BillingMode:        BillingModeNone,
 			Priority:           PriorityAdmin,
 			CostCredits:        0,
+			UnlimitedCredits:   true,
 			EffectiveQuality:   reqQuality,
 			EffectiveWatermark: effWM,
 			HasMasterTape:      in.HasMasterTape,

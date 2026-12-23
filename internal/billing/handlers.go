@@ -76,12 +76,13 @@ func (h *Handlers) handleBalance(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeBillingJSON(w, http.StatusOK, map[string]any{
-		"user_id":      acc.UserID,
-		"balance":      acc.Balance,
-		"frozen":       acc.Frozen,
-		"total_earned": acc.TotalEarned,
-		"total_spent":  acc.TotalSpent,
-		"subscription": sub,
+		"user_id":           acc.UserID,
+		"balance":           acc.Balance,
+		"frozen":            acc.Frozen,
+		"unlimited_credits": id.IsAdmin(),
+		"total_earned":      acc.TotalEarned,
+		"total_spent":       acc.TotalSpent,
+		"subscription":      sub,
 	})
 }
 

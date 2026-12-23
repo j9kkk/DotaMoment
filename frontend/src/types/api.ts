@@ -10,9 +10,17 @@ export interface APIErrorPayload {
     | 'JOB_NOT_DONE'
     | 'WATCH_NOT_CONFIGURED'
     | 'RATE_LIMITED'
+    | 'LOGIN_LOCKED'
+    | 'EMAIL_ALREADY_EXISTS'
+    | 'CODE_REQUIRED'
+    | 'CODE_INVALID'
+    | 'CODE_EXPIRED'
+    | 'CODE_TOO_MANY_ATTEMPTS'
+    | 'HAS_INFLIGHT_JOBS'
     | 'FORBIDDEN'
     | 'UNAUTHORIZED'
     | string;
+  retry_after_sec?: number;
   required_credits?: number;
   available_credits?: number;
   decision?: PolicyDecision;
@@ -20,6 +28,11 @@ export interface APIErrorPayload {
 
 export interface User {
   user_id: string;
+  email?: string;
+  email_verified?: boolean;
+  phone?: string;
+  has_password?: boolean;
+  wechat_bound?: boolean;
   role: 'user' | 'admin' | string;
   nickname: string;
   avatar_url?: string;
@@ -39,6 +52,9 @@ export interface GuestQuotaStatus {
 }
 
 export interface AuthFeatures {
+  email_auth_enabled?: boolean;
+  email_verify_required?: boolean;
+  email_provider?: 'sandbox' | 'smtp' | string;
   dev_login_enabled: boolean;
   wechat_web_enabled: boolean;
   wechat_mp_enabled: boolean;
@@ -69,9 +85,101 @@ export interface AuthMeResponse {
   user: User | null;
   balance: number;
   frozen: number;
+  unlimited_credits?: boolean;
   subscription: Subscription | null;
   guest_quota: GuestQuotaStatus;
   features: AuthFeatures;
+}
+
+export type EmailCodePurpose = 'register' | 'reset_password' | 'bind_email';
+
+export interface SendEmailCodeRequest {
+  email: string;
+  purpose: EmailCodePurpose;
+}
+
+export interface SendEmailCodeResponse {
+  ok: boolean;
+  expires_in: number;
+  cooldown_sec: number;
+  sandbox_code?: string;
+}
+
+export interface EmailRegisterRequest {
+  email: string;
+  password: string;
+  code?: string;
+  nickname?: string;
+  steam32_id?: number;
+  referral_code?: string;
+}
+
+export interface EmailLoginRequest {
+  email: string;
+  password: string;
+}
+
+export interface EmailAuthResponse {
+  token: string;
+  expires_at: string;
+  user: User;
+  is_new_user?: boolean;
+}
+
+export interface ResetPasswordRequest {
+  email: string;
+  code: string;
+  new_password: string;
+}
+
+export interface ResetPasswordResponse {
+  ok: boolean;
+  revoked_sessions: number;
+}
+
+export interface UpdateEmailRequest {
+  email: string;
+  code?: string;
+  current_password?: string;
+  new_password?: string;
+}
+
+export interface UpdatePasswordRequest {
+  current_password?: string;
+  new_password: string;
+}
+
+export interface UpdateProfileRequest {
+  nickname?: string;
+  avatar_url?: string;
+}
+
+export interface SessionInfo {
+  session_id: string;
+  client_type: string;
+  user_agent: string;
+  client_ip: string;
+  is_current: boolean;
+  created_at: string;
+  last_seen_at: string;
+  expires_at: string;
+}
+
+export interface DeleteAccountRequest {
+  password?: string;
+  confirm: string;
+}
+
+export interface AuditLogEntry {
+  id: number;
+  actor_id: string;
+  target_user_id: string;
+  action: string;
+  result: string;
+  client_ip: string;
+  user_agent: string;
+  detail: string;
+  created_at: string;
 }
 
 export interface DevLoginRequest {
@@ -276,6 +384,7 @@ export interface PolicyDecision {
   billing_mode: 'none' | 'guest_quota' | 'sub_quota' | 'credits' | string;
   priority: number;
   cost_credits: number;
+  unlimited_credits?: boolean;
   effective_quality: string;
   effective_watermark: boolean;
   has_master_tape: boolean;
@@ -333,6 +442,7 @@ export interface BillingBalanceResponse {
   user_id: string;
   balance: number;
   frozen: number;
+  unlimited_credits?: boolean;
   total_earned: number;
   total_spent: number;
   subscription: Subscription | null;
@@ -447,6 +557,9 @@ export interface AdminJobItem {
 
 export interface AdminUserItem {
   user_id: string;
+  email?: string;
+  phone?: string;
+  wechat_bound?: boolean;
   role: string;
   nickname: string;
   steam32_id: number;

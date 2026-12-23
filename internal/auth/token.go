@@ -143,13 +143,35 @@ func isValidGuestID(id string) bool {
 }
 
 type oauthStatePayload struct {
-	Nonce    string `json:"n"`
-	Exp      int64  `json:"e"`
-	ReturnTo string `json:"r,omitempty"`
+	Nonce      string `json:"n"`
+	Exp        int64  `json:"e"`
+	ReturnTo   string `json:"r,omitempty"`
+	Action     string `json:"a,omitempty"` // "" / "login" | "bind"
+	BindUserID string `json:"u,omitempty"` // Action == "bind" 时为目标登录用户 ID
 }
 
-// SignOAuthState 签发带有效期的 CSRF OAuth state 令牌（默认 10 分钟有效）。
+// OAuthStateData 描述验签通过后的 OAuth state 载荷。
+type OAuthStateData struct {
+	ReturnTo   string
+	Action     string
+	BindUserID string
+}
+
+// SignOAuthState 签发带有效期的 CSRF OAuth state 令牌（默认 10 分钟有效，用于登录）。
 func SignOAuthState(returnTo string, secret []byte, now time.Time, ttl time.Duration) (string, error) {
+	return signOAuthStateWithAction(returnTo, "", "", secret, now, ttl)
+}
+
+// SignOAuthBindState 签发用于已登录用户绑定微信账号的 CSRF OAuth state 令牌。
+func SignOAuthBindState(userID, returnTo string, secret []byte, now time.Time, ttl time.Duration) (string, error) {
+	uid := strings.TrimSpace(userID)
+	if uid == "" {
+		return "", ErrInvalidState
+	}
+	return signOAuthStateWithAction(returnTo, "bind", uid, secret, now, ttl)
+}
+
+func signOAuthStateWithAction(returnTo, action, bindUserID string, secret []byte, now time.Time, ttl time.Duration) (string, error) {
 	if len(secret) == 0 {
 		return "", ErrInvalidState
 	}
@@ -161,9 +183,11 @@ func SignOAuthState(returnTo string, secret []byte, now time.Time, ttl time.Dura
 		return "", fmt.Errorf("generate oauth state nonce: %w", err)
 	}
 	payload := oauthStatePayload{
-		Nonce:    hex.EncodeToString(nonceBytes),
-		Exp:      now.UTC().Add(ttl).Unix(),
-		ReturnTo: SanitizeReturnTo(returnTo),
+		Nonce:      hex.EncodeToString(nonceBytes),
+		Exp:        now.UTC().Add(ttl).Unix(),
+		ReturnTo:   SanitizeReturnTo(returnTo),
+		Action:     action,
+		BindUserID: bindUserID,
 	}
 	rawJSON, err := json.Marshal(payload)
 	if err != nil {
@@ -179,38 +203,54 @@ func SignOAuthState(returnTo string, secret []byte, now time.Time, ttl time.Dura
 
 // VerifyOAuthState 验签 OAuth state 并检查是否过期，返回安全净化后的 return_to 路径。
 func VerifyOAuthState(state string, secret []byte, now time.Time) (string, error) {
+	data, err := VerifyOAuthStateFull(state, secret, now)
+	if err != nil {
+		return "", err
+	}
+	return data.ReturnTo, nil
+}
+
+// VerifyOAuthStateFull 验签 OAuth state 并返回完整的 action / bind_user_id / return_to。
+func VerifyOAuthStateFull(state string, secret []byte, now time.Time) (*OAuthStateData, error) {
 	state = strings.TrimSpace(state)
 	if state == "" || len(secret) == 0 {
-		return "", ErrInvalidState
+		return nil, ErrInvalidState
 	}
 	dot := strings.IndexByte(state, '.')
 	if dot <= 0 || dot >= len(state)-1 || strings.IndexByte(state[dot+1:], '.') >= 0 {
-		return "", ErrInvalidState
+		return nil, ErrInvalidState
 	}
 	encoded := state[:dot]
 	sigPart := state[dot+1:]
 	gotSig, err := base64.RawURLEncoding.DecodeString(sigPart)
 	if err != nil {
-		return "", ErrInvalidState
+		return nil, ErrInvalidState
 	}
 	mac := hmac.New(sha256.New, secret)
 	mac.Write([]byte("dm_oauth_state:"))
 	mac.Write([]byte(encoded))
 	if !hmac.Equal(gotSig, mac.Sum(nil)) {
-		return "", ErrInvalidState
+		return nil, ErrInvalidState
 	}
 	rawJSON, err := base64.RawURLEncoding.DecodeString(encoded)
 	if err != nil {
-		return "", ErrInvalidState
+		return nil, ErrInvalidState
 	}
 	var payload oauthStatePayload
 	if err := json.Unmarshal(rawJSON, &payload); err != nil {
-		return "", ErrInvalidState
+		return nil, ErrInvalidState
 	}
 	if payload.Nonce == "" || payload.Exp <= 0 || now.UTC().Unix() > payload.Exp {
-		return "", ErrInvalidState
+		return nil, ErrInvalidState
 	}
-	return SanitizeReturnTo(payload.ReturnTo), nil
+	if payload.Action == "bind" && strings.TrimSpace(payload.BindUserID) == "" {
+		return nil, ErrInvalidState
+	}
+	return &OAuthStateData{
+		ReturnTo:   SanitizeReturnTo(payload.ReturnTo),
+		Action:     payload.Action,
+		BindUserID: strings.TrimSpace(payload.BindUserID),
+	}, nil
 }
 
 // SanitizeReturnTo 仅允许以 "/" 开头且非 "//" 的站内相对路径，防止开放重定向。

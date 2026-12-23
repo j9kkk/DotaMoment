@@ -60,6 +60,10 @@ func main() {
 		logger.Error("init auth store failed", "error", err)
 		os.Exit(1)
 	}
+	if err := authStore.MigrateLifecycle(); err != nil {
+		logger.Error("migrate auth lifecycle tables failed", "error", err)
+		os.Exit(1)
+	}
 	billingStore, err := billing.NewStore(store.DB(), pricingCfg)
 	if err != nil {
 		logger.Error("init billing store failed", "error", err)
@@ -188,12 +192,57 @@ func main() {
 
 	// Phase 2 账号、计费、支付与管理后台处理器装配（AUTH_ENABLED=0 时仍暴露 /api/auth/me 与 /api/billing/estimate 兼容前端）。
 	authMiddleware := auth.NewMiddleware(authStore, authCfg)
+	emailSender := auth.NewEmailSender(authCfg)
+	authLifecycleHandlers := auth.NewLifecycleHandlers(authStore, authCfg, auth.LifecycleDeps{
+		AuthEnabled:  authCfg.Enabled,
+		AdminDevOpen: adminDevOpen,
+		ModerateText: func(ctx context.Context, text, mpOpenID string) (bool, string) {
+			if moderator == nil {
+				return true, ""
+			}
+			res := moderator.CheckText(ctx, text, mpOpenID)
+			return res.Allowed, res.Message
+		},
+		HasInFlightJobs: func(userID string) (bool, error) {
+			var count int
+			err := store.DB().QueryRow(
+				`SELECT COUNT(*) FROM jobs WHERE user_id = ? AND status IN (?, ?, ?)`,
+				userID, jobs.StatusAnalyzing, jobs.StatusReadyToRender, jobs.StatusRendering,
+			).Scan(&count)
+			return count > 0, err
+		},
+		CleanupUserData: func(ctx context.Context, userID string) error {
+			tx, err := store.DB().BeginTx(ctx, nil)
+			if err != nil {
+				return err
+			}
+			defer tx.Rollback()
+			for _, stmt := range []string{
+				`DELETE FROM creator_presets WHERE user_id = ?`,
+				`DELETE FROM match_watches WHERE user_id = ?`,
+				`DELETE FROM watch_alerts WHERE user_id = ?`,
+				`DELETE FROM job_subscriptions WHERE user_id = ?`,
+			} {
+				if _, err := tx.ExecContext(ctx, stmt, userID); err != nil {
+					return err
+				}
+			}
+			return tx.Commit()
+		},
+	})
 	authHandlers := auth.NewHandlers(authStore, authCfg, auth.HandlerDeps{
 		PaymentProvider:     payGateway.Name(),
 		NotifyProvider:      notifyDispatcher.Provider(),
 		SubscribeTemplateID: notifyDispatcher.DefaultTemplateID(),
 		RewardInviter:       pricingCfg.ReferralInviterCredits,
 		RewardInvitee:       pricingCfg.ReferralInviteeCredits,
+		Mailer:              emailSender,
+		Audit: func(actorID, targetUserID, action, result, clientIP, userAgent, detail string) {
+			if err := authStore.RecordAudit(actorID, targetUserID, action, result, clientIP, userAgent, detail); err != nil {
+				logger.Warn("record auth audit log failed", "action", action, "target_user_id", targetUserID, "error", err)
+			}
+		},
+		ExtraRegister: authLifecycleHandlers.Register,
 		GetBillingSummary: func(userID string) (*auth.BillingSummary, error) {
 			acc, err := billingStore.GetAccount(userID)
 			if err != nil {
@@ -426,6 +475,26 @@ func main() {
 			} else if n > 0 {
 				logger.Debug("pruned expired match previews", "removed", n)
 			}
+			if n, perr := authStore.PruneExpiredSessions(now); perr != nil {
+				logger.Warn("prune expired sessions failed", "error", perr)
+			} else if n > 0 {
+				logger.Debug("pruned expired auth sessions", "removed", n)
+			}
+			if n, perr := authStore.PruneGuestDailyUsage(now, 7); perr != nil {
+				logger.Warn("prune guest daily usage failed", "error", perr)
+			} else if n > 0 {
+				logger.Debug("pruned old guest daily usage", "removed", n)
+			}
+			if n, perr := authStore.PruneVerificationCodes(now); perr != nil {
+				logger.Warn("prune verification codes failed", "error", perr)
+			} else if n > 0 {
+				logger.Debug("pruned expired verification codes", "removed", n)
+			}
+			if n, perr := authStore.PruneAuditLogs(now, 180); perr != nil {
+				logger.Warn("prune auth audit logs failed", "error", perr)
+			} else if n > 0 {
+				logger.Debug("pruned old auth audit logs", "removed", n)
+			}
 		}
 		pruneCaches()
 		ticker := time.NewTicker(time.Hour)
@@ -481,6 +550,8 @@ func main() {
 			"data_dir", dataDir,
 			"storage_backend", storageProvider.Name(),
 			"auth_enabled", authCfg.Enabled,
+			"email_provider", emailSender.Provider(),
+			"email_verify_required", authCfg.EmailVerifyRequired,
 			"dev_login_enabled", authCfg.DevLoginEnabled,
 			"payment_provider", payGateway.Name(),
 			"notify_provider", notifyDispatcher.Provider(),
@@ -759,6 +830,9 @@ func (a *adminBackendAdapter) ListUsers(ctx context.Context, q string, limit, of
 	for _, u := range users {
 		item := payment.AdminUserItem{
 			UserID:       u.ID,
+			Email:        u.Email,
+			Phone:        u.Phone,
+			WeChatBound:  u.WeChatBound,
 			Role:         u.Role,
 			Nickname:     u.Nickname,
 			Steam32ID:    u.Steam32ID,
@@ -798,6 +872,15 @@ func (a *adminBackendAdapter) AdjustUserCredits(ctx context.Context, userID stri
 			return nil, err
 		}
 	}
+	_ = a.authStore.RecordAudit(
+		operatorID,
+		userID,
+		"admin_adjust_credits",
+		"ok",
+		"",
+		"",
+		fmt.Sprintf("delta=%d balance=%d ledger_id=%d reason=%s", delta, res.Balance, res.LedgerID, reason),
+	)
 	return &payment.AdminCreditAdjustResult{
 		OK:       true,
 		UserID:   res.UserID,
@@ -805,6 +888,54 @@ func (a *adminBackendAdapter) AdjustUserCredits(ctx context.Context, userID stri
 		Frozen:   res.Frozen,
 		LedgerID: res.LedgerID,
 	}, nil
+}
+
+func (a *adminBackendAdapter) UpdateUserStatus(ctx context.Context, userID, status string) (string, int64, error) {
+	u, revoked, err := a.authStore.UpdateUserStatus(userID, status)
+	if err != nil {
+		if errors.Is(err, auth.ErrUserNotFound) {
+			return "", 0, payment.ErrUserNotFound
+		}
+		return "", 0, err
+	}
+	_ = a.authStore.RecordAudit(
+		adminActorFromContext(ctx),
+		userID,
+		"admin_update_status",
+		"ok",
+		"",
+		"",
+		fmt.Sprintf("status=%s revoked_sessions=%d", u.Status, revoked),
+	)
+	return u.Status, revoked, nil
+}
+
+func (a *adminBackendAdapter) UpdateUserRole(ctx context.Context, userID, role string) (string, error) {
+	u, err := a.authStore.UpdateUserRole(userID, role)
+	if err != nil {
+		if errors.Is(err, auth.ErrUserNotFound) {
+			return "", payment.ErrUserNotFound
+		}
+		return "", err
+	}
+	_ = a.authStore.RecordAudit(
+		adminActorFromContext(ctx),
+		userID,
+		"admin_update_role",
+		"ok",
+		"",
+		"",
+		fmt.Sprintf("role=%s", u.Role),
+	)
+	return u.Role, nil
+}
+
+func adminActorFromContext(ctx context.Context) string {
+	id := auth.IdentityFromContext(ctx)
+	if id.Authenticated && id.User != nil && strings.TrimSpace(id.User.ID) != "" {
+		return id.User.ID
+	}
+	return "dev_admin"
 }
 
 type creatorIdentityAdapter struct{}

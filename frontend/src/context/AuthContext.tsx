@@ -17,6 +17,7 @@ export const DEFAULT_OPEN_AUTH: AuthMeResponse = {
   user: null,
   balance: 0,
   frozen: 0,
+  unlimited_credits: false,
   subscription: null,
   guest_quota: {
     day: '',
@@ -25,6 +26,9 @@ export const DEFAULT_OPEN_AUTH: AuthMeResponse = {
     remaining: 2,
   },
   features: {
+    email_auth_enabled: true,
+    email_verify_required: false,
+    email_provider: 'sandbox',
     dev_login_enabled: false,
     wechat_web_enabled: false,
     wechat_mp_enabled: false,
@@ -32,14 +36,16 @@ export const DEFAULT_OPEN_AUTH: AuthMeResponse = {
   },
 };
 
+export type AuthModalTab = 'login' | 'register' | 'reset' | 'steam' | 'security' | 'sessions';
+
 export interface AuthContextValue {
   auth: AuthMeResponse;
   loading: boolean;
   authModalOpen: boolean;
-  authModalTab: 'login' | 'steam';
+  authModalTab: AuthModalTab;
   referralBanner: string;
   clearReferralBanner: () => void;
-  openAuthModal: (tab?: 'login' | 'steam') => void;
+  openAuthModal: (tab?: AuthModalTab) => void;
   closeAuthModal: () => void;
   refreshAuth: () => Promise<AuthMeResponse>;
   logout: () => Promise<void>;
@@ -51,7 +57,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [auth, setAuth] = useState<AuthMeResponse>(DEFAULT_OPEN_AUTH);
   const [loading, setLoading] = useState(true);
   const [authModalOpen, setAuthModalOpen] = useState(false);
-  const [authModalTab, setAuthModalTab] = useState<'login' | 'steam'>('login');
+  const [authModalTab, setAuthModalTab] = useState<AuthModalTab>('login');
   const [referralBanner, setReferralBanner] = useState('');
   const bindingRef = useRef(false);
 
@@ -116,7 +122,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       });
   }, [auth.auth_enabled, auth.authenticated, auth.user, refreshAuth]);
 
-  const openAuthModal = useCallback((tab: 'login' | 'steam' = 'login') => {
+  const openAuthModal = useCallback((tab: AuthModalTab = 'login') => {
     setAuthModalTab(tab);
     setAuthModalOpen(true);
   }, []);

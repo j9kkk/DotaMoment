@@ -20,7 +20,10 @@ services:
     build:
       context: .
       dockerfile: docker/Dockerfile.server
+      network: host
       args:
+        NODE_IMAGE: ${NODE_IMAGE:-node:22-alpine}
+        NPM_REGISTRY: ${NPM_REGISTRY:-https://registry.npmjs.org}
         GO_IMAGE: ${GO_IMAGE:-golang:1.23}
         GOPROXY: ${GOPROXY:-https://proxy.golang.org,direct}
         HTTP_PROXY: ${HTTP_PROXY:-}
@@ -34,6 +37,21 @@ services:
       HTTPS_PROXY: ${HTTPS_PROXY:-}
       NO_PROXY: 127.0.0.1,localhost,.valve.net,.dota2.com.cn
       TEMPLATES_DIR: /templates
+      AUTH_ENABLED: ${AUTH_ENABLED:-0}
+      AUTH_EMAIL_ENABLED: ${AUTH_EMAIL_ENABLED:-1}
+      AUTH_EMAIL_VERIFY_REQUIRED: ${AUTH_EMAIL_VERIFY_REQUIRED:-0}
+      AUTH_SESSION_SECRET: ${AUTH_SESSION_SECRET:-}
+      AUTH_SESSION_TTL_DAYS: ${AUTH_SESSION_TTL_DAYS:-30}
+      AUTH_COOKIE_SECURE: ${AUTH_COOKIE_SECURE:-0}
+      AUTH_DEV_LOGIN: ${AUTH_DEV_LOGIN:-0}
+      ADMIN_USER_IDS: ${ADMIN_USER_IDS:-}
+      ADMIN_EMAILS: ${ADMIN_EMAILS:-}
+      EMAIL_PROVIDER: ${EMAIL_PROVIDER:-sandbox}
+      SMTP_HOST: ${SMTP_HOST:-}
+      SMTP_PORT: ${SMTP_PORT:-465}
+      SMTP_USERNAME: ${SMTP_USERNAME:-}
+      SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+      SMTP_FROM: ${SMTP_FROM:-}
     volumes:
       - ./data:/data
       - ./templates:/templates:ro

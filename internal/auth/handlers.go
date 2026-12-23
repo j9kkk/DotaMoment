@@ -4,11 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net"
 	"net/http"
 	"net/netip"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -41,8 +43,11 @@ type HandlerDeps struct {
 	SubscribeTemplateID string // 默认微信订阅消息模板 ID（Phase 3 可选）
 	RewardInviter       int    // 默认 20
 	RewardInvitee       int    // 默认 10
-	WeChat              *WeChatClient
-	GetBillingSummary   func(userID string) (*BillingSummary, error)
+	WeChat            *WeChatClient
+	Mailer            EmailSender
+	Audit             func(actorID, targetUserID, action, result, clientIP, userAgent, detail string)
+	ExtraRegister     func(mux *http.ServeMux)
+	GetBillingSummary func(userID string) (*BillingSummary, error)
 	OnUserLogin         func(ctx context.Context, guestOwnerKey, userID string) error
 	OnNewUser           func(ctx context.Context, userID string) error
 	OnUserRegistered    func(ctx context.Context, userID, clientType string)
@@ -53,12 +58,14 @@ type HandlerDeps struct {
 
 // Handlers 提供 /api/auth/* 与 /api/me/* HTTP 接口。
 type Handlers struct {
-	store  *Store
-	cfg    Config
-	deps   HandlerDeps
-	wechat *WeChatClient
-	secret []byte
-	now    func() time.Time
+	store   *Store
+	cfg     Config
+	deps    HandlerDeps
+	wechat  *WeChatClient
+	mailer  EmailSender
+	lockout *LoginLockout
+	secret  []byte
+	now     func() time.Time
 }
 
 // NewHandlers 构造账号与个人中心 HTTP 处理器。
@@ -74,13 +81,19 @@ func NewHandlers(store *Store, cfg Config, deps HandlerDeps) *Handlers {
 	if wc == nil {
 		wc = NewWeChatClient(cfg)
 	}
+	mailer := deps.Mailer
+	if mailer == nil {
+		mailer = NewEmailSender(cfg)
+	}
 	return &Handlers{
-		store:  store,
-		cfg:    cfg,
-		deps:   deps,
-		wechat: wc,
-		secret: []byte(secret),
-		now:    time.Now,
+		store:   store,
+		cfg:     cfg,
+		deps:    deps,
+		wechat:  wc,
+		mailer:  mailer,
+		lockout: NewLoginLockout(),
+		secret:  []byte(secret),
+		now:     time.Now,
 	}
 }
 
@@ -96,17 +109,33 @@ func (h *Handlers) SetClock(fn func() time.Time) {
 // Register 在 ServeMux 上注册 /api/auth/* 与 /api/me/* 路由。
 func (h *Handlers) Register(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/auth/me", h.handleMe)
+	mux.HandleFunc("POST /api/auth/email/send-code", h.handleSendEmailCode)
+	mux.HandleFunc("POST /api/auth/reset-password", h.handleResetPassword)
+	mux.HandleFunc("POST /api/auth/register", h.handleEmailRegister)
+	mux.HandleFunc("POST /api/auth/login", h.handleEmailLogin)
 	mux.HandleFunc("POST /api/auth/dev-login", h.handleDevLogin)
 	mux.HandleFunc("GET /api/auth/wechat/qr", h.handleWeChatQR)
 	mux.HandleFunc("GET /api/auth/wechat/callback", h.handleWeChatCallback)
 	mux.HandleFunc("POST /api/auth/wechat/miniprogram", h.handleWeChatMiniprogram)
 	mux.HandleFunc("POST /api/auth/logout", h.handleLogout)
+	mux.HandleFunc("PATCH /api/me/email", h.handleUpdateEmail)
+	mux.HandleFunc("POST /api/me/password", h.handleUpdatePassword)
+	mux.HandleFunc("PATCH /api/me/phone", h.handleUpdatePhone)
+	mux.HandleFunc("GET /api/me/wechat/bind-qr", h.handleWeChatBindQR)
+	mux.HandleFunc("POST /api/me/wechat/bind-miniprogram", h.handleWeChatBindMiniprogram)
+	mux.HandleFunc("DELETE /api/me/wechat", h.handleUnbindWeChat)
 	mux.HandleFunc("PATCH /api/me/steam32", h.handleUpdateSteam32)
 	mux.HandleFunc("GET /api/me/referral", h.handleGetReferral)
 	mux.HandleFunc("POST /api/me/referral/bind", h.handleBindReferral)
+	if h.deps.ExtraRegister != nil {
+		h.deps.ExtraRegister(mux)
+	}
 }
 
 type authFeaturesResp struct {
+	EmailAuthEnabled    bool   `json:"email_auth_enabled"`
+	EmailVerifyRequired bool   `json:"email_verify_required"`
+	EmailProvider       string `json:"email_provider"`
 	DevLoginEnabled     bool   `json:"dev_login_enabled"`
 	WeChatWebEnabled    bool   `json:"wechat_web_enabled"`
 	WeChatMPEnabled     bool   `json:"wechat_mp_enabled"`
@@ -116,16 +145,17 @@ type authFeaturesResp struct {
 }
 
 type authMeResp struct {
-	AuthEnabled   bool             `json:"auth_enabled"`
-	Authenticated bool             `json:"authenticated"`
-	IsGuest       bool             `json:"is_guest"`
-	GuestID       string           `json:"guest_id"`
-	User          *User            `json:"user"`
-	Balance       int              `json:"balance"`
-	Frozen        int              `json:"frozen"`
-	Subscription  any              `json:"subscription"`
-	GuestQuota    GuestQuotaStatus `json:"guest_quota"`
-	Features      authFeaturesResp `json:"features"`
+	AuthEnabled      bool             `json:"auth_enabled"`
+	Authenticated    bool             `json:"authenticated"`
+	IsGuest          bool             `json:"is_guest"`
+	GuestID          string           `json:"guest_id"`
+	User             *User            `json:"user"`
+	Balance          int              `json:"balance"`
+	Frozen           int              `json:"frozen"`
+	UnlimitedCredits bool             `json:"unlimited_credits"`
+	Subscription     any              `json:"subscription"`
+	GuestQuota       GuestQuotaStatus `json:"guest_quota"`
+	Features         authFeaturesResp `json:"features"`
 }
 
 func (h *Handlers) handleMe(w http.ResponseWriter, r *http.Request) {
@@ -138,14 +168,22 @@ func (h *Handlers) handleMe(w http.ResponseWriter, r *http.Request) {
 	if provider == "" {
 		provider = "sandbox"
 	}
+	emailProvider := EmailProviderSandbox
+	if h.mailer != nil && strings.TrimSpace(h.mailer.Provider()) != "" {
+		emailProvider = strings.TrimSpace(h.mailer.Provider())
+	}
 
 	resp := authMeResp{
-		AuthEnabled:   h.cfg.Enabled,
-		Authenticated: id.Authenticated,
-		IsGuest:       id.IsGuest,
-		GuestID:       id.GuestID,
-		User:          id.User,
+		AuthEnabled:      h.cfg.Enabled,
+		Authenticated:    id.Authenticated,
+		IsGuest:          id.IsGuest,
+		GuestID:          id.GuestID,
+		User:             id.User,
+		UnlimitedCredits: id.IsAdmin(),
 		Features: authFeaturesResp{
+			EmailAuthEnabled:    h.cfg.EmailAuthEnabled(),
+			EmailVerifyRequired: h.cfg.EmailVerifyRequired,
+			EmailProvider:       emailProvider,
 			DevLoginEnabled:     h.cfg.DevLoginEnabled,
 			WeChatWebEnabled:    h.wechat.WebEnabled(),
 			WeChatMPEnabled:     h.wechat.MPEnabled(),
@@ -171,6 +209,355 @@ func (h *Handlers) handleMe(w http.ResponseWriter, r *http.Request) {
 	}
 
 	writeAuthJSON(w, http.StatusOK, resp)
+}
+
+type sendEmailCodeReq struct {
+	Email   string `json:"email"`
+	Purpose string `json:"purpose"`
+}
+
+func (h *Handlers) handleSendEmailCode(w http.ResponseWriter, r *http.Request) {
+	if !h.cfg.EmailAuthEnabled() {
+		writeAuthError(w, http.StatusForbidden, "邮箱服务未启用", "FORBIDDEN")
+		return
+	}
+	var req sendEmailCodeReq
+	if err := decodeJSONBody(r, &req); err != nil {
+		writeAuthError(w, http.StatusBadRequest, "请求 JSON 格式错误", "BAD_REQUEST")
+		return
+	}
+	email, err := NormalizeEmail(req.Email)
+	if err != nil {
+		writeAuthError(w, http.StatusBadRequest, "请输入有效的邮箱地址", "INVALID_EMAIL")
+		return
+	}
+	purpose := strings.TrimSpace(req.Purpose)
+	if !isValidVerifyPurpose(purpose) {
+		writeAuthError(w, http.StatusBadRequest, "purpose 仅支持 register / reset_password / bind_email", "BAD_REQUEST")
+		return
+	}
+
+	switch purpose {
+	case VerifyPurposeRegister:
+		exists, err := h.store.EmailExists(email)
+		if err != nil {
+			writeAuthError(w, http.StatusInternalServerError, "校验邮箱状态失败", "INTERNAL_ERROR")
+			return
+		}
+		if exists {
+			writeAuthError(w, http.StatusConflict, "该邮箱已被注册，请直接登录", "EMAIL_ALREADY_EXISTS")
+			return
+		}
+	case VerifyPurposeResetPassword:
+		exists, err := h.store.EmailExists(email)
+		if err != nil {
+			writeAuthError(w, http.StatusInternalServerError, "校验邮箱状态失败", "INTERNAL_ERROR")
+			return
+		}
+		if !exists {
+			// 防止通过找回密码接口枚举已注册邮箱：未注册时仍返回 200 且不发信。
+			writeAuthJSON(w, http.StatusOK, map[string]any{
+				"ok":           true,
+				"expires_in":   int(verifyCodeTTL.Seconds()),
+				"cooldown_sec": verifyCodeCooldownSec,
+			})
+			return
+		}
+	case VerifyPurposeBindEmail:
+		id := IdentityFromContext(r.Context())
+		if !id.Authenticated || id.User == nil {
+			writeAuthError(w, http.StatusUnauthorized, "请先登录", "UNAUTHORIZED")
+			return
+		}
+		existing, err := h.store.GetUserByEmail(email)
+		if err == nil && existing != nil && existing.ID != id.User.ID {
+			writeAuthError(w, http.StatusConflict, "该邮箱已绑定其他账号", "EMAIL_ALREADY_EXISTS")
+			return
+		}
+		if err != nil && !errors.Is(err, ErrUserNotFound) {
+			writeAuthError(w, http.StatusInternalServerError, "校验邮箱状态失败", "INTERNAL_ERROR")
+			return
+		}
+	}
+
+	clientIP := extractClientIP(r, h.cfg.TrustProxyHeaders)
+	code, retryAfter, err := h.store.CreateVerificationCode(email, purpose, clientIP)
+	if err != nil {
+		switch {
+		case errors.Is(err, ErrInvalidEmail):
+			writeAuthError(w, http.StatusBadRequest, "请输入有效的邮箱地址", "INVALID_EMAIL")
+		case errors.Is(err, ErrInvalidVerifyPurpose):
+			writeAuthError(w, http.StatusBadRequest, "验证码用途非法", "BAD_REQUEST")
+		case errors.Is(err, ErrCodeCooldown):
+			w.Header().Set("Retry-After", strconv.Itoa(retryAfter))
+			writeAuthJSON(w, http.StatusTooManyRequests, map[string]any{
+				"error":           "发送过于频繁，请稍后再试",
+				"code":            "CODE_COOLDOWN",
+				"retry_after_sec": retryAfter,
+			})
+		case errors.Is(err, ErrCodeRateLimited):
+			writeAuthError(w, http.StatusTooManyRequests, "今日验证码发送次数已达上限，请明日再试", "CODE_RATE_LIMITED")
+		default:
+			writeAuthError(w, http.StatusInternalServerError, "生成验证码失败", "INTERNAL_ERROR")
+		}
+		return
+	}
+
+	if err := h.mailer.SendVerificationCode(r.Context(), email, purpose, code, verifyCodeTTL); err != nil {
+		slog.Warn("auth send email verification code failed", "email", email, "purpose", purpose, "provider", h.mailer.Provider(), "error", err)
+		writeAuthError(w, http.StatusBadGateway, "验证码邮件发送失败，请稍后重试", "EMAIL_SEND_FAILED")
+		return
+	}
+
+	resp := map[string]any{
+		"ok":           true,
+		"expires_in":   int(verifyCodeTTL.Seconds()),
+		"cooldown_sec": verifyCodeCooldownSec,
+	}
+	if h.mailer.Provider() == EmailProviderSandbox && (h.cfg.DevLoginEnabled || !h.cfg.Enabled) {
+		resp["sandbox_code"] = code
+	}
+	writeAuthJSON(w, http.StatusOK, resp)
+}
+
+type resetPasswordReq struct {
+	Email       string `json:"email"`
+	Code        string `json:"code"`
+	NewPassword string `json:"new_password"`
+}
+
+func (h *Handlers) handleResetPassword(w http.ResponseWriter, r *http.Request) {
+	if !h.cfg.EmailAuthEnabled() {
+		writeAuthError(w, http.StatusForbidden, "邮箱登录未启用", "FORBIDDEN")
+		return
+	}
+	var req resetPasswordReq
+	if err := decodeJSONBody(r, &req); err != nil {
+		writeAuthError(w, http.StatusBadRequest, "请求 JSON 格式错误", "BAD_REQUEST")
+		return
+	}
+	email, err := NormalizeEmail(req.Email)
+	if err != nil {
+		writeAuthError(w, http.StatusBadRequest, "请输入有效的邮箱地址", "INVALID_EMAIL")
+		return
+	}
+	if err := ValidatePassword(req.NewPassword); err != nil {
+		writeAuthError(w, http.StatusBadRequest, "密码长度须为 8~128 位且不能为空白", "INVALID_PASSWORD")
+		return
+	}
+	if err := h.store.VerifyAndConsumeCode(email, VerifyPurposeResetPassword, req.Code); err != nil {
+		h.emitAudit(r, "", "", "reset_password", "fail", "email="+email+" reason="+err.Error())
+		writeVerifyCodeError(w, err)
+		return
+	}
+
+	userID, revoked, err := h.store.ResetPasswordByEmail(email, req.NewPassword)
+	if err != nil {
+		h.emitAudit(r, "", "", "reset_password", "fail", "email="+email+" reason="+err.Error())
+		switch {
+		case errors.Is(err, ErrInvalidEmail):
+			writeAuthError(w, http.StatusBadRequest, "请输入有效的邮箱地址", "INVALID_EMAIL")
+		case errors.Is(err, ErrInvalidPassword):
+			writeAuthError(w, http.StatusBadRequest, "密码长度须为 8~128 位且不能为空白", "INVALID_PASSWORD")
+		case errors.Is(err, ErrUserNotFound):
+			writeAuthError(w, http.StatusNotFound, "用户不存在", "NOT_FOUND")
+		case errors.Is(err, ErrUserBanned):
+			writeAuthError(w, http.StatusForbidden, "账号已被停用", "FORBIDDEN")
+		default:
+			writeAuthError(w, http.StatusInternalServerError, "重置密码失败", "INTERNAL_ERROR")
+		}
+		return
+	}
+
+	h.lockout.RecordSuccess(email)
+	h.emitAudit(r, userID, userID, "reset_password", "success", fmt.Sprintf("email=%s revoked_sessions=%d", email, revoked))
+
+	writeAuthJSON(w, http.StatusOK, map[string]any{
+		"ok":               true,
+		"revoked_sessions": revoked,
+	})
+}
+
+type emailRegisterReq struct {
+	Email        string `json:"email"`
+	Password     string `json:"password"`
+	Nickname     string `json:"nickname"`
+	Steam32ID    int64  `json:"steam32_id"`
+	ReferralCode string `json:"referral_code"`
+	Code         string `json:"code"`
+}
+
+func (h *Handlers) handleEmailRegister(w http.ResponseWriter, r *http.Request) {
+	if !h.cfg.EmailAuthEnabled() {
+		writeAuthError(w, http.StatusForbidden, "邮箱自主注册未启用", "FORBIDDEN")
+		return
+	}
+	var req emailRegisterReq
+	if err := decodeJSONBody(r, &req); err != nil {
+		writeAuthError(w, http.StatusBadRequest, "请求 JSON 格式错误", "BAD_REQUEST")
+		return
+	}
+
+	email, err := NormalizeEmail(req.Email)
+	if err != nil {
+		writeAuthError(w, http.StatusBadRequest, "请输入有效的邮箱地址", "INVALID_EMAIL")
+		return
+	}
+	if err := ValidatePassword(req.Password); err != nil {
+		writeAuthError(w, http.StatusBadRequest, "密码长度须为 8~128 位且不能为空白", "INVALID_PASSWORD")
+		return
+	}
+	if req.Steam32ID < 0 || req.Steam32ID > maxSteam32ID {
+		writeAuthError(w, http.StatusBadRequest, "steam32_id 必须在 0..4294967295 范围内", "BAD_REQUEST")
+		return
+	}
+	exists, err := h.store.EmailExists(email)
+	if err != nil {
+		writeAuthError(w, http.StatusInternalServerError, "校验邮箱状态失败", "INTERNAL_ERROR")
+		return
+	}
+	if exists {
+		h.emitAudit(r, "", "", "register", "fail", "email="+email+" reason=email_already_exists")
+		writeAuthError(w, http.StatusConflict, "该邮箱已被注册，请直接登录", "EMAIL_ALREADY_EXISTS")
+		return
+	}
+
+	code := strings.TrimSpace(req.Code)
+	emailVerified := false
+	if h.cfg.EmailVerifyRequired || code != "" {
+		if err := h.store.VerifyAndConsumeCode(email, VerifyPurposeRegister, code); err != nil {
+			h.emitAudit(r, "", "", "register", "fail", "email="+email+" reason="+err.Error())
+			writeVerifyCodeError(w, err)
+			return
+		}
+		emailVerified = true
+	}
+
+	user, err := h.store.RegisterEmailUserVerified(email, req.Password, req.Nickname, req.Steam32ID, emailVerified)
+	if err != nil {
+		h.emitAudit(r, "", "", "register", "fail", "email="+email+" reason="+err.Error())
+		switch {
+		case errors.Is(err, ErrInvalidEmail):
+			writeAuthError(w, http.StatusBadRequest, "请输入有效的邮箱地址", "INVALID_EMAIL")
+		case errors.Is(err, ErrInvalidPassword):
+			writeAuthError(w, http.StatusBadRequest, "密码长度须为 8~128 位且不能为空白", "INVALID_PASSWORD")
+		case errors.Is(err, ErrInvalidSteam32ID):
+			writeAuthError(w, http.StatusBadRequest, "steam32_id 必须在 0..4294967295 范围内", "BAD_REQUEST")
+		case errors.Is(err, ErrEmailAlreadyExists):
+			writeAuthError(w, http.StatusConflict, "该邮箱已被注册，请直接登录", "EMAIL_ALREADY_EXISTS")
+		default:
+			writeAuthError(w, http.StatusInternalServerError, "邮箱注册失败", "INTERNAL_ERROR")
+		}
+		return
+	}
+
+	if h.deps.OnNewUser != nil {
+		if err := h.deps.OnNewUser(r.Context(), user.ID); err != nil {
+			slog.Warn("auth email register OnNewUser failed", "user_id", user.ID, "error", err)
+		}
+	}
+	if h.deps.OnUserRegistered != nil {
+		h.deps.OnUserRegistered(r.Context(), user.ID, ClientTypeWeb)
+	}
+	if refCode := strings.TrimSpace(req.ReferralCode); refCode != "" && user.ReferredBy == "" {
+		if inviter, berr := h.store.BindReferrer(user.ID, refCode); berr == nil && inviter != nil {
+			user.ReferredBy = inviter.ID
+			if h.deps.BindReferral != nil {
+				_ = h.deps.BindReferral(inviter.ID, user.ID)
+			}
+		}
+	}
+
+	h.migrateGuestOnLogin(r, user.ID)
+
+	rawToken, _, expiresAt, err := h.store.CreateSession(
+		user.ID,
+		ClientTypeWeb,
+		r.UserAgent(),
+		extractClientIP(r, h.cfg.TrustProxyHeaders),
+	)
+	if err != nil {
+		writeAuthError(w, http.StatusInternalServerError, "创建会话失败", "INTERNAL_ERROR")
+		return
+	}
+	h.setSessionCookie(w, rawToken, expiresAt)
+	h.emitAudit(r, user.ID, user.ID, "register", "success", fmt.Sprintf("email=%s verified=%t", user.Email, user.EmailVerified))
+
+	writeAuthJSON(w, http.StatusCreated, map[string]any{
+		"token":       rawToken,
+		"expires_at":  expiresAt.UTC().Format(time.RFC3339),
+		"user":        user,
+		"is_new_user": true,
+	})
+}
+
+type emailLoginReq struct {
+	Email    string `json:"email"`
+	Password string `json:"password"`
+}
+
+func (h *Handlers) handleEmailLogin(w http.ResponseWriter, r *http.Request) {
+	if !h.cfg.EmailAuthEnabled() {
+		writeAuthError(w, http.StatusForbidden, "邮箱登录未启用", "FORBIDDEN")
+		return
+	}
+	var req emailLoginReq
+	if err := decodeJSONBody(r, &req); err != nil {
+		writeAuthError(w, http.StatusBadRequest, "请求 JSON 格式错误", "BAD_REQUEST")
+		return
+	}
+
+	clientIP := extractClientIP(r, h.cfg.TrustProxyHeaders)
+	lockEmail := strings.ToLower(strings.TrimSpace(req.Email))
+	now := h.now()
+	if locked, retryAfter := h.lockout.Check(lockEmail, clientIP, now); locked {
+		h.emitAudit(r, "", "", "login", "locked", fmt.Sprintf("email=%s retry_after_sec=%d", lockEmail, retryAfter))
+		w.Header().Set("Retry-After", strconv.Itoa(retryAfter))
+		writeAuthJSON(w, http.StatusTooManyRequests, map[string]any{
+			"error":           "登录失败次数过多，请稍后再试",
+			"code":            "LOGIN_LOCKED",
+			"retry_after_sec": retryAfter,
+		})
+		return
+	}
+
+	user, err := h.store.AuthenticateEmailUser(req.Email, req.Password)
+	if err != nil {
+		switch {
+		case errors.Is(err, ErrInvalidCredentials):
+			h.lockout.RecordFailure(lockEmail, clientIP, now)
+			h.emitAudit(r, "", "", "login", "fail", "email="+lockEmail+" reason=invalid_credentials")
+			writeAuthError(w, http.StatusUnauthorized, "邮箱或密码错误", "INVALID_CREDENTIALS")
+		case errors.Is(err, ErrUserBanned):
+			h.emitAudit(r, "", "", "login", "fail", "email="+lockEmail+" reason=banned")
+			writeAuthError(w, http.StatusForbidden, "账号已被停用", "FORBIDDEN")
+		default:
+			writeAuthError(w, http.StatusInternalServerError, "登录失败", "INTERNAL_ERROR")
+		}
+		return
+	}
+
+	h.lockout.RecordSuccess(user.Email)
+	h.migrateGuestOnLogin(r, user.ID)
+
+	rawToken, _, expiresAt, err := h.store.CreateSession(
+		user.ID,
+		ClientTypeWeb,
+		r.UserAgent(),
+		clientIP,
+	)
+	if err != nil {
+		writeAuthError(w, http.StatusInternalServerError, "创建会话失败", "INTERNAL_ERROR")
+		return
+	}
+	h.setSessionCookie(w, rawToken, expiresAt)
+	h.emitAudit(r, user.ID, user.ID, "login", "success", "email="+user.Email)
+
+	writeAuthJSON(w, http.StatusOK, map[string]any{
+		"token":      rawToken,
+		"expires_at": expiresAt.UTC().Format(time.RFC3339),
+		"user":       user,
+	})
 }
 
 type devLoginReq struct {
@@ -215,6 +602,10 @@ func (h *Handlers) handleDevLogin(w http.ResponseWriter, r *http.Request) {
 	user, created, err := h.store.UpsertDevUser(username, req.Nickname, req.Role, req.Steam32ID)
 	if err != nil {
 		writeAuthError(w, http.StatusInternalServerError, "创建开发用户失败", "INTERNAL_ERROR")
+		return
+	}
+	if user.Status != StatusActive {
+		writeAuthError(w, http.StatusForbidden, "账号已被停用", "FORBIDDEN")
 		return
 	}
 
@@ -280,7 +671,7 @@ func (h *Handlers) handleWeChatQR(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handlers) handleWeChatCallback(w http.ResponseWriter, r *http.Request) {
 	state := strings.TrimSpace(r.URL.Query().Get("state"))
-	returnTo, err := VerifyOAuthState(state, h.secret, h.now())
+	stateData, err := VerifyOAuthStateFull(state, h.secret, h.now())
 	if err != nil {
 		writeAuthError(w, http.StatusBadRequest, "无效或已过期的微信登录 state", "INVALID_STATE")
 		return
@@ -292,6 +683,35 @@ func (h *Handlers) handleWeChatCallback(w http.ResponseWriter, r *http.Request) 
 	}
 	if !h.wechat.WebEnabled() {
 		writeAuthError(w, http.StatusServiceUnavailable, "尚未配置微信开放平台网页应用（WECHAT_WEB_APP_ID）", "")
+		return
+	}
+
+	// 已登录用户发起的微信绑定流程：先校验当前会话归属与 state 一致，防止跨账号绑定 CSRF。
+	if stateData.Action == "bind" {
+		id := IdentityFromContext(r.Context())
+		if !id.Authenticated || id.User == nil || id.User.ID != stateData.BindUserID {
+			writeAuthError(w, http.StatusUnauthorized, "登录状态已失效，请重新登录后再绑定微信", "UNAUTHORIZED")
+			return
+		}
+		info, err := h.wechat.ExchangeWebCode(r.Context(), code)
+		if err != nil {
+			writeAuthError(w, http.StatusBadGateway, "微信授权绑定失败: "+err.Error(), "WECHAT_ERROR")
+			return
+		}
+		if _, err := h.store.BindWeChatWeb(stateData.BindUserID, info.UnionID, info.OpenID, info.Nickname, info.AvatarURL); err != nil {
+			h.emitAudit(r, stateData.BindUserID, stateData.BindUserID, "bind_wechat", "fail", "channel=web reason="+err.Error())
+			switch {
+			case errors.Is(err, ErrWeChatAlreadyBound):
+				writeAuthError(w, http.StatusConflict, "该微信已绑定其他账号", "WECHAT_ALREADY_BOUND")
+			case errors.Is(err, ErrUserNotFound):
+				writeAuthError(w, http.StatusNotFound, "用户不存在", "NOT_FOUND")
+			default:
+				writeAuthError(w, http.StatusInternalServerError, "绑定微信失败", "INTERNAL_ERROR")
+			}
+			return
+		}
+		h.emitAudit(r, stateData.BindUserID, stateData.BindUserID, "bind_wechat", "success", "channel=web")
+		http.Redirect(w, r, SanitizeReturnTo(stateData.ReturnTo), http.StatusFound)
 		return
 	}
 
@@ -334,7 +754,7 @@ func (h *Handlers) handleWeChatCallback(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	h.setSessionCookie(w, rawToken, expiresAt)
-	http.Redirect(w, r, SanitizeReturnTo(returnTo), http.StatusFound)
+	http.Redirect(w, r, SanitizeReturnTo(stateData.ReturnTo), http.StatusFound)
 }
 
 type wechatMPReq struct {
@@ -437,6 +857,251 @@ func (h *Handlers) handleLogout(w http.ResponseWriter, r *http.Request) {
 		SameSite: http.SameSiteLaxMode,
 	})
 	writeAuthJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+func (h *Handlers) handleUpdateEmail(w http.ResponseWriter, r *http.Request) {
+	id := IdentityFromContext(r.Context())
+	if !id.Authenticated || id.User == nil {
+		writeAuthError(w, http.StatusUnauthorized, "请先登录", "UNAUTHORIZED")
+		return
+	}
+	var req struct {
+		Email           string `json:"email"`
+		CurrentPassword string `json:"current_password"`
+		NewPassword     string `json:"new_password"`
+		Code            string `json:"code"`
+	}
+	if err := decodeJSONBody(r, &req); err != nil {
+		writeAuthError(w, http.StatusBadRequest, "请求 JSON 格式错误", "BAD_REQUEST")
+		return
+	}
+	email, err := NormalizeEmail(req.Email)
+	if err != nil {
+		writeAuthError(w, http.StatusBadRequest, "请输入有效的邮箱地址", "INVALID_EMAIL")
+		return
+	}
+	if strings.TrimSpace(req.NewPassword) != "" {
+		if err := ValidatePassword(req.NewPassword); err != nil {
+			writeAuthError(w, http.StatusBadRequest, "密码长度须为 8~128 位且不能为空白", "INVALID_PASSWORD")
+			return
+		}
+	}
+	if id.User.Email != "" && id.User.PasswordHash != "" && !VerifyPassword(req.CurrentPassword, id.User.PasswordHash) {
+		h.emitAudit(r, id.User.ID, id.User.ID, "update_email", "fail", "reason=invalid_credentials")
+		writeAuthError(w, http.StatusUnauthorized, "当前密码错误", "INVALID_CREDENTIALS")
+		return
+	}
+
+	code := strings.TrimSpace(req.Code)
+	emailVerified := false
+	if h.cfg.EmailVerifyRequired || code != "" {
+		if err := h.store.VerifyAndConsumeCode(email, VerifyPurposeBindEmail, code); err != nil {
+			h.emitAudit(r, id.User.ID, id.User.ID, "update_email", "fail", "email="+email+" reason="+err.Error())
+			writeVerifyCodeError(w, err)
+			return
+		}
+		emailVerified = true
+	}
+
+	u, err := h.store.UpdateEmailVerified(id.User.ID, email, req.CurrentPassword, req.NewPassword, emailVerified)
+	if err != nil {
+		h.emitAudit(r, id.User.ID, id.User.ID, "update_email", "fail", "email="+email+" reason="+err.Error())
+		switch {
+		case errors.Is(err, ErrInvalidEmail):
+			writeAuthError(w, http.StatusBadRequest, "请输入有效的邮箱地址", "INVALID_EMAIL")
+		case errors.Is(err, ErrInvalidPassword):
+			writeAuthError(w, http.StatusBadRequest, "密码长度须为 8~128 位且不能为空白", "INVALID_PASSWORD")
+		case errors.Is(err, ErrInvalidCredentials):
+			writeAuthError(w, http.StatusUnauthorized, "当前密码错误", "INVALID_CREDENTIALS")
+		case errors.Is(err, ErrEmailAlreadyExists):
+			writeAuthError(w, http.StatusConflict, "该邮箱已绑定其他账号", "EMAIL_ALREADY_EXISTS")
+		case errors.Is(err, ErrUserNotFound):
+			writeAuthError(w, http.StatusNotFound, "用户不存在", "NOT_FOUND")
+		default:
+			writeAuthError(w, http.StatusInternalServerError, "更新邮箱失败", "INTERNAL_ERROR")
+		}
+		return
+	}
+	h.emitAudit(r, id.User.ID, id.User.ID, "update_email", "success", fmt.Sprintf("email=%s verified=%t", u.Email, u.EmailVerified))
+	writeAuthJSON(w, http.StatusOK, map[string]any{
+		"ok":    true,
+		"email": u.Email,
+		"user":  u,
+	})
+}
+
+func (h *Handlers) handleUpdatePassword(w http.ResponseWriter, r *http.Request) {
+	id := IdentityFromContext(r.Context())
+	if !id.Authenticated || id.User == nil {
+		writeAuthError(w, http.StatusUnauthorized, "请先登录", "UNAUTHORIZED")
+		return
+	}
+	var req struct {
+		CurrentPassword string `json:"current_password"`
+		NewPassword     string `json:"new_password"`
+	}
+	if err := decodeJSONBody(r, &req); err != nil {
+		writeAuthError(w, http.StatusBadRequest, "请求 JSON 格式错误", "BAD_REQUEST")
+		return
+	}
+	revoked, err := h.store.UpdatePasswordAndRevokeOthers(id.User.ID, req.CurrentPassword, req.NewPassword, id.TokenHash)
+	if err != nil {
+		h.emitAudit(r, id.User.ID, id.User.ID, "update_password", "fail", "reason="+err.Error())
+		switch {
+		case errors.Is(err, ErrInvalidPassword):
+			writeAuthError(w, http.StatusBadRequest, "密码长度须为 8~128 位且不能为空白", "INVALID_PASSWORD")
+		case errors.Is(err, ErrInvalidCredentials):
+			writeAuthError(w, http.StatusUnauthorized, "当前密码错误", "INVALID_CREDENTIALS")
+		case errors.Is(err, ErrUserNotFound):
+			writeAuthError(w, http.StatusNotFound, "用户不存在", "NOT_FOUND")
+		default:
+			writeAuthError(w, http.StatusInternalServerError, "更新密码失败", "INTERNAL_ERROR")
+		}
+		return
+	}
+	h.emitAudit(r, id.User.ID, id.User.ID, "update_password", "success", fmt.Sprintf("revoked_sessions=%d", revoked))
+	writeAuthJSON(w, http.StatusOK, map[string]any{
+		"ok":               true,
+		"revoked_sessions": revoked,
+	})
+}
+
+func (h *Handlers) handleUpdatePhone(w http.ResponseWriter, r *http.Request) {
+	id := IdentityFromContext(r.Context())
+	if !id.Authenticated || id.User == nil {
+		writeAuthError(w, http.StatusUnauthorized, "请先登录", "UNAUTHORIZED")
+		return
+	}
+	var req struct {
+		Phone string `json:"phone"`
+	}
+	if err := decodeJSONBody(r, &req); err != nil {
+		writeAuthError(w, http.StatusBadRequest, "请求 JSON 格式错误", "BAD_REQUEST")
+		return
+	}
+	phone, err := h.store.UpdatePhone(id.User.ID, req.Phone)
+	if err != nil {
+		h.emitAudit(r, id.User.ID, id.User.ID, "update_phone", "fail", "reason="+err.Error())
+		switch {
+		case errors.Is(err, ErrInvalidPhone):
+			writeAuthError(w, http.StatusBadRequest, "请输入有效的手机号（中国大陆 11 位或 E.164 国际格式），留空表示解绑", "INVALID_PHONE")
+		case errors.Is(err, ErrPhoneAlreadyBound):
+			writeAuthError(w, http.StatusConflict, "该手机号已绑定其他账号", "PHONE_ALREADY_BOUND")
+		case errors.Is(err, ErrUserNotFound):
+			writeAuthError(w, http.StatusNotFound, "用户不存在", "NOT_FOUND")
+		default:
+			writeAuthError(w, http.StatusInternalServerError, "更新手机号失败", "INTERNAL_ERROR")
+		}
+		return
+	}
+	h.emitAudit(r, id.User.ID, id.User.ID, "update_phone", "success", fmt.Sprintf("bound=%t", phone != ""))
+	writeAuthJSON(w, http.StatusOK, map[string]any{
+		"ok":    true,
+		"phone": phone,
+	})
+}
+
+func (h *Handlers) handleWeChatBindQR(w http.ResponseWriter, r *http.Request) {
+	id := IdentityFromContext(r.Context())
+	if !id.Authenticated || id.User == nil {
+		writeAuthError(w, http.StatusUnauthorized, "请先登录", "UNAUTHORIZED")
+		return
+	}
+	if !h.wechat.WebEnabled() {
+		writeAuthError(w, http.StatusServiceUnavailable, "尚未配置微信开放平台网页应用（WECHAT_WEB_APP_ID）", "")
+		return
+	}
+	returnTo := SanitizeReturnTo(r.URL.Query().Get("return_to"))
+	state, err := SignOAuthBindState(id.User.ID, returnTo, h.secret, h.now(), oauthStateExpireSec*time.Second)
+	if err != nil {
+		writeAuthError(w, http.StatusInternalServerError, "签发微信绑定 state 失败", "")
+		return
+	}
+	authorizeURL, err := h.wechat.AuthorizeURL(state)
+	if err != nil {
+		writeAuthError(w, http.StatusServiceUnavailable, "尚未配置微信开放平台网页应用（WECHAT_WEB_APP_ID）", "")
+		return
+	}
+	writeAuthJSON(w, http.StatusOK, map[string]any{
+		"authorize_url": authorizeURL,
+		"state":         state,
+		"expires_in":    oauthStateExpireSec,
+	})
+}
+
+func (h *Handlers) handleWeChatBindMiniprogram(w http.ResponseWriter, r *http.Request) {
+	id := IdentityFromContext(r.Context())
+	if !id.Authenticated || id.User == nil {
+		writeAuthError(w, http.StatusUnauthorized, "请先登录", "UNAUTHORIZED")
+		return
+	}
+	if !h.wechat.MPEnabled() {
+		writeAuthError(w, http.StatusServiceUnavailable, "尚未配置微信小程序（WECHAT_MP_APP_ID）", "")
+		return
+	}
+	var req struct {
+		Code      string `json:"code"`
+		Nickname  string `json:"nickname"`
+		AvatarURL string `json:"avatar_url"`
+	}
+	if err := decodeJSONBody(r, &req); err != nil {
+		writeAuthError(w, http.StatusBadRequest, "请求 JSON 格式错误", "BAD_REQUEST")
+		return
+	}
+	code := strings.TrimSpace(req.Code)
+	if code == "" {
+		writeAuthError(w, http.StatusBadRequest, "code 不能为空", "BAD_REQUEST")
+		return
+	}
+	sess, err := h.wechat.Code2Session(r.Context(), code)
+	if err != nil {
+		writeAuthError(w, http.StatusBadGateway, "微信小程序授权绑定失败: "+err.Error(), "WECHAT_ERROR")
+		return
+	}
+	user, err := h.store.BindWeChatMP(id.User.ID, sess.UnionID, sess.OpenID, req.Nickname, req.AvatarURL)
+	if err != nil {
+		h.emitAudit(r, id.User.ID, id.User.ID, "bind_wechat", "fail", "channel=miniprogram reason="+err.Error())
+		switch {
+		case errors.Is(err, ErrWeChatAlreadyBound):
+			writeAuthError(w, http.StatusConflict, "该微信已绑定其他账号", "WECHAT_ALREADY_BOUND")
+		case errors.Is(err, ErrUserNotFound):
+			writeAuthError(w, http.StatusNotFound, "用户不存在", "NOT_FOUND")
+		default:
+			writeAuthError(w, http.StatusInternalServerError, "绑定微信失败", "INTERNAL_ERROR")
+		}
+		return
+	}
+	h.emitAudit(r, id.User.ID, id.User.ID, "bind_wechat", "success", "channel=miniprogram")
+	writeAuthJSON(w, http.StatusOK, map[string]any{
+		"ok":   true,
+		"user": user,
+	})
+}
+
+func (h *Handlers) handleUnbindWeChat(w http.ResponseWriter, r *http.Request) {
+	id := IdentityFromContext(r.Context())
+	if !id.Authenticated || id.User == nil {
+		writeAuthError(w, http.StatusUnauthorized, "请先登录", "UNAUTHORIZED")
+		return
+	}
+	user, err := h.store.UnbindWeChat(id.User.ID)
+	if err != nil {
+		h.emitAudit(r, id.User.ID, id.User.ID, "unbind_wechat", "fail", "reason="+err.Error())
+		switch {
+		case errors.Is(err, ErrCannotUnbindLastLogin):
+			writeAuthError(w, http.StatusConflict, "请先绑定邮箱并设置登录密码后再解绑微信", "CANNOT_UNBIND_LAST_LOGIN")
+		case errors.Is(err, ErrUserNotFound):
+			writeAuthError(w, http.StatusNotFound, "用户不存在", "NOT_FOUND")
+		default:
+			writeAuthError(w, http.StatusInternalServerError, "解绑微信失败", "INTERNAL_ERROR")
+		}
+		return
+	}
+	h.emitAudit(r, id.User.ID, id.User.ID, "unbind_wechat", "success", "")
+	writeAuthJSON(w, http.StatusOK, map[string]any{
+		"ok":   true,
+		"user": user,
+	})
 }
 
 func (h *Handlers) handleUpdateSteam32(w http.ResponseWriter, r *http.Request) {
@@ -554,6 +1219,40 @@ func (h *Handlers) handleBindReferral(w http.ResponseWriter, r *http.Request) {
 		"inviter_user_id":  inviter.ID,
 		"inviter_nickname": inviter.Nickname,
 	})
+}
+
+func (h *Handlers) emitAudit(r *http.Request, actorID, targetUserID, action, result, detail string) {
+	if h.deps.Audit == nil {
+		return
+	}
+	clientIP := extractClientIP(r, h.cfg.TrustProxyHeaders)
+	ua := ""
+	if r != nil {
+		ua = strings.TrimSpace(r.UserAgent())
+		if len(ua) > 256 {
+			ua = ua[:256]
+		}
+	}
+	h.deps.Audit(actorID, targetUserID, action, result, clientIP, ua, detail)
+}
+
+func writeVerifyCodeError(w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, ErrCodeRequired):
+		writeAuthError(w, http.StatusBadRequest, "请输入邮箱验证码", "CODE_REQUIRED")
+	case errors.Is(err, ErrCodeInvalid):
+		writeAuthError(w, http.StatusBadRequest, "验证码错误或已失效", "CODE_INVALID")
+	case errors.Is(err, ErrCodeExpired):
+		writeAuthError(w, http.StatusBadRequest, "验证码已过期，请重新获取", "CODE_EXPIRED")
+	case errors.Is(err, ErrCodeTooManyAttempts):
+		writeAuthError(w, http.StatusTooManyRequests, "验证码错误次数过多，请重新获取", "CODE_TOO_MANY_ATTEMPTS")
+	case errors.Is(err, ErrInvalidEmail):
+		writeAuthError(w, http.StatusBadRequest, "请输入有效的邮箱地址", "INVALID_EMAIL")
+	case errors.Is(err, ErrInvalidVerifyPurpose):
+		writeAuthError(w, http.StatusBadRequest, "验证码用途非法", "BAD_REQUEST")
+	default:
+		writeAuthError(w, http.StatusInternalServerError, "校验验证码失败", "INTERNAL_ERROR")
+	}
 }
 
 func (h *Handlers) setSessionCookie(w http.ResponseWriter, rawToken string, expiresAt time.Time) {

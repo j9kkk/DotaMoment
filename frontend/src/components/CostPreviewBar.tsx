@@ -72,18 +72,22 @@ export function CostPreviewBar({
           {decision.plan_used === 'creator_sub' && (
             <span className="pill gold">★ 创作者会员 · VIP 优先插队</span>
           )}
-          {decision.plan_used === 'admin' && <span className="pill gold">管理员免扣</span>}
+          {decision.plan_used === 'admin' && (
+            <span className="pill gold">★ 管理员最高权限 · 无限积分</span>
+          )}
           {decision.plan_used === 'guest' && <span className="pill info">访客免费体验</span>}
           {decision.plan_used === 'credits' && <span className="pill info">积分计费</span>}
 
           {decision.has_master_tape && <span className="pill ok">命中母带缓存 · 3 折重合成</span>}
 
           <span className="cost-amount">
-            {decision.billing_mode === 'sub_quota'
-              ? `本次免扣点（月卡余量 ${decision.sub_quota_remaining} 次）`
-              : decision.billing_mode === 'guest_quota'
-                ? '本次 0 积分（消耗 1 次访客体验额度）'
-                : `预计消耗 ${decision.cost_credits} 积分`}
+            {decision.plan_used === 'admin' || decision.unlimited_credits
+              ? '本次 0 积分（无限额度 · VIP 最高优先级 · 限流豁免）'
+              : decision.billing_mode === 'sub_quota'
+                ? `本次免扣点（月卡余量 ${decision.sub_quota_remaining} 次）`
+                : decision.billing_mode === 'guest_quota'
+                  ? '本次 0 积分（消耗 1 次访客体验额度）'
+                  : `预计消耗 ${decision.cost_credits} 积分`}
           </span>
 
           {decision.billing_mode === 'credits' && (

@@ -161,6 +161,9 @@ export function Billing() {
     }
   };
 
+  const isAdminUnlimited = Boolean(
+    auth.user?.role === 'admin' || auth.unlimited_credits || balanceInfo?.unlimited_credits,
+  );
   const sub = balanceInfo?.subscription || auth.subscription;
   const subPlans = plans.filter((p) => p.kind === 'subscription');
   const creditPlans = plans.filter((p) => p.kind !== 'subscription');
@@ -215,20 +218,30 @@ export function Billing() {
         <section className="kpi-grid" aria-label="账户资产概览">
           <div className="kpi-card">
             <div className="kpi-label">可用积分</div>
-            <div className="kpi-value">{balanceInfo?.balance ?? auth.balance}</div>
-            <div className="kpi-sub">冻结中：{balanceInfo?.frozen ?? auth.frozen} 积分</div>
+            <div className="kpi-value">
+              {isAdminUnlimited ? '∞ 无限' : (balanceInfo?.balance ?? auth.balance)}
+            </div>
+            <div className="kpi-sub">
+              {isAdminUnlimited
+                ? `管理员最高权限 · 全功能 0 扣点（账面 ${balanceInfo?.balance ?? auth.balance}）`
+                : `冻结中：${balanceInfo?.frozen ?? auth.frozen} 积分`}
+            </div>
           </div>
           <div className="kpi-card">
             <div className="kpi-label">创作者会员状态</div>
             <div className="kpi-value" style={{ fontSize: 18 }}>
-              {sub && sub.status === 'active'
-                ? PLAN_NAME_TEXT[sub.plan_code] || sub.plan_code
-                : '未开通'}
+              {isAdminUnlimited
+                ? '管理员全特权'
+                : sub && sub.status === 'active'
+                  ? PLAN_NAME_TEXT[sub.plan_code] || sub.plan_code
+                  : '未开通'}
             </div>
             <div className="kpi-sub">
-              {sub && sub.status === 'active'
-                ? `本期剩余 ${sub.quota_remaining}/${sub.monthly_quota} 次 · 到期 ${fmtISOTime(sub.expires_at)}`
-                : '开通即享 VIP 优先插队 + 去水印'}
+              {isAdminUnlimited
+                ? '自动解锁创作者月卡 / VIP 插队 / 剪映草稿 / 赛后监测 / 豁免限流'
+                : sub && sub.status === 'active'
+                  ? `本期剩余 ${sub.quota_remaining}/${sub.monthly_quota} 次 · 到期 ${fmtISOTime(sub.expires_at)}`
+                  : '开通即享 VIP 优先插队 + 去水印'}
             </div>
           </div>
           <div className="kpi-card">

@@ -462,8 +462,8 @@ func (s *Server) handleCreateBatch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// 单 IP 在途上限校验：inFlight + newCount > MaxInFlightPerIP 整批 429，0 建单。
-	if s.MaxInFlightPerIP > 0 && clientIP != "" {
+	// 单 IP 在途上限校验（管理员豁免）：inFlight + newCount > MaxInFlightPerIP 整批 429，0 建单。
+	if !id.IsAdmin() && s.MaxInFlightPerIP > 0 && clientIP != "" {
 		inFlight, err := s.Store.CountInFlightByIP(clientIP)
 		if err != nil {
 			s.createMu.Unlock()

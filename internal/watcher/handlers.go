@@ -314,11 +314,13 @@ func (h *Handlers) handleCheckNow(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// per-user 冷却保护（默认 60s）
-	if retryAfterSec := h.acquireManualCooldown(ownerID); retryAfterSec > 0 {
-		w.Header().Set("Retry-After", strconv.Itoa(retryAfterSec))
-		writeAPIError(w, http.StatusTooManyRequests, fmt.Sprintf("检测过于频繁，请在 %d 秒后重试", retryAfterSec), CodeRateLimited)
-		return
+	// per-user 冷却保护（默认 60s；管理员豁免以便随时测试生产监测链路）
+	if caller.Role != "admin" {
+		if retryAfterSec := h.acquireManualCooldown(ownerID); retryAfterSec > 0 {
+			w.Header().Set("Retry-After", strconv.Itoa(retryAfterSec))
+			writeAPIError(w, http.StatusTooManyRequests, fmt.Sprintf("检测过于频繁，请在 %d 秒后重试", retryAfterSec), CodeRateLimited)
+			return
+		}
 	}
 
 	res, err := h.watcher.CheckUser(r.Context(), ownerID)

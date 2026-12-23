@@ -1,11 +1,14 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   adjustAdminUserCredits,
+  getAdminAuditLogs,
   getAdminFunnel,
   getAdminJobs,
   getAdminOrders,
   getAdminOverview,
   getAdminUsers,
+  updateAdminUserRole,
+  updateAdminUserStatus,
 } from '../api/admin';
 import { ApiError } from '../api/client';
 import { useAuth } from '../context/AuthContext';
@@ -13,6 +16,7 @@ import type {
   AdminJobItem,
   AdminOverview,
   AdminUserItem,
+  AuditLogEntry,
   FunnelReport,
   Order,
 } from '../types/api';
@@ -24,7 +28,33 @@ import {
   statusText,
 } from '../utils/format';
 
-type AdminTab = 'jobs' | 'orders' | 'users' | 'funnel';
+type AdminTab = 'jobs' | 'orders' | 'users' | 'funnel' | 'audit';
+
+const AUDIT_ACTION_LABELS: Record<string, string> = {
+  register: '邮箱注册',
+  login: '邮箱登录',
+  reset_password: '密码重置',
+  update_email: '修改主邮箱',
+  update_password: '修改密码',
+  update_phone: '修改手机号',
+  update_profile: '修改资料',
+  bind_wechat: '绑定微信',
+  unbind_wechat: '解绑微信',
+  revoke_session: '下线单设备',
+  revoke_other_sessions: '下线其他设备',
+  delete_account: '自助注销',
+  admin_adjust_credits: '人工调账',
+  admin_update_status: '封禁/解封',
+  admin_update_role: '角色变更',
+};
+
+function auditResultPillClass(result: string): string {
+  const norm = String(result || '').toLowerCase();
+  if (norm === 'ok' || norm === 'success') return 'ok';
+  if (norm === 'locked' || norm === 'blocked' || norm === 'denied') return 'warn';
+  if (norm === 'fail' || norm === 'failed' || norm === 'error') return 'bad';
+  return 'neutral';
+}
 
 const SOURCE_LABELS: Record<string, string> = {
   web: 'Web 网页端',
@@ -62,6 +92,15 @@ export function Admin() {
   const [funnelLoading, setFunnelLoading] = useState(false);
   const [funnelError, setFunnelError] = useState('');
   const funnelReqIdRef = useRef(0);
+
+  // 安全审计日志
+  const [auditLogs, setAuditLogs] = useState<AuditLogEntry[]>([]);
+  const [auditTotal, setAuditTotal] = useState(0);
+  const [auditActionFilter, setAuditActionFilter] = useState('');
+  const [auditUserFilter, setAuditUserFilter] = useState('');
+  const [auditLoading, setAuditLoading] = useState(false);
+  const [auditError, setAuditError] = useState('');
+  const auditReqIdRef = useRef(0);
 
   // 人工调账弹窗
   const [adjustUser, setAdjustUser] = useState<AdminUserItem | null>(null);
@@ -128,6 +167,39 @@ export function Admin() {
     void loadFunnel(funnelDays);
   }, [tab, funnelDays, loadFunnel, auth.authenticated, auth.user?.role]);
 
+  const loadAuditLogs = useCallback(async (action: string, userId: string) => {
+    const reqId = ++auditReqIdRef.current;
+    setAuditLoading(true);
+    setAuditError('');
+    try {
+      const res = await getAdminAuditLogs({
+        action: action || undefined,
+        user_id: userId.trim() || undefined,
+        limit: 100,
+        offset: 0,
+      });
+      if (reqId !== auditReqIdRef.current) return;
+      setAuditLogs(res.items || []);
+      setAuditTotal(res.total ?? (res.items || []).length);
+    } catch (e) {
+      if (reqId !== auditReqIdRef.current) return;
+      if (e instanceof ApiError && (e.status === 401 || e.status === 403)) {
+        setAuthError({ status: e.status, message: e.message });
+      } else {
+        setAuditError(`加载安全审计日志失败：${e instanceof Error ? e.message : '未知错误'}`);
+      }
+    } finally {
+      if (reqId === auditReqIdRef.current) {
+        setAuditLoading(false);
+      }
+    }
+  }, []);
+
+  useEffect(() => {
+    if (tab !== 'audit') return;
+    void loadAuditLogs(auditActionFilter, auditUserFilter);
+  }, [tab, auditActionFilter, auditUserFilter, loadAuditLogs, auth.authenticated, auth.user?.role]);
+
   const sortedTemplates = useMemo(() => {
     const list = funnel?.templates ?? [];
     return [...list].sort((a, b) => b.submits - a.submits || b.paid_orders - a.paid_orders);
@@ -177,6 +249,40 @@ export function Admin() {
     }
   };
 
+  const handleToggleUserStatus = async (u: AdminUserItem) => {
+    const nextStatus = u.status === 'banned' ? 'active' : 'banned';
+    try {
+      const res = await updateAdminUserStatus(u.user_id, nextStatus);
+      setNotice(
+        nextStatus === 'banned'
+          ? `已封禁用户 ${u.email || u.user_id}（已踢出 ${res.revoked_sessions} 个在线会话）`
+          : `已解封用户 ${u.email || u.user_id}`,
+      );
+      setNoticeKind('ok');
+      await loadAll();
+    } catch (e) {
+      setNotice(`操作失败：${e instanceof Error ? e.message : '未知错误'}`);
+      setNoticeKind('error');
+    }
+  };
+
+  const handleToggleUserRole = async (u: AdminUserItem) => {
+    const nextRole = u.role === 'admin' ? 'user' : 'admin';
+    try {
+      await updateAdminUserRole(u.user_id, nextRole);
+      setNotice(
+        nextRole === 'admin'
+          ? `已将 ${u.email || u.user_id} 设为管理员（无限积分 + 最高权限）`
+          : `已将 ${u.email || u.user_id} 调整为普通用户`,
+      );
+      setNoticeKind('ok');
+      await loadAll();
+    } catch (e) {
+      setNotice(`调整角色失败：${e instanceof Error ? e.message : '未知错误'}`);
+      setNoticeKind('error');
+    }
+  };
+
   if (authError) {
     return (
       <main className="page-main">
@@ -213,6 +319,9 @@ export function Admin() {
             void loadAll();
             if (tab === 'funnel') {
               void loadFunnel(funnelDays);
+            }
+            if (tab === 'audit') {
+              void loadAuditLogs(auditActionFilter, auditUserFilter);
             }
           }}
         >
@@ -300,6 +409,13 @@ export function Admin() {
           onClick={() => setTab('funnel')}
         >
           转化漏斗
+        </button>
+        <button
+          type="button"
+          className={`filter-tab${tab === 'audit' ? ' active' : ''}`}
+          onClick={() => setTab('audit')}
+        >
+          安全审计日志
         </button>
       </div>
 
@@ -416,18 +532,19 @@ export function Admin() {
           <div className="card-title">
             <span>用户列表与积分调账</span>
             <input
-              style={{ width: 240 }}
+              style={{ width: 260 }}
               value={userQuery}
               onChange={(e) => setUserQuery(e.target.value)}
-              placeholder="搜索 user_id / 昵称 / Steam32"
+              placeholder="搜索邮箱 / 手机 / user_id / 昵称 / Steam32"
             />
           </div>
           <div className="table-wrap">
             <table>
               <thead>
                 <tr>
-                  <th>用户 ID</th>
+                  <th>主邮箱 / ID</th>
                   <th>昵称</th>
+                  <th>绑定信息</th>
                   <th>角色</th>
                   <th>Steam32</th>
                   <th>可用 / 冻结</th>
@@ -438,31 +555,74 @@ export function Admin() {
               <tbody>
                 {users.map((u) => (
                   <tr key={u.user_id}>
-                    <td className="mono">{u.user_id}</td>
+                    <td>
+                      {u.email ? (
+                        <>
+                          <div className="mono">{u.email}</div>
+                          <div className="field-help mono">{u.user_id}</div>
+                        </>
+                      ) : (
+                        <span className="mono">{u.user_id}</span>
+                      )}
+                    </td>
                     <td>{u.nickname || '—'}</td>
+                    <td>
+                      <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>
+                        {u.wechat_bound && <span className="pill ok">微信</span>}
+                        {u.phone && <span className="pill info mono">{u.phone}</span>}
+                        {!u.wechat_bound && !u.phone && <span>—</span>}
+                      </div>
+                    </td>
                     <td>
                       <span className={`pill ${u.role === 'admin' ? 'gold' : 'neutral'}`}>
                         {u.role}
-                      </span>
+                      </span>{' '}
+                      {u.status === 'banned' && <span className="pill danger">已封禁</span>}
                     </td>
                     <td className="num">{u.steam32_id || '—'}</td>
                     <td className="num">
-                      <strong>{u.balance}</strong> / {u.frozen}
+                      {u.role === 'admin' ? (
+                        <strong>∞ 无限</strong>
+                      ) : (
+                        <>
+                          <strong>{u.balance}</strong> / {u.frozen}
+                        </>
+                      )}
                     </td>
-                    <td>{u.active_plan || '—'}</td>
+                    <td>{u.role === 'admin' ? '管理员全特权' : u.active_plan || '—'}</td>
                     <td>
-                      <button
-                        type="button"
-                        className="secondary sm"
-                        onClick={() => {
-                          setAdjustUser(u);
-                          setAdjustDelta('50');
-                          setAdjustReason('');
-                          setAdjustIdemKey('');
-                        }}
-                      >
-                        积分调账
-                      </button>
+                      <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                        <button
+                          type="button"
+                          className="secondary sm"
+                          onClick={() => {
+                            setAdjustUser(u);
+                            setAdjustDelta('50');
+                            setAdjustReason('');
+                            setAdjustIdemKey('');
+                          }}
+                        >
+                          积分调账
+                        </button>
+                        {u.user_id !== auth.user?.user_id && (
+                          <>
+                            <button
+                              type="button"
+                              className="secondary sm"
+                              onClick={() => void handleToggleUserRole(u)}
+                            >
+                              {u.role === 'admin' ? '降为普通用户' : '设为管理员'}
+                            </button>
+                            <button
+                              type="button"
+                              className="secondary sm"
+                              onClick={() => void handleToggleUserStatus(u)}
+                            >
+                              {u.status === 'banned' ? '解封' : '封禁'}
+                            </button>
+                          </>
+                        )}
+                      </div>
                     </td>
                   </tr>
                 ))}
@@ -470,7 +630,7 @@ export function Admin() {
             </table>
           </div>
         </section>
-      ) : (
+      ) : tab === 'funnel' ? (
         <div className="funnel-panel" data-testid="admin-funnel-panel">
           <section className="card">
             <div className="funnel-toolbar">
@@ -701,6 +861,97 @@ export function Admin() {
             </>
           )}
         </div>
+      ) : (
+        <section className="card" data-testid="admin-audit-panel">
+          <div className="card-title" style={{ flexWrap: 'wrap', gap: 10 }}>
+            <span>安全审计日志（共 {auditTotal} 条）</span>
+            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+              <select
+                aria-label="按审计动作筛选"
+                style={{ width: 170 }}
+                value={auditActionFilter}
+                onChange={(e) => setAuditActionFilter(e.target.value)}
+              >
+                <option value="">全部动作</option>
+                {Object.entries(AUDIT_ACTION_LABELS).map(([key, label]) => (
+                  <option key={key} value={key}>
+                    {label} ({key})
+                  </option>
+                ))}
+              </select>
+              <input
+                aria-label="按用户 ID 筛选审计日志"
+                style={{ width: 200 }}
+                value={auditUserFilter}
+                onChange={(e) => setAuditUserFilter(e.target.value)}
+                placeholder="筛选 user_id"
+              />
+              <button
+                type="button"
+                className="secondary sm"
+                disabled={auditLoading}
+                onClick={() => void loadAuditLogs(auditActionFilter, auditUserFilter)}
+              >
+                刷新日志
+              </button>
+            </div>
+          </div>
+
+          {auditError && (
+            <div className="notice error" role="alert">
+              <span>{auditError}</span>
+              <button
+                type="button"
+                className="secondary sm"
+                onClick={() => void loadAuditLogs(auditActionFilter, auditUserFilter)}
+              >
+                重试
+              </button>
+            </div>
+          )}
+
+          {auditLoading && auditLogs.length === 0 ? (
+            <div className="empty">正在加载安全审计日志…</div>
+          ) : auditLogs.length === 0 ? (
+            <div className="empty">暂无匹配的安全审计记录。</div>
+          ) : (
+            <div className="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>时间</th>
+                    <th>动作</th>
+                    <th>结果</th>
+                    <th>操作者</th>
+                    <th>目标用户</th>
+                    <th>客户端 IP</th>
+                    <th>详情</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {auditLogs.map((log) => (
+                    <tr key={log.id}>
+                      <td className="num">{fmtISOTime(log.created_at)}</td>
+                      <td>
+                        <div>{AUDIT_ACTION_LABELS[log.action] || log.action}</div>
+                        <div className="field-help mono">{log.action}</div>
+                      </td>
+                      <td>
+                        <span className={`pill ${auditResultPillClass(log.result)}`}>
+                          {log.result}
+                        </span>
+                      </td>
+                      <td className="mono">{log.actor_id || '—'}</td>
+                      <td className="mono">{log.target_user_id || '—'}</td>
+                      <td className="mono">{log.client_ip || '—'}</td>
+                      <td>{log.detail || '—'}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </section>
       )}
 
       {/* 人工积分调账弹窗 */}

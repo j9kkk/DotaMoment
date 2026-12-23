@@ -16,6 +16,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/j9kkk/dotamoment/internal/auth"
 )
 
 const (
@@ -271,12 +273,16 @@ func (rl *RateLimiter) AllowWrite(ip string) (bool, time.Duration) {
 }
 
 // Middleware 自动按路由与方法区分公网读写限流；
-// /api/worker/*、/healthz、/readyz 以及非 /api/ 页面路由豁免公网 IP 限流。
+// /api/worker/*、/healthz、/readyz、非 /api/ 页面路由以及已登录管理员豁免公网 IP 限流。
 func (rl *RateLimiter) Middleware(next http.Handler) http.Handler {
 	if rl == nil || !rl.cfg.Enabled {
 		return next
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if auth.IdentityFromContext(r.Context()).IsAdmin() {
+			next.ServeHTTP(w, r)
+			return
+		}
 		tier := classifyRateLimitTier(r.Method, r.URL.Path)
 		if tier == tierNone {
 			next.ServeHTTP(w, r)

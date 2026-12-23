@@ -411,6 +411,10 @@ func (s *Server) Handler() http.Handler {
 	})
 
 	var h http.Handler = mux
+	// 先套 RateLimiter，再套 AuthMiddleware：确保请求进入限流器时已完成身份解析，管理员自动豁免限流。
+	if s.RateLimiter != nil {
+		h = s.RateLimiter.Middleware(h)
+	}
 	if s.AuthMiddleware != nil {
 		inner := h
 		authed := s.AuthMiddleware.Wrap(inner)
@@ -425,9 +429,6 @@ func (s *Server) Handler() http.Handler {
 			}
 			authed.ServeHTTP(w, r)
 		})
-	}
-	if s.RateLimiter != nil {
-		h = s.RateLimiter.Middleware(h)
 	}
 	return RequestLogMiddleware(s.Logger)(h)
 }
@@ -922,8 +923,8 @@ func (s *Server) handleCreateJobAuthed(
 		}
 	}
 
-	// 3. 校验单 IP 在途任务上限（429），随后在锁内刷新余额/月卡/访客配额做最终准入校验（402/403）。
-	if s.MaxInFlightPerIP > 0 && clientIP != "" {
+	// 3. 校验单 IP 在途任务上限（429，管理员豁免），随后在锁内刷新余额/月卡/访客配额做最终准入校验（402/403）。
+	if !id.IsAdmin() && s.MaxInFlightPerIP > 0 && clientIP != "" {
 		inFlight, err := s.Store.CountInFlightByIP(clientIP)
 		if err != nil {
 			s.createMu.Unlock()

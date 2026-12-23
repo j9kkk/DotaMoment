@@ -388,6 +388,12 @@ func TestEvaluatePolicyMatrix(t *testing.T) {
 				t.Fatalf("EvaluatePolicy mismatch:\ngot  = %+v\nwant = allowed=%v status=%d denial=%q plan=%q mode=%q prio=%d cost=%d q=%q wm=%v subRem=%d",
 					got, tc.wantAllowed, tc.wantStatus, tc.wantDenial, tc.wantPlan, tc.wantMode, tc.wantPriority, tc.wantCost, tc.wantEffQuality, tc.wantEffWM, tc.wantSubQuotaRem)
 			}
+			if tc.wantPlan == PlanAdmin && !got.UnlimitedCredits {
+				t.Fatalf("expected UnlimitedCredits=true for PlanAdmin, got %+v", got)
+			}
+			if tc.wantPlan != PlanAdmin && got.UnlimitedCredits {
+				t.Fatalf("expected UnlimitedCredits=false for non-admin plan %q, got %+v", tc.wantPlan, got)
+			}
 		})
 	}
 }

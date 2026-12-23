@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -1339,8 +1340,8 @@ func TestCreateJobCustomClipsSucceedsWithoutAutoHighlights(t *testing.T) {
 		t.Fatal("未观察到 parseFile 调用")
 	}
 	if len(gotOpts.CustomClips) != 2 ||
-		gotOpts.CustomClips[0] != (analyzer.CustomClipInput{StartSec: 1200, EndSec: 1225, Label: "高地盲钩"}) ||
-		gotOpts.CustomClips[1] != (analyzer.CustomClipInput{StartSec: 600, EndSec: 620, Label: ""}) {
+		!reflect.DeepEqual(gotOpts.CustomClips[0], analyzer.CustomClipInput{StartSec: 1200, EndSec: 1225, Label: "高地盲钩"}) ||
+		!reflect.DeepEqual(gotOpts.CustomClips[1], analyzer.CustomClipInput{StartSec: 600, EndSec: 620, Label: ""}) {
 		t.Fatalf("Options.CustomClips 透传不符: %+v", gotOpts.CustomClips)
 	}
 
@@ -1382,8 +1383,8 @@ func TestToAnalyzerCustomClipsMapping(t *testing.T) {
 		{StartSec: 900, EndSec: 930, Label: ""},
 	})
 	if len(got) != 2 ||
-		got[0] != (analyzer.CustomClipInput{StartSec: 500, EndSec: 520, Label: "反杀"}) ||
-		got[1] != (analyzer.CustomClipInput{StartSec: 900, EndSec: 930, Label: ""}) {
+		!reflect.DeepEqual(got[0], analyzer.CustomClipInput{StartSec: 500, EndSec: 520, Label: "反杀"}) ||
+		!reflect.DeepEqual(got[1], analyzer.CustomClipInput{StartSec: 900, EndSec: 930, Label: ""}) {
 		t.Fatalf("自定义片段映射不符: %+v", got)
 	}
 	// 确认与 analyzer.BuildCustomClips 衔接时精确按 gameStartTick=24000 换算 tick。

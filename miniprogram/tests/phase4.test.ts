@@ -63,11 +63,17 @@ function createMockAdapter(handler: (opts: WxRequestOptions) => WxRequestRespons
 }
 
 describe('Phase 4 Creator Suite (Mini Program)', () => {
-  it('maps all 12 clip types and labels to Chinese consistently', () => {
-    expect(Object.keys(CLIP_TYPE_LABEL_CN)).toHaveLength(12);
+  it('maps all 18 clip types and labels to Chinese consistently', () => {
+    expect(Object.keys(CLIP_TYPE_LABEL_CN)).toHaveLength(18);
     expect(clipLabelCN('buyback_turnaround', 'BUYBACK TURNAROUND')).toBe('买活反杀');
     expect(clipLabelCN('roshan_wipe', 'ROSHAN WIPE')).toBe('肉山团灭');
     expect(clipLabelCN('clutch_kill', 'CLUTCH KILL')).toBe('残血反杀');
+    expect(clipLabelCN('skillshot_kill', 'SKILLSHOT KILL')).toBe('预判狙杀');
+    expect(clipLabelCN('big_ultimate', 'BIG ULTIMATE')).toBe('完美团控');
+    expect(clipLabelCN('clutch_save', 'CLUTCH SAVE')).toBe('极限救人');
+    expect(clipLabelCN('solo_outplay', 'SOLO OUTPLAY')).toBe('以少打多');
+    expect(clipLabelCN('burst_delete', 'BURST DELETE')).toBe('瞬间秒杀');
+    expect(clipLabelCN('skirmish', 'SKIRMISH')).toBe('连续收割');
     expect(clipLabelCN('rampage')).toBe('五杀暴走');
     expect(clipLabelCN('ultra_kill')).toBe('四杀狂飙');
     expect(clipLabelCN('triple_kill')).toBe('三杀收割');
@@ -145,7 +151,21 @@ describe('Phase 4 Creator Suite (Mini Program)', () => {
             match_duration_sec: 2400,
             has_master_tape: false,
             cached: true,
-            clips: [],
+            clips: [
+              {
+                id: 'clip-1',
+                type: 'skirmish',
+                label: 'SKIRMISH',
+                label_cn: '连续收割',
+                start_tick: 12000,
+                end_tick: 12600,
+                start_sec: 400,
+                end_sec: 420,
+                score: 62,
+                summary: '连斩双核完成连续收割',
+                key_events: [{ sec: 408, type: 'kill', role: 'climax', desc: '击杀影魔' }],
+              },
+            ],
           },
           header: {},
         };
@@ -254,6 +274,8 @@ describe('Phase 4 Creator Suite (Mini Program)', () => {
 
     const prev = await previewMatch(8123456789, { steam32_id: 170896543, force: false }, adapter);
     expect(prev.cached).toBe(true);
+    expect(prev.clips[0]?.summary).toBe('连斩双核完成连续收割');
+    expect(prev.clips[0]?.key_events?.[0]?.desc).toBe('击杀影魔');
 
     const est = await estimateBatchJobs(
       { template_ids: ['esports-clean-16x9', 'douyin-headline-9x16'], quality: 'social' },

@@ -25,26 +25,27 @@ export function TemplatePicker({
   onSelect,
   onClose,
 }: TemplatePickerProps) {
-  const [previewTemplate, setPreviewTemplate] = useState<Template | null>(null);
+  const [previewTemplateId, setPreviewTemplateId] = useState<string | null>(null);
   const [aspectFilter, setAspectFilter] = useState<AspectFilter>('all');
   const premiumSet = useMemo(() => new Set(premiumTemplateIds), [premiumTemplateIds]);
 
   useEffect(() => {
     if (!open) {
-      setPreviewTemplate(null);
+      setPreviewTemplateId(null);
+      setAspectFilter('all');
       return;
     }
-    if (initialPreviewId) {
-      const target = templates.find((t) => t.id === initialPreviewId) || null;
-      if (target && target.has_sample && isSafeURL(target.sample_url)) {
-        setPreviewTemplate(target);
-      } else {
-        setPreviewTemplate(null);
-      }
-    } else {
-      setPreviewTemplate(null);
+    setPreviewTemplateId(initialPreviewId || null);
+  }, [open, initialPreviewId]);
+
+  const previewTemplate = useMemo(() => {
+    if (!previewTemplateId) return null;
+    const target = templates.find((t) => t.id === previewTemplateId) || null;
+    if (target && target.has_sample && isSafeURL(target.sample_url)) {
+      return target;
     }
-  }, [open, initialPreviewId, templates]);
+    return null;
+  }, [templates, previewTemplateId]);
 
   const filtered = useMemo(() => {
     if (aspectFilter === 'all') return templates;
@@ -52,6 +53,8 @@ export function TemplatePicker({
   }, [templates, aspectFilter]);
 
   if (!open || templates.length === 0) return null;
+
+  const hasPreview = Boolean(previewTemplate);
 
   const handleChoose = (tid: string) => {
     onSelect(tid);
@@ -135,7 +138,7 @@ export function TemplatePicker({
                 <button
                   type="button"
                   className="dm-btn secondary sm"
-                  onClick={() => setPreviewTemplate(null)}
+                  onClick={() => setPreviewTemplateId(null)}
                 >
                   收起样片
                 </button>
@@ -162,6 +165,7 @@ export function TemplatePicker({
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
           {filtered.map((tpl) => {
             const isSelected = tpl.id === selectedId;
+            const isPreviewing = previewTemplate?.id === tpl.id;
             const isPremium = premiumSet.has(tpl.id);
             const canPlay = Boolean(tpl.has_sample && isSafeURL(tpl.sample_url));
 
@@ -169,16 +173,22 @@ export function TemplatePicker({
               <div
                 key={tpl.id}
                 data-template-id={tpl.id}
+                data-selected={isSelected ? 'true' : 'false'}
+                data-previewing={isPreviewing ? 'true' : 'false'}
                 className={cn(
                   'group flex flex-col overflow-hidden rounded-xl border bg-[#090b10] transition-all',
-                  isSelected
-                    ? 'border-[#e5484d] shadow-[0_0_0_1px_rgba(229,72,77,0.4)]'
-                    : 'border-white/8 hover:border-white/25',
+                  isPreviewing
+                    ? 'border-[#f0b849] bg-[#14110b] shadow-[0_0_0_1px_rgba(240,184,73,0.55),0_8px_24px_rgba(240,184,73,0.16)]'
+                    : isSelected
+                      ? hasPreview
+                        ? 'border-[#e5484d]/35 hover:border-[#e5484d]/60'
+                        : 'border-[#e5484d] shadow-[0_0_0_1px_rgba(229,72,77,0.4)]'
+                      : 'border-white/8 hover:border-white/25',
                 )}
               >
                 <div
                   onClick={() => {
-                    if (canPlay) setPreviewTemplate(tpl);
+                    if (canPlay) setPreviewTemplateId(tpl.id);
                     else handleChoose(tpl.id);
                   }}
                   className="relative aspect-video w-full cursor-pointer overflow-hidden bg-black"
@@ -208,10 +218,17 @@ export function TemplatePicker({
                       <Crown className="h-2.5 w-2.5" /> PRO
                     </span>
                   )}
-                  {canPlay && (
-                    <span className="pointer-events-none absolute left-1/2 top-1/2 flex h-9 w-9 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full bg-[#e5484d]/90 text-white shadow-[0_0_18px_rgba(229,72,77,0.5)] transition-transform group-hover:scale-110">
-                      <Play className="h-3.5 w-3.5 fill-current pl-0.5" />
+                  {isPreviewing ? (
+                    <span className="pointer-events-none absolute bottom-2 left-2 inline-flex items-center gap-1.5 rounded-md bg-[#f0b849] px-2 py-0.5 text-[10px] font-extrabold text-[#090b10] shadow-sm">
+                      <span className="h-1.5 w-1.5 rounded-full bg-[#090b10]" />
+                      预览中
                     </span>
+                  ) : (
+                    canPlay && (
+                      <span className="pointer-events-none absolute left-1/2 top-1/2 flex h-9 w-9 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full bg-[#e5484d]/90 text-white shadow-[0_0_18px_rgba(229,72,77,0.5)] transition-transform group-hover:scale-110">
+                        <Play className="h-3.5 w-3.5 fill-current pl-0.5" />
+                      </span>
+                    )
                   )}
                 </div>
 
@@ -227,15 +244,23 @@ export function TemplatePicker({
                     {canPlay && (
                       <button
                         type="button"
-                        className="dm-btn secondary sm flex-1"
-                        onClick={() => setPreviewTemplate(tpl)}
+                        aria-pressed={isPreviewing}
+                        className={cn('dm-btn sm flex-1', isPreviewing ? 'gold' : 'secondary')}
+                        onClick={() => setPreviewTemplateId(tpl.id)}
                       >
-                        播样片
+                        {isPreviewing ? '预览中' : '播样片'}
                       </button>
                     )}
                     <button
                       type="button"
-                      className={cn('dm-btn sm flex-1', !isSelected && 'secondary')}
+                      className={cn(
+                        'dm-btn sm flex-1',
+                        !isSelected
+                          ? 'secondary'
+                          : hasPreview && !isPreviewing
+                            ? 'secondary !border-[#e5484d]/45 !bg-[#e5484d]/12 !text-[#ff9b9e]'
+                            : '',
+                      )}
                       onClick={() => handleChoose(tpl.id)}
                     >
                       {isSelected ? (

@@ -1,4 +1,5 @@
-import type { Highlights, Template } from '../types/api';
+import type { Highlights, PreviewKeyEvent, Template } from '../types/api';
+import { heroCnByName } from './heroes';
 
 export const STORAGE_STEAM_KEY = 'dotamoment.steam32_id';
 export const STORAGE_PENDING_REF_KEY = 'dotamoment.pending_ref';
@@ -105,6 +106,12 @@ export const CLIP_TYPE_LABEL_CN: Record<string, string> = {
   buyback_turnaround: '买活反杀',
   aegis_snatch: '极限抢盾',
   clutch_kill: '残血反杀',
+  skillshot_kill: '预判狙杀',
+  big_ultimate: '完美团控',
+  clutch_save: '极限救人',
+  solo_outplay: '以少打多',
+  burst_delete: '瞬间秒杀',
+  skirmish: '连续收割',
   triple_kill: '三杀收割',
   double_kill: '双杀斩获',
   godlike: '超越神杀',
@@ -145,6 +152,91 @@ export function clipLabelCN(type?: string, label?: string): string {
     return CLIP_LABEL_ALIAS_CN[normLabel];
   }
   return trimmedLabel || String(type || '').trim() || '高光时刻';
+}
+
+export const CLIP_TAG_CN: Record<string, string> = {
+  first_blood: '一血',
+  blink_read: '预判位移',
+  fog_blind: '迷雾盲杀',
+  long_range: '超远狙杀',
+  mid_range: '远距命中',
+  clutch_survived: '残血存活',
+  clutch_trade: '丝血互换',
+  burst_delete: '瞬间爆发',
+  underleveled: '越级反杀',
+  outnumbered: '以少打多',
+  solo_damage: '高额单杀',
+  skirmish: '连续收割',
+  godlike: '超神',
+  teamfight: '团战',
+  aegis_snatch: '抢盾',
+  buyback_turnaround: '买活反杀',
+  roshan_wipe: '肉山团灭',
+};
+
+const NOISY_INTERNAL_TAGS = new Set([
+  'skillshot',
+  'multikill',
+  'streak',
+  'teamfight_setup',
+  'solo_kill',
+]);
+
+export function clipTagCN(tag: string, labelCn?: string): string | null {
+  const key = normalizeClipKey(tag);
+  if (!key || NOISY_INTERNAL_TAGS.has(key)) return null;
+  const cn = CLIP_TAG_CN[key];
+  if (!cn) return null;
+  if (labelCn && cn === labelCn.trim()) return null;
+  return cn;
+}
+
+const KEY_EVENT_VERB_CN: Record<string, string> = {
+  kill: '击杀',
+  assist: '助攻',
+  low_hp: '残血',
+  ultimate: '团控',
+  cast: '释放',
+  save: '救人',
+  buyback: '买活',
+  aegis_snatch: '抢盾',
+  godlike: '超神',
+  burst_start: '爆发起手',
+};
+
+export function formatKeyEventCN(ev: PreviewKeyEvent): string {
+  const backendDesc = typeof ev.desc === 'string' ? ev.desc.trim() : '';
+  if (backendDesc) return backendDesc;
+
+  const normType = normalizeClipKey(ev.type);
+  const verb = KEY_EVENT_VERB_CN[normType] || '关键操作';
+  const targetCn = ev.target ? heroCnByName(ev.target) : '';
+  if (targetCn) {
+    return `${verb}${targetCn}`;
+  }
+  return verb;
+}
+
+export function cameraReasonCN(reason?: string): string {
+  const raw = String(reason || '').trim();
+  if (!raw) return '精彩操作自动切换第一视角';
+  if (/[\u4e00-\u9fa5]/.test(raw)) return raw;
+  const lower = raw.toLowerCase();
+  if (
+    lower.includes('skillshot') ||
+    lower.includes('long_range') ||
+    lower.includes('blink_read') ||
+    lower.includes('fog_blind')
+  ) {
+    return '超远/预判狙杀自动切换第一视角';
+  }
+  if (lower.includes('clutch') || lower.includes('low_hp')) {
+    return '残血极限反杀自动切换第一视角';
+  }
+  if (lower.includes('solo_outplay') || lower.includes('burst')) {
+    return '高光单杀/爆发自动切换第一视角';
+  }
+  return '精彩操作自动切换第一视角';
 }
 
 export const ACTIVE_JOB_STATUSES = new Set(['analyzing', 'ready_to_render', 'rendering']);

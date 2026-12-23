@@ -2,6 +2,7 @@ import type { DotaMomentGlobalData } from '../../app';
 import type {
   AuthMeResponse,
   BatchEstimateResponse,
+  CameraPlan,
   CustomClipReq,
   PolicyDecision,
   PreviewResponse,
@@ -63,10 +64,13 @@ interface PreviewClipView {
   type: string;
   label: string;
   labelCn: string;
+  summary: string;
   startSec: number;
   endSec: number;
   rangeText: string;
   score: number;
+  tags?: string[];
+  camera?: CameraPlan;
   selected: boolean;
 }
 
@@ -519,10 +523,13 @@ Page({
         type: c.type,
         label: c.label,
         labelCn: c.label_cn || clipLabelCN(c.type, c.label),
+        summary: (c.summary || '').trim(),
         startSec: c.start_sec,
         endSec: c.end_sec,
         rangeText: `${fmtSec(c.start_sec)} – ${fmtSec(c.end_sec)}`,
         score: c.score,
+        tags: c.tags,
+        camera: c.camera,
         selected: true,
       }));
       this.setData({
@@ -557,11 +564,18 @@ Page({
   async handleSubmitPreviewClips() {
     const selected: CustomClipReq[] = this.data.previewClips
       .filter((c) => c.selected)
-      .map((c) => ({
-        start_sec: c.startSec,
-        end_sec: c.endSec,
-        label: c.label || c.labelCn,
-      }));
+      .map((c) => {
+        const req: CustomClipReq = {
+          start_sec: c.startSec,
+          end_sec: c.endSec,
+          label: c.label || c.labelCn,
+        };
+        if (c.type) req.type = c.type;
+        if (c.tags && c.tags.length > 0) req.tags = c.tags;
+        if (c.camera) req.camera = c.camera;
+        if (c.summary) req.summary = c.summary;
+        return req;
+      });
     if (selected.length === 0) {
       wx.showToast({ title: '请至少勾选 1 段高光片段', icon: 'none' });
       return;

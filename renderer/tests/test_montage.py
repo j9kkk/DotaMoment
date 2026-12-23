@@ -178,6 +178,54 @@ class MontagePlanningTests(unittest.TestCase):
         pk2 = montage.detect_clip_peak("/nonexistent/clip.mp4", 28.7, explicit_peaks=[10.0, 11.54])
         self.assertAlmostEqual(pk2, 11.54, places=2)
 
+    def test_detect_clip_peak_prioritizes_climax_role_and_weight(self):
+        # Climax beats later aftermath and higher-weight setup
+        events = [
+            {"offset": 8.0, "type": "low_hp", "role": "setup", "weight": 5.0},
+            {"offset": 12.5, "type": "kill", "role": "climax", "weight": 1.5},
+            {"offset": 16.0, "type": "assist", "role": "aftermath", "weight": 2.0},
+        ]
+        pk = montage.detect_clip_peak("/nonexistent/clip.mp4", 24.0, explicit_peaks=events)
+        self.assertAlmostEqual(pk, 12.5, places=2)
+
+        # Among multiple climaxes, highest weight wins; equal weight picks latest valid peak
+        multi_climax = [
+            {"offset": 10.0, "type": "kill", "role": "climax", "weight": 2.5},
+            {"offset": 14.0, "type": "kill", "role": "climax", "weight": 1.0},
+        ]
+        self.assertAlmostEqual(
+            montage.detect_clip_peak("/nonexistent/clip.mp4", 24.0, explicit_peaks=multi_climax),
+            10.0, places=2,
+        )
+        equal_climax = [
+            {"offset": 10.0, "type": "kill", "role": "climax", "weight": 1.5},
+            {"offset": 14.2, "type": "kill", "role": "climax", "weight": 1.5},
+        ]
+        self.assertAlmostEqual(
+            montage.detect_clip_peak("/nonexistent/clip.mp4", 24.0, explicit_peaks=equal_climax),
+            14.2, places=2,
+        )
+
+    def test_detect_clip_peaks_returns_deduped_chronological_multi_peaks(self):
+        events = [
+            {"offset": 7.0, "type": "cast", "role": "setup", "weight": 0.5},
+            {"offset": 10.0, "type": "kill", "role": "climax", "weight": 1.5},
+            {"offset": 10.8, "type": "kill", "role": "climax", "weight": 1.0},  # <2s from 10.0 -> deduped
+            {"offset": 15.5, "type": "kill", "role": "climax", "weight": 2.0},
+            {"offset": 20.0, "type": "kill", "role": "climax", "weight": 1.2},
+        ]
+        peaks = montage.detect_clip_peaks("/nonexistent/clip.mp4", 26.0, explicit_peaks=events, max_peaks=3)
+        self.assertEqual(peaks, [10.0, 15.5, 20.0])
+        # max_peaks=1 matches detect_clip_peak (highest-weight climax = 15.5)
+        self.assertEqual(
+            montage.detect_clip_peaks("/nonexistent/clip.mp4", 26.0, explicit_peaks=events, max_peaks=1),
+            [15.5],
+        )
+        self.assertEqual(
+            montage.detect_clip_peaks("/nonexistent/clip.mp4", 26.0, explicit_peaks=events, max_peaks=0),
+            [],
+        )
+
     def test_build_montage_plan_emits_speed_ramp_zoom_bloom_bars_and_stitched_bgm(self):
         root = templates.default_templates_dir()
         cinema = templates.load_template("cinema-combat-16x9", root)

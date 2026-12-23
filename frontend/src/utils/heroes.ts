@@ -133,10 +133,47 @@ const HERO_RECORDS: Array<[number, string, string]> = [
 
 const SLUG_BY_ID = new Map<number, string>();
 const SLUG_BY_CN = new Map<string, string>();
+const CN_BY_SLUG = new Map<string, string>();
+
+const HERO_SLUG_ALIASES: Record<string, string> = {
+  underlord: 'abyssal_underlord',
+  zeus: 'zuus',
+  io: 'wisp',
+  outworld_destroyer: 'obsidian_destroyer',
+  outworld_devourer: 'obsidian_destroyer',
+  natures_prophet: 'furion',
+  wraith_king: 'skeleton_king',
+  windranger: 'windrunner',
+  necrophos: 'necrolyte',
+  lifestealer: 'life_stealer',
+  queen_of_pain: 'queenofpain',
+  vengeful_spirit: 'vengefulspirit',
+  shadow_fiend: 'nevermore',
+  clockwerk: 'rattletrap',
+  timbersaw: 'shredder',
+  doom: 'doom_bringer',
+  magnus: 'magnataur',
+};
 
 for (const [id, slug, cn] of HERO_RECORDS) {
   SLUG_BY_ID.set(id, slug);
   SLUG_BY_CN.set(cn, slug);
+  CN_BY_SLUG.set(slug, cn);
+}
+
+export function heroCnByName(name?: string): string {
+  const raw = String(name || '').trim();
+  if (!raw) return '';
+  const cleaned = raw
+    .toLowerCase()
+    .replace(/^npc_dota_hero_/, '')
+    .replace(/^npc_dota_/, '')
+    .replace(/[\s-]+/g, '_');
+  const slug = HERO_SLUG_ALIASES[cleaned] || cleaned;
+  if (CN_BY_SLUG.has(slug)) {
+    return CN_BY_SLUG.get(slug)!;
+  }
+  return cleaned.replace(/_/g, ' ');
 }
 
 export function resolveHeroSlug(params: {

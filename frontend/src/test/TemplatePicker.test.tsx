@@ -1,0 +1,153 @@
+import { render, screen, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { describe, expect, it, vi } from 'vitest';
+import { TemplatePicker } from '../components/TemplatePicker';
+import type { Template } from '../types/api';
+
+const MOCK_TEMPLATES: Template[] = [
+  {
+    id: 'cinema-combat-16x9',
+    name: '电影级战斗混剪 (16:9)',
+    description: '16:9 横屏电影级混剪',
+    aspect: '16:9',
+    width: 1920,
+    height: 1080,
+    fps: 60,
+    is_default: true,
+    has_sample: true,
+    sample_url: '/api/templates/cinema-combat-16x9/sample',
+    poster_url: '/api/templates/cinema-combat-16x9/poster',
+  },
+  {
+    id: 'combat-rush-9x16',
+    name: '极速高能战斗剪辑 (9:16)',
+    description: '9:16 竖屏快剪',
+    aspect: '9:16',
+    width: 1080,
+    height: 1920,
+    fps: 60,
+    is_default: false,
+    has_sample: true,
+    sample_url: '/api/templates/combat-rush-9x16/sample',
+    poster_url: '/api/templates/combat-rush-9x16/poster',
+  },
+  {
+    id: 'phonk-montage-9x16',
+    name: 'Phonk 暗黑踩点 (9:16)',
+    description: '9:16 Phonk Edit',
+    aspect: '9:16',
+    width: 1080,
+    height: 1920,
+    fps: 60,
+    is_default: false,
+    has_sample: true,
+    sample_url: '/api/templates/phonk-montage-9x16/sample',
+    poster_url: '/api/templates/phonk-montage-9x16/poster',
+  },
+];
+
+function getCard(templateId: string): HTMLElement {
+  const card = document.querySelector<HTMLElement>(`[data-template-id="${templateId}"]`);
+  if (!card) {
+    throw new Error(`Card not found for template ${templateId}`);
+  }
+  return card;
+}
+
+describe('TemplatePicker', () => {
+  it('highlights the currently previewed template card and updates active state when switching previews', async () => {
+    const user = userEvent.setup();
+    const onSelect = vi.fn();
+    const onClose = vi.fn();
+
+    render(
+      <TemplatePicker
+        open
+        templates={MOCK_TEMPLATES}
+        selectedId="cinema-combat-16x9"
+        premiumTemplateIds={['phonk-montage-9x16']}
+        onSelect={onSelect}
+        onClose={onClose}
+      />,
+    );
+
+    const card1 = getCard('cinema-combat-16x9');
+    const card2 = getCard('combat-rush-9x16');
+    const card3 = getCard('phonk-montage-9x16');
+
+    // 未打开预览时，默认已选模板保持主高亮样式
+    expect(card1).toHaveAttribute('data-selected', 'true');
+    expect(card1).toHaveAttribute('data-previewing', 'false');
+    expect(card1.className).toContain('border-[#e5484d]');
+    expect(card2).toHaveAttribute('data-previewing', 'false');
+
+    // 点击第二个模板的“播样片”，激活样式切换到第二个模板
+    await user.click(within(card2).getByRole('button', { name: '播样片' }));
+
+    expect(screen.getByText('样片播放：极速高能战斗剪辑 (9:16)')).toBeInTheDocument();
+    expect(card2).toHaveAttribute('data-previewing', 'true');
+    expect(card2.className).toContain('border-[#f0b849]');
+    expect(within(card2).getByRole('button', { name: '预览中' })).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    );
+    expect(within(card2).getByRole('button', { name: '预览中' }).className).toContain('gold');
+
+    // 第一个模板降级为柔和已选状态，不再抢占当前预览高亮
+    expect(card1).toHaveAttribute('data-previewing', 'false');
+    expect(card1.className).toContain('border-[#e5484d]/35');
+    expect(within(card1).getByRole('button', { name: '播样片' })).toHaveAttribute(
+      'aria-pressed',
+      'false',
+    );
+
+    // 切换预览到第三个模板时，高亮跟随移动到第三个模板
+    await user.click(within(card3).getByRole('button', { name: '播样片' }));
+
+    expect(screen.getByText('样片播放：Phonk 暗黑踩点 (9:16)')).toBeInTheDocument();
+    expect(card2).toHaveAttribute('data-previewing', 'false');
+    expect(card2.className).not.toContain('border-[#f0b849]');
+    expect(card3).toHaveAttribute('data-previewing', 'true');
+    expect(card3.className).toContain('border-[#f0b849]');
+
+    // 收起样片后，默认已选模板恢复主高亮
+    await user.click(screen.getByRole('button', { name: '收起样片' }));
+
+    expect(card3).toHaveAttribute('data-previewing', 'false');
+    expect(card1.className).toContain('border-[#e5484d]');
+    expect(card1.className).not.toContain('border-[#e5484d]/35');
+  });
+
+  it('preserves active preview state even when templates prop array reference changes', async () => {
+    const user = userEvent.setup();
+
+    const { rerender } = render(
+      <TemplatePicker
+        open
+        templates={MOCK_TEMPLATES}
+        selectedId="cinema-combat-16x9"
+        premiumTemplateIds={[]}
+        onSelect={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+
+    await user.click(within(getCard('combat-rush-9x16')).getByRole('button', { name: '播样片' }));
+    expect(getCard('combat-rush-9x16')).toHaveAttribute('data-previewing', 'true');
+
+    // 传入新的数组引用（例如父组件轮询重渲染），不应重置当前预览
+    rerender(
+      <TemplatePicker
+        open
+        templates={[...MOCK_TEMPLATES]}
+        selectedId="cinema-combat-16x9"
+        premiumTemplateIds={[]}
+        onSelect={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+
+    expect(getCard('combat-rush-9x16')).toHaveAttribute('data-previewing', 'true');
+    expect(screen.getByText('样片播放：极速高能战斗剪辑 (9:16)')).toBeInTheDocument();
+  });
+});

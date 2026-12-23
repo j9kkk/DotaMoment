@@ -283,6 +283,10 @@ export interface CustomClipReq {
   start_sec: number;
   end_sec: number;
   label?: string;
+  type?: string;
+  tags?: string[];
+  camera?: CameraPlan;
+  summary?: string;
 }
 
 export type ClipSource = 'custom' | 'preview' | '';
@@ -296,11 +300,33 @@ export interface RenderOptions {
   clip_source?: ClipSource | string;
 }
 
+export type ViewMode = 'hero_chase' | 'player_view' | 'directed' | 'free' | string;
+
+export interface CameraCue {
+  at_sec: number;
+  mode: ViewMode;
+  subject_slot?: number;
+  shoulder_view?: boolean;
+}
+
+export interface CameraPlan {
+  mode: ViewMode;
+  reason?: string;
+  cues?: CameraCue[];
+}
+
 export interface KeyEvent {
   sec: number;
   type: string;
   target?: string;
+  role?: 'setup' | 'climax' | 'aftermath' | string;
+  weight?: number;
+  detail?: string;
+  desc?: string;
+  target_slot?: number;
 }
+
+export type PreviewKeyEvent = KeyEvent;
 
 export interface Clip {
   id: string;
@@ -311,7 +337,10 @@ export interface Clip {
   start_sec: number;
   end_sec: number;
   score: number;
+  summary?: string;
   key_events?: KeyEvent[];
+  tags?: string[];
+  camera?: CameraPlan;
 }
 
 export interface Highlights {
@@ -596,7 +625,10 @@ export interface PreviewClip {
   start_sec: number;
   end_sec: number;
   score: number;
-  key_events?: KeyEvent[];
+  summary?: string;
+  key_events?: PreviewKeyEvent[];
+  tags?: string[];
+  camera?: CameraPlan;
 }
 
 export interface PreviewResponse {

@@ -541,6 +541,12 @@ button.del:disabled {
 .tag.roshan_wipe { color: #fbbf24; }
 .tag.buyback_turnaround { color: #fb923c; }
 .tag.clutch_kill { color: #f472b6; }
+.tag.skillshot_kill { color: #22d3ee; }
+.tag.big_ultimate { color: #c084fc; }
+.tag.clutch_save { color: #4ade80; }
+.tag.solo_outplay { color: #fb7185; }
+.tag.burst_delete { color: #f97316; }
+.tag.skirmish { color: #2dd4bf; }
 .tag.teamfight { color: #30d18d; }
 .tag.godlike { color: #ffa657; }
 .tag.double_kill { color: #98a2b3; }
@@ -979,4 +985,36 @@ tbody tr:hover {
   height: 100%;
   border-radius: 999px;
   background: linear-gradient(90deg, var(--accent), var(--gold));
+}
+
+/* ==================== 高光预览摘要与事件标签 ==================== */
+.preview-clip-summary {
+  padding: 7px 11px;
+  border-radius: 8px;
+  border-left: 2.5px solid var(--gold);
+  background: rgba(240, 184, 73, 0.06);
+  color: #eef2f7;
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.5;
+}
+
+.preview-event-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  color: rgba(255, 255, 255, 0.78);
+  font-size: 11px;
+  line-height: 1.4;
+}
+
+.preview-event-chip.climax {
+  background: rgba(229, 72, 77, 0.16);
+  border-color: rgba(229, 72, 77, 0.45);
+  color: #ffd5d4;
+  font-weight: 600;
 }

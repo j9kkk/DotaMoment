@@ -2111,7 +2111,7 @@ def compose_template(template: Template, clip_paths: Sequence[str], labels: Sequ
                      out_path: str, *, meta: Any = None, work_dir: Optional[str] = None,
                      asset_dir: Optional[str] = None, quality: str = QUALITY_SOCIAL,
                      render_options: Optional[Mapping[str, Any]] = None,
-                     clip_events: Optional[Sequence[Sequence[float]]] = None,
+                     clip_events: Optional[Sequence[Sequence[Any]]] = None,
                      crf: Optional[int] = None,
                      preset: str = "veryfast", timeout: float = 3600.0) -> str:
     """Render ``out_path`` from the clean clips using ``template``."""

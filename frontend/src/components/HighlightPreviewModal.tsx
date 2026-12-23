@@ -2,7 +2,14 @@ import { RefreshCw, Sparkles, X } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import type { CustomClipReq, PreviewClip, PreviewResponse } from '../types/api';
 import { cn } from '../utils/cn';
-import { clipLabelCN, fmtSec, heroShort } from '../utils/format';
+import {
+  cameraReasonCN,
+  clipLabelCN,
+  clipTagCN,
+  fmtSec,
+  formatKeyEventCN,
+  heroShort,
+} from '../utils/format';
 import { HeroPortrait } from './HeroPortrait';
 
 interface EditablePreviewClip {
@@ -11,10 +18,13 @@ interface EditablePreviewClip {
   label: string;
   labelCn: string;
   score: number;
+  summary: string;
   checked: boolean;
   startSec: string;
   endSec: string;
   keyEvents: PreviewClip['key_events'];
+  tags?: string[];
+  camera?: PreviewClip['camera'];
 }
 
 interface HighlightPreviewModalProps {
@@ -47,9 +57,57 @@ function segmentColor(type: string, checked: boolean): string {
     case 'roshan_wipe':
     case 'buyback_turnaround':
       return '#f0b849';
+    case 'skillshot_kill':
+      return '#22d3ee';
+    case 'big_ultimate':
+      return '#c084fc';
+    case 'clutch_save':
+      return '#4ade80';
+    case 'solo_outplay':
+      return '#fb7185';
+    case 'burst_delete':
+      return '#f97316';
+    case 'skirmish':
+      return '#2dd4bf';
     default:
       return '#38bdf8';
   }
+}
+
+function getUniqueTagBadges(tags: string[] | undefined, labelCn: string): string[] {
+  if (!tags || tags.length === 0) return [];
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const raw of tags) {
+    const cn = clipTagCN(raw, labelCn);
+    if (!cn || seen.has(cn)) continue;
+    seen.add(cn);
+    out.push(cn);
+    if (out.length >= 4) break;
+  }
+  return out;
+}
+
+function getDisplaySummary(row: EditablePreviewClip, tagBadges: string[]): string {
+  const direct = row.summary.trim();
+  if (direct) return direct;
+
+  const eventParts: string[] = [];
+  const seenEv = new Set<string>();
+  for (const ev of row.keyEvents || []) {
+    const text = formatKeyEventCN(ev);
+    if (!text || seenEv.has(text)) continue;
+    seenEv.add(text);
+    eventParts.push(text);
+    if (eventParts.length >= 3) break;
+  }
+
+  const tagsPart = tagBadges.slice(0, 2).join(' · ');
+  const eventsPart = eventParts.join('、');
+  if (tagsPart && eventsPart) return `${tagsPart}：${eventsPart}`;
+  if (eventsPart) return `${row.labelCn}：${eventsPart}`;
+  if (tagsPart) return `${row.labelCn}（${tagsPart}）`;
+  return `${row.labelCn}高光片段`;
 }
 
 export function HighlightPreviewModal({
@@ -82,10 +140,13 @@ export function HighlightPreviewModal({
         label: clip.label,
         labelCn: clip.label_cn || clipLabelCN(clip.type, clip.label),
         score: clip.score,
+        summary: (clip.summary || '').trim(),
         checked: true,
         startSec: round1(clip.start_sec),
         endSec: round1(clip.end_sec),
         keyEvents: clip.key_events || [],
+        tags: clip.tags || [],
+        camera: clip.camera,
       })),
     );
     setValidationError('');
@@ -152,11 +213,16 @@ export function HighlightPreviewModal({
         setValidationError(`片段「${r.labelCn}」结束时间超出了本局比赛总时长。`);
         return;
       }
-      customClips.push({
+      const clipReq: CustomClipReq = {
         start_sec: Math.round(start * 100) / 100,
         end_sec: Math.round(end * 100) / 100,
         label: r.label || r.labelCn,
-      });
+      };
+      if (r.type) clipReq.type = r.type;
+      if (r.tags && r.tags.length > 0) clipReq.tags = r.tags;
+      if (r.camera) clipReq.camera = r.camera;
+      if (r.summary) clipReq.summary = r.summary;
+      customClips.push(clipReq);
     }
 
     setValidationError('');
@@ -289,12 +355,17 @@ export function HighlightPreviewModal({
                       const e = Math.max(s + 5, Number(row.endSec) || s + 15);
                       const leftPct = Math.min(94, (s / timelineTotalSec) * 100);
                       const widthPct = Math.max(6, Math.min(100 - leftPct, ((e - s) / timelineTotalSec) * 100));
+                      const tagBadges = getUniqueTagBadges(row.tags, row.labelCn);
+                      const segSummary = getDisplaySummary(row, tagBadges);
+                      const segTitle = segSummary
+                        ? `${row.labelCn} (${fmtSec(s)} – ${fmtSec(e)}) · ${segSummary}`
+                        : `${row.labelCn} (${fmtSec(s)} – ${fmtSec(e)})`;
                       return (
                         <button
                           key={`tl-${row.id}`}
                           type="button"
                           onClick={() => toggleRow(row.id)}
-                          title={`${row.labelCn} (${fmtSec(s)} – ${fmtSec(e)})`}
+                          title={segTitle}
                           className="absolute top-1 bottom-1 flex items-center justify-center overflow-hidden rounded px-1 text-[10px] font-extrabold text-[#07080c] transition hover:brightness-110 cursor-pointer border-0"
                           style={{
                             left: `${leftPct}%`,
@@ -343,6 +414,8 @@ export function HighlightPreviewModal({
                       Number.isFinite(startNum) && Number.isFinite(endNum) && endNum > startNum
                         ? `${fmtSec(startNum)} – ${fmtSec(endNum)} (${Math.round(endNum - startNum)}s)`
                         : '时间范围无效';
+                    const tagBadges = getUniqueTagBadges(row.tags, row.labelCn);
+                    const displaySummary = getDisplaySummary(row, tagBadges);
                     return (
                       <div
                         key={row.id}
@@ -364,6 +437,15 @@ export function HighlightPreviewModal({
                             />
                             <span className="pill gold">{row.labelCn}</span>
                             <span className="pill neutral">评分 {row.score}</span>
+                            {row.camera?.mode === 'player_view' && (
+                              <span
+                                className="pill info"
+                                data-testid={`preview-camera-${row.id}`}
+                                title={cameraReasonCN(row.camera.reason)}
+                              >
+                                第一视角
+                              </span>
+                            )}
                             <span className="mono text-xs text-white/75">{durText}</span>
                           </label>
 
@@ -395,17 +477,44 @@ export function HighlightPreviewModal({
                           </div>
                         </div>
 
+                        {displaySummary && (
+                          <div
+                            className="preview-clip-summary mt-2.5"
+                            data-testid={`preview-clip-summary-${row.id}`}
+                          >
+                            {displaySummary}
+                          </div>
+                        )}
+
+                        {tagBadges.length > 0 && (
+                          <div
+                            className="mt-2 flex flex-wrap items-center gap-1.5"
+                            data-testid={`preview-clip-tags-${row.id}`}
+                          >
+                            {tagBadges.map((tagCn) => (
+                              <span key={`${row.id}-tag-${tagCn}`} className="pill purple">
+                                {tagCn}
+                              </span>
+                            ))}
+                          </div>
+                        )}
+
                         {row.keyEvents && row.keyEvents.length > 0 && (
                           <div className="mt-2 flex flex-wrap items-center gap-1.5 text-[11px] text-white/55">
                             <span>关键时刻：</span>
-                            {row.keyEvents.slice(0, 5).map((ev, idx) => (
-                              <span
-                                key={`${row.id}-ev-${idx}`}
-                                className="rounded bg-white/[0.06] px-1.5 py-0.5 mono text-[10px] text-white/75"
-                              >
-                                {fmtSec(ev.sec)} {ev.type}
-                              </span>
-                            ))}
+                            {row.keyEvents.slice(0, 5).map((ev, idx) => {
+                              const isClimax = ev.role === 'climax';
+                              return (
+                                <span
+                                  key={`${row.id}-ev-${idx}`}
+                                  data-role={ev.role || undefined}
+                                  className={cn('preview-event-chip', isClimax && 'climax')}
+                                >
+                                  <span className="mono">{fmtSec(ev.sec)}</span>{' '}
+                                  <span>{formatKeyEventCN(ev)}</span>
+                                </span>
+                              );
+                            })}
                           </div>
                         )}
                       </div>

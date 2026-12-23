@@ -31,7 +31,7 @@ import signal
 import subprocess
 import time
 from dataclasses import dataclass
-from typing import Callable, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 
 import compositor
 from compositor import probe_duration
@@ -43,8 +43,16 @@ log = logging.getLogger("recorder")
 SCRIPT_DIR = os.environ.get("RENDERER_SCRIPT_DIR", "/opt/renderer")
 
 #: dota_spectator_mode values (verified live, see docs/renderer-env.md §9).
+SPEC_MODE_DIRECTED = 0  # directed camera
+SPEC_MODE_FREE = 1      # free camera
 SPEC_MODE_CHASE = 2     # hero chase: camera follows the hero, observer HUD stays
 SPEC_MODE_PLAYER = 3    # player view: the player's own camera + HUD
+VIEW_MODE_TO_SPEC: Dict[str, int] = {
+    "directed": SPEC_MODE_DIRECTED,
+    "free": SPEC_MODE_FREE,
+    "hero_chase": SPEC_MODE_CHASE,
+    "player_view": SPEC_MODE_PLAYER,
+}
 #: Minimum clip we bother recording; a shorter one has no footage to grade.
 MIN_CLIP_SEC = 3.0
 #: Reference resolution the in-game frame-size heuristic was calibrated on.
@@ -117,13 +125,51 @@ class Clip:
     type: str = ""
     score: float = 0.0
     key_events: Tuple[Dict, ...] = ()
+    tags: Tuple[str, ...] = ()
+    camera_mode: str = "hero_chase"
+    camera: Optional[Dict] = None
 
     @property
     def duration(self) -> float:
         return max(MIN_CLIP_SEC, round(self.end_sec - self.start_sec, 3))
 
+    def relative_peak_events(self) -> List[Dict]:
+        """Return clip-relative structured peak events sorted chronologically."""
+        events: List[Dict] = []
+        for ev in self.key_events:
+            if not isinstance(ev, dict):
+                continue
+            try:
+                sec = float(ev["sec"])
+            except (KeyError, TypeError, ValueError):
+                continue
+            rel = round(sec - self.start_sec, 3)
+            if rel < 0.0:
+                continue
+            raw_weight = ev.get("weight")
+            weight = 0.0
+            if raw_weight is not None and not isinstance(raw_weight, bool):
+                try:
+                    weight = float(raw_weight)
+                except (TypeError, ValueError):
+                    weight = 0.0
+            item: Dict = {
+                "offset": rel,
+                "type": str(ev.get("type") or "kill"),
+                "role": str(ev.get("role") or "").strip().lower(),
+                "weight": weight,
+            }
+            if ev.get("target"):
+                item["target"] = str(ev["target"])
+            if ev.get("detail"):
+                item["detail"] = str(ev["detail"])
+            events.append(item)
+        events.sort(key=lambda e: (e["offset"], 0 if e["role"] == "climax" else 1, -e["weight"]))
+        return events
+
     def relative_peak_offsets(self) -> List[float]:
-        """Return clip-relative seconds of key hero events (kills/aegis prioritized)."""
+        """Return clip-relative seconds of key hero events (climax / kills prioritized)."""
+        climax: List[float] = []
         primary: List[float] = []
         fallback: List[float] = []
         for ev in self.key_events:
@@ -136,10 +182,15 @@ class Clip:
             rel = round(sec - self.start_sec, 3)
             if rel < 0.0:
                 continue
-            if str(ev.get("type") or "") == "assist":
+            role = str(ev.get("role") or "").strip().lower()
+            if role == "climax":
+                climax.append(rel)
+            elif str(ev.get("type") or "") == "assist":
                 fallback.append(rel)
             else:
                 primary.append(rel)
+        if climax:
+            return sorted(climax)
         return sorted(primary) if primary else sorted(fallback)
 
 
@@ -212,12 +263,50 @@ def parse_highlights(payload: Dict) -> "tuple[List[Clip], int, int]":
                 for item in raw_ke:
                     if isinstance(item, dict) and "sec" in item:
                         try:
-                            ke = {"sec": float(item["sec"]), "type": str(item.get("type") or "kill")}
+                            ke: Dict = {"sec": float(item["sec"]), "type": str(item.get("type") or "kill")}
                             if item.get("target"):
                                 ke["target"] = str(item["target"])
+                            if item.get("role"):
+                                ke["role"] = str(item["role"]).strip().lower()
+                            raw_w = item.get("weight")
+                            if raw_w is not None and not isinstance(raw_w, bool):
+                                try:
+                                    ke["weight"] = float(raw_w)
+                                except (TypeError, ValueError):
+                                    pass
+                            if item.get("detail"):
+                                ke["detail"] = str(item["detail"])
+                            raw_ts = item.get("target_slot")
+                            if raw_ts is not None and not isinstance(raw_ts, bool):
+                                try:
+                                    ke["target_slot"] = int(raw_ts)
+                                except (TypeError, ValueError):
+                                    pass
                             key_events.append(ke)
                         except (TypeError, ValueError):
                             continue
+            raw_tags = raw.get("tags")
+            tags: Tuple[str, ...] = ()
+            if isinstance(raw_tags, (list, tuple)):
+                tags = tuple(
+                    str(t).strip()
+                    for t in raw_tags
+                    if isinstance(t, str) and t.strip()
+                )
+            camera: Optional[Dict] = None
+            camera_mode = "hero_chase"
+            raw_cam = raw.get("camera")
+            if isinstance(raw_cam, dict):
+                cand_mode = str(raw_cam.get("mode") or "").strip().lower()
+                camera_mode = cand_mode if cand_mode in VIEW_MODE_TO_SPEC else "hero_chase"
+                camera = {"mode": camera_mode}
+                if raw_cam.get("reason"):
+                    camera["reason"] = str(raw_cam["reason"])
+                if isinstance(raw_cam.get("cues"), list):
+                    camera["cues"] = list(raw_cam["cues"])
+            elif raw.get("camera_mode"):
+                cand_mode = str(raw.get("camera_mode") or "").strip().lower()
+                camera_mode = cand_mode if cand_mode in VIEW_MODE_TO_SPEC else "hero_chase"
             clip = Clip(
                 id=str(raw.get("id") or "clip-%d" % (len(clips) + 1)),
                 label=str(raw.get("label") or raw.get("type") or "HIGHLIGHT"),
@@ -228,6 +317,9 @@ def parse_highlights(payload: Dict) -> "tuple[List[Clip], int, int]":
                 type=str(raw.get("type") or ""),
                 score=float(raw.get("score") or 0),
                 key_events=tuple(key_events),
+                tags=tags,
+                camera_mode=camera_mode,
+                camera=camera,
             )
         except (KeyError, TypeError, ValueError) as exc:
             raise ValueError("高光片段缺少必需字段: %s (%r)" % (exc, raw)) from exc
@@ -636,7 +728,8 @@ class ReplayRenderer:
         preroll_sec = 1.5 if clip.start_tick > 60 else 0.5
         seek_tick = max(0, clip.start_tick - int(round(preroll_sec * 30))) if clip.start_tick > 60 else clip.start_tick
         self.seek(seek_tick)
-        self.follow_player(spectator_index)
+        spec_mode = VIEW_MODE_TO_SPEC.get(clip.camera_mode, SPEC_MODE_CHASE)
+        self.follow_player(spectator_index, mode=spec_mode)
         self.collapse_replay_panel()
         out = os.path.join(self.work_dir, "%s-%02d.mp4" % (clip.id, index))
         cmd = build_record_cmd(out, clip.duration, size=self.size, fps=self.fps,
@@ -673,7 +766,7 @@ class ReplayRenderer:
     def compose(self, clip_paths: Sequence[str], labels: Sequence[str], out_path: str,
                 meta: Optional[MatchMeta] = None,
                 render_options: Optional[Dict] = None,
-                clip_events: Optional[Sequence[Sequence[float]]] = None) -> str:
+                clip_events: Optional[Sequence[Sequence[Any]]] = None) -> str:
         """Compose the final MP4 through the declarative template engine."""
         opts = render_options if render_options is not None else self.render_options
         quality = (str(opts.get("quality") or "").strip()
@@ -733,6 +826,15 @@ class ReplayRenderer:
                 return None
             if not same:
                 return None
+            saved_cam = entry.get("camera")
+            raw_saved_mode = entry.get("camera_mode") or (
+                saved_cam.get("mode") if isinstance(saved_cam, dict) else None
+            )
+            saved_mode = str(raw_saved_mode or "hero_chase").strip().lower()
+            if saved_mode not in VIEW_MODE_TO_SPEC:
+                saved_mode = "hero_chase"
+            if saved_mode != clip.camera_mode:
+                return None
             name = os.path.basename(str(entry.get("file") or ""))
             path = os.path.join(master_dir, name)
             if not name or not os.path.isfile(path) or os.path.getsize(path) <= 0:
@@ -778,6 +880,11 @@ class ReplayRenderer:
             }
             if clip.key_events:
                 entry["key_events"] = list(clip.key_events)
+            if clip.tags:
+                entry["tags"] = list(clip.tags)
+            entry["camera_mode"] = clip.camera_mode
+            if clip.camera:
+                entry["camera"] = dict(clip.camera)
             entries.append(entry)
         timeline = {
             "schema_version": TIMELINE_SCHEMA_VERSION,
@@ -815,7 +922,7 @@ class ReplayRenderer:
         master_dir = self.master_dir(meta)
         final = os.path.join(self.outputs_dir, "%s.mp4" % job_id)
         labels = [c.label for c in clips]
-        clip_events = [c.relative_peak_offsets() for c in clips]
+        clip_events = [c.relative_peak_events() for c in clips]
         recorded: List[str] = []
 
         def _run_compose(paths: Sequence[str]) -> None:

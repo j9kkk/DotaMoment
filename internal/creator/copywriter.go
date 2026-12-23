@@ -7,7 +7,7 @@ import (
 	"unicode/utf8"
 )
 
-// clipLabelCNMap 对齐 Phase 4 四端统一中文高光映射（覆盖全部 12 类高光与常见别名）。
+// clipLabelCNMap 对齐四端统一中文高光映射（覆盖全部 18 类高光与常见别名）。
 var clipLabelCNMap = map[string]string{
 	"RAMPAGE":            "五杀暴走",
 	"ULTRA KILL":         "四杀狂飙",
@@ -21,6 +21,12 @@ var clipLabelCNMap = map[string]string{
 	"BUYBACK TURNAROUND": "买活反杀",
 	"ROSHAN WIPE":        "肉山团灭",
 	"CLUTCH KILL":        "残血反杀",
+	"SKILLSHOT KILL":     "预判狙杀",
+	"BIG ULTIMATE":       "完美团控",
+	"CLUTCH SAVE":        "极限救人",
+	"SOLO OUTPLAY":       "以少打多",
+	"BURST DELETE":       "瞬间秒杀",
+	"SKIRMISH":           "连续收割",
 	"CUSTOM":             "自定义高光",
 	"CUSTOM CLIP":        "自定义高光",
 	"HIGHLIGHT":          "天秀高光",

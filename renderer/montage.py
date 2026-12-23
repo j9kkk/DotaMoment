@@ -40,7 +40,7 @@ import re
 import subprocess
 import wave
 from dataclasses import dataclass
-from typing import Any, List, Optional, Sequence, Tuple
+from typing import Any, List, Mapping, Optional, Sequence, Tuple, Union
 
 log = logging.getLogger("montage")
 
@@ -176,14 +176,105 @@ def _scan_av_transients(clip_path: str, scan_start: float, scan_dur: float,
     return vis_scores, aud_onset, aud_excess
 
 
-def detect_clip_peak(clip_path: str, duration: float,
-                     explicit_peaks: Optional[Sequence[float]] = None) -> float:
+def _normalize_explicit_peaks(
+    explicit_peaks: Sequence[Union[float, Mapping[str, Any]]],
+) -> List[Tuple[float, str, float, str]]:
+    """Normalize legacy floats or structured peak dicts to ``(offset, role, weight, type)``."""
+    entries: List[Tuple[float, str, float, str]] = []
+    for item in explicit_peaks:
+        if isinstance(item, Mapping):
+            raw_off = item.get("offset")
+            if raw_off is None:
+                raw_off = item.get("sec")
+            if raw_off is None or isinstance(raw_off, bool):
+                continue
+            try:
+                offset = float(raw_off)
+            except (TypeError, ValueError):
+                continue
+            role = str(item.get("role") or "").strip().lower()
+            ev_type = str(item.get("type") or "").strip().lower()
+            raw_w = item.get("weight")
+            weight = 0.0
+            if raw_w is not None and not isinstance(raw_w, bool):
+                try:
+                    weight = float(raw_w)
+                except (TypeError, ValueError):
+                    weight = 0.0
+            entries.append((offset, role, weight, ev_type))
+        else:
+            if isinstance(item, bool):
+                continue
+            try:
+                offset = float(item)
+            except (TypeError, ValueError):
+                continue
+            entries.append((offset, "", 0.0, ""))
+    return entries
+
+
+def _peak_rank_key(entry: Tuple[float, str, float, str]) -> Tuple[int, float, float]:
+    """Rank candidate explicit peaks: ``role=='climax'`` > non-assist > setup/aftermath > assist,
+    then highest ``weight``, then latest ``offset``."""
+    offset, role, weight, ev_type = entry
+    if role == "climax":
+        role_rank = 3
+    elif ev_type == "assist":
+        role_rank = 0
+    elif role in ("setup", "aftermath"):
+        role_rank = 1
+    else:
+        role_rank = 2
+    return (role_rank, weight, offset)
+
+
+def _calibrate_anchor(clip_path: str, duration: float, anchor: float,
+                      safe_lo: float, safe_hi: float) -> float:
+    """Refine an explicit peak anchor within ``±1.5s`` using local AV transient flux."""
+    if os.path.isfile(clip_path) and duration > 4.0:
+        scan_start = max(0.0, anchor - 2.0)
+        scan_dur = min(4.0, duration - scan_start)
+        if scan_dur >= 1.5:
+            bps = 4.0
+            vis, onset, excess = _scan_av_transients(clip_path, scan_start, scan_dur, bps)
+            max_v = max(vis) if vis else 0.0
+            max_o = max(onset) if onset else 0.0
+            max_e = max(excess) if excess else 0.0
+            if max_v > 1.5 or max_o > 1.2:
+                best_t = anchor
+                best_s = -1.0
+                for i in range(len(vis)):
+                    t = scan_start + (i + 0.5) / bps
+                    if abs(t - anchor) > 1.5 or t < safe_lo or t > safe_hi:
+                        continue
+                    nv = vis[i] / max(max_v, 1.0)
+                    no = onset[i] / max(max_o, 1.0)
+                    ne = excess[i] / max(max_e, 1.0)
+                    # Gentle Gaussian preference toward analyzer's ground-truth kill timestamp
+                    prox = 0.72 + 0.28 * math.exp(-((t - anchor) / 0.85) ** 2)
+                    s = (0.50 * nv + 0.35 * no + 0.15 * ne) * prox
+                    if s > best_s:
+                        best_s = s
+                        best_t = t
+                log.info("calibrated peak for %s: anchor=%.2fs -> peak=%.2fs (max_v=%.1f max_o=%.1fdB)",
+                         os.path.basename(clip_path), anchor, best_t, max_v, max_o)
+                return round(best_t, 2)
+    return round(anchor, 2)
+
+
+def detect_clip_peak(
+    clip_path: str,
+    duration: float,
+    explicit_peaks: Optional[Sequence[Union[float, Mapping[str, Any]]]] = None,
+) -> float:
     """Return the timestamp (seconds within ``clip_path``) of the fiercest combat peak.
 
-    - When ``explicit_peaks`` (hero kill / aegis offsets from ``.dem`` ``key_events``)
-      are supplied, anchors on the dramatic finishing kill and refines within a
-      tight ``±1.5s`` window via visual+audio transient flux to compensate for
-      recorder pre-roll jitter.
+    - Accepts either legacy ``Sequence[float]`` offsets or structured event mappings
+      (``{"offset": float, "role": str, "weight": float}``).
+    - When ``explicit_peaks`` are supplied, prioritizes ``role == "climax"``,
+      then highest ``weight``, then latest valid peak, and refines within a tight
+      ``±1.5s`` window via visual+audio transient flux to compensate for recorder
+      pre-roll jitter.
     - When ``explicit_peaks`` are absent (legacy master tapes), runs a full-clip
       ``scdet`` + audio-onset transient scan with zero artificial positional bias.
     """
@@ -191,40 +282,16 @@ def detect_clip_peak(clip_path: str, duration: float,
     safe_hi = max(safe_lo + 0.5, duration - min(1.8, duration * 0.10))
 
     if explicit_peaks:
-        floats = sorted(float(t) for t in explicit_peaks)
-        valid = [t for t in floats if safe_lo <= t <= safe_hi]
-        anchor = valid[-1] if valid else _clamp(floats[-1], safe_lo, safe_hi)
-
-        # Fast local calibration within ±1.5s around the real kill timestamp
-        if os.path.isfile(clip_path) and duration > 4.0:
-            scan_start = max(0.0, anchor - 2.0)
-            scan_dur = min(4.0, duration - scan_start)
-            if scan_dur >= 1.5:
-                bps = 4.0
-                vis, onset, excess = _scan_av_transients(clip_path, scan_start, scan_dur, bps)
-                max_v = max(vis) if vis else 0.0
-                max_o = max(onset) if onset else 0.0
-                max_e = max(excess) if excess else 0.0
-                if max_v > 1.5 or max_o > 1.2:
-                    best_t = anchor
-                    best_s = -1.0
-                    for i in range(len(vis)):
-                        t = scan_start + (i + 0.5) / bps
-                        if abs(t - anchor) > 1.5 or t < safe_lo or t > safe_hi:
-                            continue
-                        nv = vis[i] / max(max_v, 1.0)
-                        no = onset[i] / max(max_o, 1.0)
-                        ne = excess[i] / max(max_e, 1.0)
-                        # Gentle Gaussian preference toward analyzer's ground-truth kill timestamp
-                        prox = 0.72 + 0.28 * math.exp(-((t - anchor) / 0.85) ** 2)
-                        s = (0.50 * nv + 0.35 * no + 0.15 * ne) * prox
-                        if s > best_s:
-                            best_s = s
-                            best_t = t
-                    log.info("calibrated peak for %s: anchor=%.2fs -> peak=%.2fs (max_v=%.1f max_o=%.1fdB)",
-                             os.path.basename(clip_path), anchor, best_t, max_v, max_o)
-                    return round(best_t, 2)
-        return round(anchor, 2)
+        entries = _normalize_explicit_peaks(explicit_peaks)
+        if entries:
+            valid = [e for e in entries if safe_lo <= e[0] <= safe_hi]
+            if valid:
+                best = max(valid, key=_peak_rank_key)
+                anchor = best[0]
+            else:
+                best = max(entries, key=_peak_rank_key)
+                anchor = _clamp(best[0], safe_lo, safe_hi)
+            return _calibrate_anchor(clip_path, duration, anchor, safe_lo, safe_hi)
 
     if duration <= 4.5 or not os.path.isfile(clip_path):
         return round(duration * 0.55, 2)
@@ -256,6 +323,81 @@ def detect_clip_peak(clip_path: str, duration: float,
     log.info("peak detected for %s (dur=%.2fs): peak_t=%.2fs score=%.3f (max_v=%.1f max_o=%.1fdB)",
              os.path.basename(clip_path), duration, best_t, best_score, max_v, max_o)
     return round(best_t, 2)
+
+
+def detect_clip_peaks(
+    clip_path: str,
+    duration: float,
+    explicit_peaks: Optional[Sequence[Union[float, Mapping[str, Any]]]] = None,
+    max_peaks: int = 3,
+) -> List[float]:
+    """Return up to ``max_peaks`` well-separated combat peak timestamps (chronological).
+
+    Extensible multi-peak helper for multi-kill / teamfight montage editing.
+    Prioritizes ``role == "climax"``, highest ``weight``, and latest timestamp when
+    selecting from ``explicit_peaks``, deduplicating peaks closer than ``2.0s``.
+    """
+    limit = int(max_peaks)
+    if limit <= 0:
+        return []
+    if limit == 1:
+        return [detect_clip_peak(clip_path, duration, explicit_peaks=explicit_peaks)]
+
+    safe_lo = min(max(1.2, duration * 0.12), max(0.5, duration - 1.5))
+    safe_hi = max(safe_lo + 0.5, duration - min(1.8, duration * 0.10))
+
+    if explicit_peaks:
+        entries = _normalize_explicit_peaks(explicit_peaks)
+        if entries:
+            valid = [e for e in entries if safe_lo <= e[0] <= safe_hi]
+            pool = valid if valid else entries
+            ranked = sorted(pool, key=_peak_rank_key, reverse=True)
+            chosen_anchors: List[float] = []
+            for entry in ranked:
+                anchor = entry[0] if valid else _clamp(entry[0], safe_lo, safe_hi)
+                if any(abs(anchor - prev) < 2.0 for prev in chosen_anchors):
+                    continue
+                chosen_anchors.append(anchor)
+                if len(chosen_anchors) >= limit:
+                    break
+            calibrated = [
+                _calibrate_anchor(clip_path, duration, a, safe_lo, safe_hi)
+                for a in chosen_anchors
+            ]
+            return sorted(calibrated)
+
+    if duration <= 4.5 or not os.path.isfile(clip_path):
+        return [round(duration * 0.55, 2)]
+
+    bps = 4.0
+    vis_scores, aud_onset, aud_excess = _scan_av_transients(clip_path, 0.0, duration, bps)
+    n_buckets = len(vis_scores)
+    max_v = max(vis_scores) or 1.0
+    max_o = max(aud_onset) or 1.0
+    max_e = max(aud_excess) or 1.0
+
+    scored: List[Tuple[float, float]] = []
+    for i in range(n_buckets):
+        t = (i + 0.5) / bps
+        if t < safe_lo or t > safe_hi:
+            continue
+        lo_i = max(0, i - 1)
+        hi_i = min(n_buckets, i + 2)
+        w_vis = sum(vis_scores[lo_i:hi_i]) / float(hi_i - lo_i) / max_v
+        w_on = max(aud_onset[lo_i:hi_i]) / max_o
+        w_ex = sum(aud_excess[lo_i:hi_i]) / float(hi_i - lo_i) / max_e
+        score = 0.50 * w_vis + 0.32 * w_on + 0.18 * w_ex
+        scored.append((score, t))
+
+    scored.sort(key=lambda item: (-item[0], -item[1]))
+    chosen: List[float] = []
+    for _score, t in scored:
+        if any(abs(t - prev) < 2.5 for prev in chosen):
+            continue
+        chosen.append(round(t, 2))
+        if len(chosen) >= limit:
+            break
+    return sorted(chosen) if chosen else [round(duration * 0.55, 2)]
 
 
 # --------------------------------------------------------------------------- #

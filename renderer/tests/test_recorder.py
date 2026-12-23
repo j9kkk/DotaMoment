@@ -66,6 +66,75 @@ class ParseHighlightsTests(unittest.TestCase):
         clip = Clip("c", "X", 100, 110, 10.0, 11.0)
         self.assertEqual(clip.duration, recorder.MIN_CLIP_SEC)
 
+    def test_parses_camera_tags_and_enriched_key_events(self):
+        payload = {
+            "match_id": 9118867283,
+            "steam32_id": 172287252,
+            "player_slot": 0,
+            "tick_rate": 30,
+            "clips": [
+                {
+                    "id": "clip-1",
+                    "type": "skillshot_kill",
+                    "label": "SKILLSHOT KILL",
+                    "start_tick": 22200,
+                    "end_tick": 22740,
+                    "start_sec": 740.0,
+                    "end_sec": 758.0,
+                    "score": 74,
+                    "tags": ["blink_read", "long_range", "  "],
+                    "camera": {
+                        "mode": "player_view",
+                        "reason": "rule:skillshot_long_range",
+                        "cues": [{"at_sec": 755.0, "mode": "player_view"}],
+                    },
+                    "key_events": [
+                        {"sec": 755.5, "type": "cast", "role": "setup", "weight": 0.6, "detail": "invoker_sun_strike"},
+                        {"sec": 757.2, "type": "kill", "target": "npc_dota_hero_bex",
+                         "role": "climax", "weight": 2.0, "detail": "invoker_sun_strike", "target_slot": 128},
+                    ],
+                },
+                {
+                    "id": "clip-2",
+                    "type": "double_kill",
+                    "label": "DOUBLE KILL",
+                    "start_tick": 25000,
+                    "end_tick": 25600,
+                    "start_sec": 833.3,
+                    "end_sec": 853.3,
+                    "camera": {"mode": "unknown_camera_mode", "reason": "bad"},
+                    "key_events": [
+                        {"sec": 840.0, "type": "assist"},
+                        {"sec": 845.0, "type": "kill"},
+                    ],
+                },
+            ],
+        }
+        clips, idx, tick_rate = parse_highlights(payload)
+        self.assertEqual((idx, tick_rate), (0, 30))
+        c1, c2 = clips
+        self.assertEqual(c1.tags, ("blink_read", "long_range"))
+        self.assertEqual(c1.camera_mode, "player_view")
+        self.assertEqual(c1.camera["mode"], "player_view")
+        self.assertEqual(c1.camera["reason"], "rule:skillshot_long_range")
+        self.assertEqual(len(c1.camera["cues"]), 1)
+        self.assertEqual(c1.key_events[1]["role"], "climax")
+        self.assertEqual(c1.key_events[1]["weight"], 2.0)
+        self.assertEqual(c1.key_events[1]["detail"], "invoker_sun_strike")
+        self.assertEqual(c1.key_events[1]["target_slot"], 128)
+        # relative_peak_events keeps full structured metadata sorted by offset
+        rel_events = c1.relative_peak_events()
+        self.assertEqual([e["offset"] for e in rel_events], [15.5, 17.2])
+        self.assertEqual(rel_events[0]["role"], "setup")
+        self.assertEqual(rel_events[1]["role"], "climax")
+        self.assertEqual(rel_events[1]["weight"], 2.0)
+        # relative_peak_offsets prioritizes climax events
+        self.assertEqual(c1.relative_peak_offsets(), [17.2])
+        # unknown camera mode safely falls back to hero_chase; legacy non-assist still prioritized
+        self.assertEqual(c2.camera_mode, "hero_chase")
+        self.assertEqual(c2.camera["mode"], "hero_chase")
+        self.assertEqual(c2.relative_peak_offsets(), [11.7])
+
 
 class RecordCommandTests(unittest.TestCase):
     def test_dual_process_record_args(self):
@@ -143,6 +212,60 @@ class RendererWiringTests(unittest.TestCase):
         self.assertEqual(env["SDL_VIDEO_DRIVER"], "x11")
         r_x11 = ReplayRenderer(backend="x11")
         self.assertEqual(r_x11._env().get("DISPLAY"), os.environ.get("DISPLAY"))
+
+    def test_record_clip_uses_camera_mode_for_spectator_command(self):
+        sent = []
+
+        class FakeVC:
+            def send(self, cmd):
+                sent.append(cmd)
+
+            def send_all(self, cmds):
+                sent.extend(cmds)
+
+        tmp = tempfile.mkdtemp(prefix="rec-cam-")
+        r = ReplayRenderer(work_dir=tmp, hud_mode="raw", template_id="cinema-combat-16x9")
+        r._vc = FakeVC()  # type: ignore[assignment]
+        r.seek = lambda *a, **k: None
+        r.collapse_replay_panel = lambda: False
+
+        class FakeProc:
+            returncode = 0
+
+            def __init__(self, out_path):
+                self._out = out_path
+
+            def communicate(self, timeout=None):
+                with open(self._out, "wb") as fh:
+                    fh.write(b"0" * (70 * 1024))
+                return ("ok", "")
+
+        def fake_popen(cmd, **kw):
+            out_path = cmd[cmd.index("-o") + 1]
+            return FakeProc(out_path)
+
+        r.procs.popen = fake_popen  # type: ignore[method-assign]
+        try:
+            clip_pv = Clip(
+                id="clip-pv", label="SKILLSHOT KILL",
+                start_tick=3000, end_tick=3300, start_sec=100.0, end_sec=110.0,
+                camera_mode="player_view", camera={"mode": "player_view", "reason": "rule:skillshot"},
+            )
+            clip_hc = Clip(
+                id="clip-hc", label="DOUBLE KILL",
+                start_tick=4000, end_tick=4300, start_sec=133.0, end_sec=143.0,
+                camera_mode="hero_chase",
+            )
+            with mock.patch.object(recorder, "probe_duration", return_value=10.0), \
+                    mock.patch.object(recorder.time, "sleep", lambda *_: None):
+                r.record_clip(clip_pv, 3, 1, 2)
+                self.assertIn("dota_spectator_hero_index 3", sent)
+                self.assertIn("dota_spectator_mode 3", sent)
+                sent.clear()
+                r.record_clip(clip_hc, 3, 2, 2)
+                self.assertIn("dota_spectator_mode 2", sent)
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
 
 
 class SizeAndThresholdTests(unittest.TestCase):
@@ -601,6 +724,117 @@ class MasterTapeTests(unittest.TestCase):
         self.assertEqual(captured["render_options"], opts)
         self.assertEqual(captured["meta"].hero_cn, "马格纳斯")
         self.assertEqual(captured["meta"].kills, 18)
+
+
+class CameraMasterTapeTests(unittest.TestCase):
+    """Tests camera_mode / tags persistence, legacy tape reuse, and structured peak forwarding."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="cam-master-")
+        self.clips, _, self.tick_rate = parse_highlights(HIGHLIGHTS)
+        self.meta = recorder.parse_match_meta(HIGHLIGHTS)
+        self.r = ReplayRenderer(
+            outputs_dir=os.path.join(self.tmp, "out"),
+            work_dir=os.path.join(self.tmp, "work"),
+            clips_dir=os.path.join(self.tmp, "clips"),
+            hud_mode="clean",
+            template_id="cinema-combat-16x9",
+        )
+        os.makedirs(self.r.outputs_dir, exist_ok=True)
+        os.makedirs(self.r.work_dir, exist_ok=True)
+        self.dir = self.r.master_dir(self.meta)
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def _recorded(self):
+        paths = []
+        for i, _ in enumerate(self.clips, start=1):
+            p = os.path.join(self.tmp, "work", "clip-%d.mp4" % i)
+            with open(p, "wb") as fh:
+                fh.write(b"frame" * (100 * i))
+            paths.append(p)
+        return paths
+
+    def _publish(self, clips=None):
+        import json
+        target_clips = clips if clips is not None else self.clips
+        with mock.patch.object(recorder, "probe_duration", return_value=30.0):
+            self.r.persist_master(self.dir, target_clips, self._recorded(), self.meta, self.tick_rate)
+        timeline = os.path.join(self.dir, recorder.TIMELINE_NAME)
+        with open(timeline, encoding="utf-8") as fh:
+            return json.load(fh), timeline
+
+    def test_load_master_legacy_reuse_and_camera_mode_invalidation(self):
+        import json
+        timeline, path = self._publish()
+        self.assertEqual(timeline["clips"][0]["camera_mode"], "hero_chase")
+
+        # 1. Legacy timeline.json (no camera_mode or camera key) stays 100% reusable for hero_chase clips
+        legacy = json.loads(json.dumps(timeline))
+        for c in legacy["clips"]:
+            c.pop("camera_mode", None)
+            c.pop("camera", None)
+        with open(path, "w", encoding="utf-8") as fh:
+            json.dump(legacy, fh)
+        self.assertIsNotNone(self.r.load_master(self.dir, self.clips))
+
+        # 2. Upgrading a clip to player_view MUST invalidate the legacy hero_chase master tape
+        upgraded = [
+            Clip(
+                id=self.clips[0].id, label=self.clips[0].label,
+                start_tick=self.clips[0].start_tick, end_tick=self.clips[0].end_tick,
+                start_sec=self.clips[0].start_sec, end_sec=self.clips[0].end_sec,
+                type=self.clips[0].type, score=self.clips[0].score,
+                tags=("long_range",), camera_mode="player_view",
+                camera={"mode": "player_view", "reason": "rule:skillshot_long_range"},
+            ),
+            self.clips[1],
+        ]
+        self.assertIsNone(self.r.load_master(self.dir, upgraded))
+
+        # 3. Persisting player_view clips stores camera/camera_mode/tags and hits on reload,
+        #    while rejecting fallback back to hero_chase.
+        saved, _ = self._publish(upgraded)
+        self.assertEqual(saved["clips"][0]["camera_mode"], "player_view")
+        self.assertEqual(saved["clips"][0]["camera"]["mode"], "player_view")
+        self.assertEqual(saved["clips"][0]["tags"], ["long_range"])
+        self.assertIsNotNone(self.r.load_master(self.dir, upgraded))
+        self.assertIsNone(self.r.load_master(self.dir, self.clips))
+
+    def test_render_forwards_structured_peak_events_to_compose(self):
+        self._publish()
+        seen = {}
+
+        def fake_compose(clip_paths, labels, out_path, meta=None, **kw):
+            seen["clip_events"] = kw.get("clip_events")
+            with open(out_path, "wb") as fh:
+                fh.write(b"mp4")
+            return out_path
+
+        self.r.compose = fake_compose  # type: ignore[method-assign]
+        self.r._launch_dota = lambda *a, **k: self.fail("must reuse master")
+        payload = {
+            **HIGHLIGHTS,
+            "clips": [
+                {
+                    **HIGHLIGHTS["clips"][0],
+                    "key_events": [
+                        {"sec": 1510.0, "type": "low_hp", "role": "setup", "weight": 0.5},
+                        {"sec": 1515.5, "type": "kill", "role": "climax", "weight": 2.0},
+                    ],
+                },
+                HIGHLIGHTS["clips"][1],
+            ],
+        }
+        with mock.patch.object(recorder, "probe_duration", return_value=30.0):
+            self.r.render(payload, "/tmp/x.dem", "jobpeaks")
+        self.assertEqual(len(seen["clip_events"]), 2)
+        self.assertEqual(seen["clip_events"][0][0]["offset"], 10.0)
+        self.assertEqual(seen["clip_events"][0][0]["role"], "setup")
+        self.assertEqual(seen["clip_events"][0][1]["offset"], 15.5)
+        self.assertEqual(seen["clip_events"][0][1]["role"], "climax")
+        self.assertEqual(seen["clip_events"][0][1]["weight"], 2.0)
 
 
 if __name__ == "__main__":

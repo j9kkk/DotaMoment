@@ -307,6 +307,7 @@
               </view>
               <text class="text-accent match-meta">{{item.selected ? '✓ 已选' : '未选'}}</text>
             </view>
+            <view wx:if="{{item.summary}}" class="preview-clip-summary mt-8">{{item.summary}}</view>
             <view class="text-muted match-meta mt-8">时间段：{{item.rangeText}}</view>
           </view>
         </view>

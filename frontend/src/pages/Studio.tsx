@@ -923,7 +923,10 @@ export function Studio() {
   };
 
   const isGuestLocked = auth.auth_enabled && !auth.authenticated;
-  const secondaryOptions = templates.filter((t) => t.id !== templateId);
+  const secondaryOptions = useMemo(
+    () => templates.filter((t) => t.id !== templateId),
+    [templates, templateId],
+  );
   const activeCount = useMemo(
     () => jobs.filter((j) => ACTIVE_JOB_STATUSES.has(j.status)).length,
     [jobs],

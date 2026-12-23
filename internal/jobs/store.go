@@ -63,9 +63,13 @@ var ErrJobNotCancellable = errors.New("job cannot be cancelled")
 
 // CustomClipReq 是用户手动指定的回放时间段（游戏内秒数）。
 type CustomClipReq struct {
-	StartSec float64 `json:"start_sec"`
-	EndSec   float64 `json:"end_sec"`
-	Label    string  `json:"label,omitempty"`
+	StartSec float64              `json:"start_sec"`
+	EndSec   float64              `json:"end_sec"`
+	Label    string               `json:"label,omitempty"`
+	Type     string               `json:"type,omitempty"`
+	Tags     []string             `json:"tags,omitempty"`
+	Camera   *analyzer.CameraPlan `json:"camera,omitempty"`
+	Summary  string               `json:"summary,omitempty"`
 }
 
 // RenderOptions 是任务级渲染选项，持久化到 jobs.options_json。
@@ -106,10 +110,22 @@ func (o *RenderOptions) Normalize() *RenderOptions {
 	if len(o.CustomClips) > 0 {
 		out.CustomClips = make([]CustomClipReq, len(o.CustomClips))
 		for i, c := range o.CustomClips {
+			var tags []string
+			if len(c.Tags) > 0 {
+				for _, t := range c.Tags {
+					if trimmed := strings.TrimSpace(t); trimmed != "" {
+						tags = append(tags, trimmed)
+					}
+				}
+			}
 			out.CustomClips[i] = CustomClipReq{
 				StartSec: c.StartSec,
 				EndSec:   c.EndSec,
 				Label:    strings.TrimSpace(c.Label),
+				Type:     strings.TrimSpace(c.Type),
+				Tags:     tags,
+				Camera:   cloneCameraPlan(c.Camera),
+				Summary:  strings.TrimSpace(c.Summary),
 			}
 		}
 		out.ClipSource = strings.TrimSpace(o.ClipSource)
@@ -171,7 +187,67 @@ func (o *RenderOptions) Equal(other *RenderOptions) bool {
 		return false
 	}
 	for i := range a.CustomClips {
-		if a.CustomClips[i] != b.CustomClips[i] {
+		if !customClipReqEqual(a.CustomClips[i], b.CustomClips[i]) {
+			return false
+		}
+	}
+	return true
+}
+
+func cloneCameraPlan(p *analyzer.CameraPlan) *analyzer.CameraPlan {
+	if p == nil {
+		return nil
+	}
+	cp := &analyzer.CameraPlan{
+		Mode:   p.Mode,
+		Reason: strings.TrimSpace(p.Reason),
+	}
+	if len(p.Cues) > 0 {
+		cp.Cues = make([]analyzer.CameraCue, len(p.Cues))
+		for i, cue := range p.Cues {
+			c := cue
+			if cue.SubjectSlot != nil {
+				v := *cue.SubjectSlot
+				c.SubjectSlot = &v
+			}
+			cp.Cues[i] = c
+		}
+	}
+	return cp
+}
+
+func customClipReqEqual(a, b CustomClipReq) bool {
+	if a.StartSec != b.StartSec || a.EndSec != b.EndSec ||
+		a.Label != b.Label || a.Type != b.Type || a.Summary != b.Summary {
+		return false
+	}
+	if len(a.Tags) != len(b.Tags) {
+		return false
+	}
+	for i := range a.Tags {
+		if a.Tags[i] != b.Tags[i] {
+			return false
+		}
+	}
+	return cameraPlanEqual(a.Camera, b.Camera)
+}
+
+func cameraPlanEqual(a, b *analyzer.CameraPlan) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	if a.Mode != b.Mode || a.Reason != b.Reason || len(a.Cues) != len(b.Cues) {
+		return false
+	}
+	for i := range a.Cues {
+		ca, cb := a.Cues[i], b.Cues[i]
+		if ca.AtSec != cb.AtSec || ca.Mode != cb.Mode || ca.ShoulderView != cb.ShoulderView {
+			return false
+		}
+		if (ca.SubjectSlot == nil) != (cb.SubjectSlot == nil) {
+			return false
+		}
+		if ca.SubjectSlot != nil && *ca.SubjectSlot != *cb.SubjectSlot {
 			return false
 		}
 	}

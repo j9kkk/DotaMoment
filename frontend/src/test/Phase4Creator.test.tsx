@@ -2,11 +2,18 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/rea
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { HighlightPreviewModal } from '../components/HighlightPreviewModal';
 import { AuthProvider } from '../context/AuthContext';
 import { Jobs } from '../pages/Jobs';
 import { Settings } from '../pages/Settings';
 import { Studio } from '../pages/Studio';
-import { CLIP_TYPE_LABEL_CN, clipLabelCN } from '../utils/format';
+import {
+  CLIP_TYPE_LABEL_CN,
+  cameraReasonCN,
+  clipLabelCN,
+  clipTagCN,
+  formatKeyEventCN,
+} from '../utils/format';
 
 function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
@@ -84,11 +91,17 @@ afterEach(() => {
 });
 
 describe('Phase 4 Creator Suite (React Web)', () => {
-  it('maps all 12 clip types and labels to Chinese consistently', () => {
-    expect(Object.keys(CLIP_TYPE_LABEL_CN)).toHaveLength(12);
+  it('maps all 18 clip types and labels to Chinese consistently', () => {
+    expect(Object.keys(CLIP_TYPE_LABEL_CN)).toHaveLength(18);
     expect(clipLabelCN('buyback_turnaround', 'BUYBACK TURNAROUND')).toBe('买活反杀');
     expect(clipLabelCN('roshan_wipe', 'ROSHAN WIPE')).toBe('肉山团灭');
     expect(clipLabelCN('clutch_kill', 'CLUTCH KILL')).toBe('残血反杀');
+    expect(clipLabelCN('skillshot_kill', 'SKILLSHOT KILL')).toBe('预判狙杀');
+    expect(clipLabelCN('big_ultimate', 'BIG ULTIMATE')).toBe('完美团控');
+    expect(clipLabelCN('clutch_save', 'CLUTCH SAVE')).toBe('极限救人');
+    expect(clipLabelCN('solo_outplay', 'SOLO OUTPLAY')).toBe('以少打多');
+    expect(clipLabelCN('burst_delete', 'BURST DELETE')).toBe('瞬间秒杀');
+    expect(clipLabelCN('skirmish', 'SKIRMISH')).toBe('连续收割');
     expect(clipLabelCN('rampage')).toBe('五杀暴走');
     expect(clipLabelCN('ultra_kill')).toBe('四杀狂飙');
     expect(clipLabelCN('triple_kill')).toBe('三杀收割');
@@ -425,7 +438,12 @@ describe('Phase 4 Creator Suite (React Web)', () => {
     });
     expect(createJobCalls[0].clip_source).toBe('preview');
     expect(createJobCalls[0].custom_clips).toEqual([
-      { start_sec: 1200, end_sec: 1241.5, label: 'BUYBACK TURNAROUND' },
+      {
+        start_sec: 1200,
+        end_sec: 1241.5,
+        label: 'BUYBACK TURNAROUND',
+        type: 'buyback_turnaround',
+      },
     ]);
 
     // 2. 应用创作者预设 -> 自动开启横竖屏双出并调用 /api/jobs/batch/estimate
@@ -736,5 +754,159 @@ describe('Phase 4 Creator Suite (React Web)', () => {
 
     await user.click(within(modalEligible).getByLabelText('仅工程时间轴（轻量）'));
     expect(dlLink.getAttribute('href')).toBe('/api/jobs/job_kit_1/jianying-draft?mode=meta');
+  });
+
+  it('renders rich preview summaries, translated tags, Chinese key events with climax highlight, camera tooltip, and preserves clip metadata on submit', async () => {
+    const user = userEvent.setup();
+    const onSubmitSelected = vi.fn().mockResolvedValue(undefined);
+
+    // Unit checks on tag & event translators
+    expect(clipTagCN('first_blood')).toBe('一血');
+    expect(clipTagCN('blink_read')).toBe('预判位移');
+    expect(clipTagCN('fog_blind')).toBe('迷雾盲杀');
+    expect(clipTagCN('long_range')).toBe('超远狙杀');
+    expect(clipTagCN('underleveled')).toBe('越级反杀');
+    expect(clipTagCN('skirmish')).toBe('连续收割');
+    expect(clipTagCN('skillshot')).toBeNull();
+    expect(clipTagCN('multikill')).toBeNull();
+    expect(clipTagCN('solo_kill')).toBeNull();
+    expect(clipTagCN('roshan_wipe', '肉山团灭')).toBeNull();
+
+    expect(
+      formatKeyEventCN({ sec: 120, type: 'kill', target: 'npc_dota_hero_lion', desc: '超远天火狙杀莱恩' }),
+    ).toBe('超远天火狙杀莱恩');
+    expect(formatKeyEventCN({ sec: 120, type: 'kill', target: 'npc_dota_hero_lion' })).toBe('击杀莱恩');
+    expect(formatKeyEventCN({ sec: 125, type: 'low_hp' })).toBe('残血');
+    expect(cameraReasonCN('rule:skillshot_long_range')).toBe('超远/预判狙杀自动切换第一视角');
+
+    render(
+      <HighlightPreviewModal
+        open
+        matchId={9096739298}
+        steam32Id={172287252}
+        loading={false}
+        error=""
+        dualExport={false}
+        submitting={false}
+        onClose={vi.fn()}
+        onRefresh={vi.fn()}
+        onSubmitSelected={onSubmitSelected}
+        preview={{
+          match_id: 9096739298,
+          steam32_id: 172287252,
+          hero_name: 'npc_dota_hero_invoker',
+          hero_cn: '祈求者',
+          kills: 13,
+          deaths: 6,
+          assists: 14,
+          win: true,
+          match_duration_sec: 2300,
+          has_master_tape: false,
+          cached: false,
+          clips: [
+            {
+              id: 'clip-1',
+              type: 'skillshot_kill',
+              label: 'SKILLSHOT KILL',
+              label_cn: '预判狙杀',
+              start_tick: 1000,
+              end_tick: 1500,
+              start_sec: 300,
+              end_sec: 318,
+              score: 78,
+              summary: '超远天火盲视野预判击杀莱恩，精准拿下全场一血',
+              tags: ['first_blood', 'long_range', 'fog_blind', 'blink_read', 'skillshot', 'mid_range'],
+              camera: {
+                mode: 'player_view',
+                reason: 'rule:skillshot_long_range',
+              },
+              key_events: [
+                { sec: 305, type: 'cast', role: 'setup', desc: '视野外预判施放阳炎冲击' },
+                { sec: 309, type: 'kill', role: 'climax', target: 'npc_dota_hero_lion', desc: '天火精准击杀莱恩' },
+              ],
+            },
+            {
+              id: 'clip-2',
+              type: 'skirmish',
+              label: 'SKIRMISH',
+              label_cn: '连续收割',
+              start_tick: 4000,
+              end_tick: 4700,
+              start_sec: 900,
+              end_sec: 924,
+              score: 64,
+              // Legacy cached preview without summary & without ev.desc
+              tags: ['skirmish', 'underleveled', 'multikill'],
+              key_events: [{ sec: 908, type: 'kill', role: 'climax', target: 'npc_dota_hero_nevermore' }],
+            },
+          ],
+        }}
+      />,
+    );
+
+    // 1. Summary blocks (backend summary + synthesized legacy fallback)
+    expect(screen.getByTestId('preview-clip-summary-clip-1')).toHaveTextContent(
+      '超远天火盲视野预判击杀莱恩，精准拿下全场一血',
+    );
+    expect(screen.getByTestId('preview-clip-summary-clip-2')).toHaveTextContent('越级反杀：击杀影魔');
+
+    // 2. Tags: noisy internal tags filtered, max 4 unique tags, duplicates of labelCn skipped
+    const tags1 = screen.getByTestId('preview-clip-tags-clip-1');
+    expect(tags1).toHaveTextContent('一血');
+    expect(tags1).toHaveTextContent('超远狙杀');
+    expect(tags1).toHaveTextContent('迷雾盲杀');
+    expect(tags1).toHaveTextContent('预判位移');
+    expect(tags1).not.toHaveTextContent('skillshot');
+    expect(tags1).not.toHaveTextContent('远距命中'); // capped at 4
+
+    const tags2 = screen.getByTestId('preview-clip-tags-clip-2');
+    expect(tags2).toHaveTextContent('越级反杀');
+    expect(tags2).not.toHaveTextContent('连续收割'); // duplicate of main labelCn
+    expect(tags2).not.toHaveTextContent('multikill');
+
+    // 3. Key events use Chinese desc/fallback (never raw "kill") and climax is styled
+    const clip1Card = screen.getByTestId('preview-clip-clip-1');
+    expect(clip1Card).toHaveTextContent('5:05 视野外预判施放阳炎冲击');
+    expect(clip1Card).toHaveTextContent('5:09 天火精准击杀莱恩');
+    const climaxChip = within(clip1Card).getByText('天火精准击杀莱恩').closest('span.preview-event-chip');
+    expect(climaxChip).toHaveClass('climax');
+
+    const clip2Card = screen.getByTestId('preview-clip-clip-2');
+    expect(clip2Card).toHaveTextContent('15:08 击杀影魔');
+    expect(clip2Card.textContent).not.toMatch(/15:08\s+kill\b/i);
+
+    // 4. Camera tooltip & timeline segment tooltip include summary
+    expect(screen.getByTestId('preview-camera-clip-1')).toHaveAttribute(
+      'title',
+      '超远/预判狙杀自动切换第一视角',
+    );
+    const tlButtons = screen
+      .getByTestId('highlight-preview-modal')
+      .querySelectorAll('button[title*="超远天火盲视野预判击杀莱恩"]');
+    expect(tlButtons.length).toBe(1);
+
+    // 5. Submit preserves type, tags, camera, summary on CustomClipReq
+    await user.click(screen.getByRole('button', { name: /按所选片段出片/ }));
+    await waitFor(() => {
+      expect(onSubmitSelected).toHaveBeenCalledTimes(1);
+    });
+    expect(onSubmitSelected).toHaveBeenCalledWith([
+      {
+        start_sec: 300,
+        end_sec: 318,
+        label: 'SKILLSHOT KILL',
+        type: 'skillshot_kill',
+        tags: ['first_blood', 'long_range', 'fog_blind', 'blink_read', 'skillshot', 'mid_range'],
+        camera: { mode: 'player_view', reason: 'rule:skillshot_long_range' },
+        summary: '超远天火盲视野预判击杀莱恩，精准拿下全场一血',
+      },
+      {
+        start_sec: 900,
+        end_sec: 924,
+        label: 'SKIRMISH',
+        type: 'skirmish',
+        tags: ['skirmish', 'underleveled', 'multikill'],
+      },
+    ]);
   });
 });

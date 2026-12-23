@@ -2548,6 +2548,10 @@ func toAnalyzerCustomClips(customClips []CustomClipReq) []analyzer.CustomClipInp
 			StartSec: cc.StartSec,
 			EndSec:   cc.EndSec,
 			Label:    cc.Label,
+			Type:     cc.Type,
+			Tags:     cc.Tags,
+			Camera:   cc.Camera,
+			Summary:  cc.Summary,
 		}
 	}
 	return out

@@ -187,8 +187,16 @@ type Chain struct {
 // deathSecs 为该玩家的死亡时刻：Dota 的连杀计数器在击杀者自己死亡时清零，
 // 因此两次击杀之间若穿插了击杀者死亡，则重新起链（复生/买活同理）。
 func KillChains(killSecs []float64, deathSecs []float64) []Chain {
+	return KillChainsWithWindow(killSecs, deathSecs, KillWindow)
+}
+
+// KillChainsWithWindow 按自定义窗口 windowSec（秒）将击杀时刻切成连杀链，死亡重置链。
+func KillChainsWithWindow(killSecs []float64, deathSecs []float64, windowSec float64) []Chain {
 	if len(killSecs) == 0 {
 		return nil
+	}
+	if windowSec <= 0 {
+		windowSec = KillWindow
 	}
 	times := make([]float64, len(killSecs))
 	copy(times, killSecs)
@@ -206,7 +214,7 @@ func KillChains(killSecs []float64, deathSecs []float64) []Chain {
 	chains := make([]Chain, 0, len(times))
 	cur := Chain{StartSec: times[0], EndSec: times[0], Count: 1}
 	for _, t := range times[1:] {
-		if t-cur.EndSec > KillWindow || diedBetween(cur.EndSec, t) {
+		if t-cur.EndSec > windowSec || diedBetween(cur.EndSec, t) {
 			chains = append(chains, cur)
 			cur = Chain{StartSec: t, EndSec: t, Count: 1}
 			continue
@@ -395,46 +403,6 @@ func GodlikeEvents(killSecs, deathSecs []float64, engineStreaks, shutdowns []Kil
 
 	sort.SliceStable(events, func(i, j int) bool { return events[i].StartSec < events[j].StartSec })
 	return events
-}
-
-// ClipLabelCN 将高光类型（如 "buyback_turnaround"）或英文标签（如 "BUYBACK TURNAROUND"）
-// 映射为统一的中文高光短标题。空串回退 "高光时刻"，未知非空字符串原样返回以保留自定义标题。
-func ClipLabelCN(clipTypeOrLabel string) string {
-	raw := strings.TrimSpace(clipTypeOrLabel)
-	if raw == "" {
-		return "高光时刻"
-	}
-	norm := strings.Join(strings.Fields(strings.ReplaceAll(strings.ToUpper(raw), "_", " ")), " ")
-	switch norm {
-	case "RAMPAGE":
-		return "五杀暴走"
-	case "ULTRA KILL":
-		return "四杀狂飙"
-	case "TRIPLE KILL":
-		return "三杀收割"
-	case "DOUBLE KILL":
-		return "双杀斩获"
-	case "AEGIS SNATCH":
-		return "极限抢盾"
-	case "GODLIKE":
-		return "超越神杀"
-	case "TEAMFIGHT":
-		return "高能团战"
-	case "HERO KILL", "SOLO KILL":
-		return "精准单杀"
-	case "BUYBACK TURNAROUND":
-		return "买活反杀"
-	case "ROSHAN WIPE":
-		return "肉山团灭"
-	case "CLUTCH KILL":
-		return "残血反杀"
-	case "CUSTOM", "CUSTOM CLIP":
-		return "自定义高光"
-	case "HIGHLIGHT":
-		return "天秀高光"
-	default:
-		return raw
-	}
 }
 
 // dedupSortedSecs 将时间戳副本排序并按 tol（秒）去重。
@@ -910,19 +878,34 @@ func BuildCustomClips(inputs []CustomClipInput, tickRate float64, gameStartTick 
 		if label == "" {
 			label = LabelCustom
 		}
+		typ := strings.TrimSpace(in.Type)
+		if typ == "" {
+			typ = TypeCustom
+		}
+		var cam *CameraPlan
+		if in.Camera != nil {
+			cp := *in.Camera
+			if len(in.Camera.Cues) > 0 {
+				cp.Cues = append([]CameraCue(nil), in.Camera.Cues...)
+			}
+			cam = &cp
+		}
 		startTick := SecToTick(start, tickRate, gameStartTick)
 		endTick := SecToTick(in.EndSec, tickRate, gameStartTick)
 		if endTick <= startTick {
 			endTick = startTick + 1
 		}
 		clips = append(clips, Clip{
-			Type:      TypeCustom,
+			Type:      typ,
 			Label:     label,
+			Summary:   strings.TrimSpace(in.Summary),
 			StartTick: startTick,
 			EndTick:   endTick,
 			StartSec:  TickToSec(startTick, tickRate, gameStartTick),
 			EndSec:    TickToSec(endTick, tickRate, gameStartTick),
 			Score:     100,
+			Tags:      dedupStrings(in.Tags),
+			Camera:    cam,
 		})
 	}
 	sort.SliceStable(clips, func(i, j int) bool { return clips[i].StartTick < clips[j].StartTick })

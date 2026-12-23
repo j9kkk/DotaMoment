@@ -48,16 +48,19 @@ func PreviewTimeoutFromEnv() time.Duration {
 
 // PreviewClip 是 POST /api/matches/{match_id}/preview 返回的单条候选高光片段。
 type PreviewClip struct {
-	ID        string              `json:"id"`
-	Type      string              `json:"type"`
-	Label     string              `json:"label"`
-	LabelCN   string              `json:"label_cn"`
-	StartTick uint32              `json:"start_tick"`
-	EndTick   uint32              `json:"end_tick"`
-	StartSec  float64             `json:"start_sec"`
-	EndSec    float64             `json:"end_sec"`
-	Score     int                 `json:"score"`
-	KeyEvents []analyzer.KeyEvent `json:"key_events,omitempty"`
+	ID        string               `json:"id"`
+	Type      string               `json:"type"`
+	Label     string               `json:"label"`
+	LabelCN   string               `json:"label_cn"`
+	Summary   string               `json:"summary,omitempty"`
+	StartTick uint32               `json:"start_tick"`
+	EndTick   uint32               `json:"end_tick"`
+	StartSec  float64              `json:"start_sec"`
+	EndSec    float64              `json:"end_sec"`
+	Score     int                  `json:"score"`
+	KeyEvents []analyzer.KeyEvent  `json:"key_events,omitempty"`
+	Tags      []string             `json:"tags,omitempty"`
+	Camera    *analyzer.CameraPlan `json:"camera,omitempty"`
 }
 
 // PreviewResponse 是 POST /api/matches/{match_id}/preview 的冻结响应结构。
@@ -225,12 +228,15 @@ func (s *Server) buildPreviewResponse(matchID, steam32ID int64, h *analyzer.High
 			Type:      c.Type,
 			Label:     c.Label,
 			LabelCN:   labelCN,
+			Summary:   c.Summary,
 			StartTick: c.StartTick,
 			EndTick:   c.EndTick,
 			StartSec:  c.StartSec,
 			EndSec:    c.EndSec,
 			Score:     c.Score,
 			KeyEvents: c.KeyEvents,
+			Tags:      c.Tags,
+			Camera:    c.Camera,
 		})
 	}
 	return PreviewResponse{

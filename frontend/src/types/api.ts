@@ -314,7 +314,7 @@ export interface Highlights {
   clips: Clip[];
 }
 
-export type JobStatus = 'analyzing' | 'ready_to_render' | 'rendering' | 'done' | 'failed';
+export type JobStatus = 'analyzing' | 'ready_to_render' | 'rendering' | 'done' | 'failed' | 'cancelled';
 export type BillingState = 'none' | 'guest_quota' | 'sub_quota' | 'frozen' | 'settled' | 'refunded';
 
 export interface Job {

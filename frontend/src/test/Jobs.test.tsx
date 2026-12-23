@@ -2,6 +2,7 @@ import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
 import { describe, expect, it, vi } from 'vitest';
+import { BgmPicker } from '../components/BgmPicker';
 import { AuthProvider } from '../context/AuthContext';
 import { Jobs } from '../pages/Jobs';
 
@@ -157,11 +158,272 @@ describe('Jobs page', () => {
     });
     expect(screen.getByTestId('notice-bar')).toHaveTextContent('已复制分享链接');
 
-    // 点击删除按钮
-    await user.click(screen.getByRole('button', { name: '删除' }));
+    // 点击删除按钮 -> 弹出彻底删除二次确认弹框（不支持找回），确认前不发 DELETE
+    await user.click(screen.getByTestId('delete-job-btn'));
+    expect(deletedJobId).toBe('');
+    expect(screen.getByTestId('delete-confirm-modal')).toHaveTextContent('不支持找回');
+    await user.click(screen.getByTestId('confirm-delete-job-btn'));
     await waitFor(() => {
       expect(deletedJobId).toBe('job_done_1');
-      expect(screen.getByTestId('notice-bar')).toHaveTextContent('已删除任务 job_done_1');
+      expect(screen.getByTestId('notice-bar')).toHaveTextContent('已彻底删除任务 job_done_1');
     });
+  });
+
+  it('requires two-step confirmation for re-render with live cost estimate and supports cancelling active jobs', async () => {
+    const user = userEvent.setup();
+    let cancelledJobId = '';
+    let submittedCreateBody: Record<string, unknown> | null = null;
+    let estimateCalls = 0;
+
+    const doneJob = {
+      job_id: 'job_done_2',
+      match_id: 8000002222,
+      steam32_id: 170896543,
+      template_id: 'cinema-combat-16x9',
+      priority: 5,
+      queue_position: 0,
+      status: 'done',
+      stage: 'rendered',
+      progress: 100,
+      video_url: '/api/jobs/job_done_2/video',
+      highlights: {
+        match_id: 8000002222,
+        steam32_id: 170896543,
+        player_slot: 0,
+        hero_name: 'npc_dota_hero_invoker',
+        hero_cn: '祈求者',
+        kills: 15,
+        deaths: 2,
+        assists: 10,
+        win: true,
+        tick_rate: 30,
+        replay_url: '',
+        clips: [],
+      },
+      created_at: '2026-12-23T12:00:00Z',
+      updated_at: '2026-12-23T12:05:00Z',
+    };
+
+    const renderingJob = {
+      job_id: 'job_active_1',
+      match_id: 8000003333,
+      steam32_id: 170896543,
+      template_id: 'cinema-combat-16x9',
+      priority: 5,
+      queue_position: 0,
+      status: 'rendering',
+      stage: 'recording_clip',
+      progress: 42,
+      highlights: {
+        match_id: 8000003333,
+        steam32_id: 170896543,
+        player_slot: 0,
+        hero_name: 'npc_dota_hero_antimage',
+        hero_cn: '敌法师',
+        kills: 12,
+        deaths: 1,
+        assists: 8,
+        win: true,
+        tick_rate: 30,
+        replay_url: '',
+        clips: [],
+      },
+      created_at: '2026-12-23T12:10:00Z',
+      updated_at: '2026-12-23T12:11:00Z',
+    };
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      const method = (init?.method || 'GET').toUpperCase();
+
+      if (url === '/api/auth/me') {
+        return jsonResponse({
+          auth_enabled: true,
+          authenticated: true,
+          is_guest: false,
+          guest_id: '',
+          user: {
+            user_id: 'u_alice',
+            role: 'user',
+            nickname: 'Alice',
+            steam32_id: 170896543,
+            referral_code: 'ABCD2345',
+            status: 'active',
+            created_at: '2026-12-19T10:00:00Z',
+            updated_at: '2026-12-19T10:00:00Z',
+          },
+          balance: 40,
+          frozen: 0,
+          subscription: null,
+          guest_quota: { day: '2026-12-23', used: 0, limit: 2, remaining: 2 },
+          features: {
+            dev_login_enabled: true,
+            wechat_web_enabled: false,
+            wechat_mp_enabled: false,
+            payment_provider: 'sandbox',
+          },
+        });
+      }
+
+      if (url === '/api/templates') {
+        return jsonResponse({
+          default_template_id: 'cinema-combat-16x9',
+          templates: [
+            {
+              id: 'cinema-combat-16x9',
+              name: '电影级战斗混剪 (16:9)',
+              description: '',
+              aspect: '16:9',
+              width: 1920,
+              height: 1080,
+              fps: 60,
+              is_default: true,
+            },
+            {
+              id: 'combat-rush-9x16',
+              name: '极速高能战斗剪辑 (9:16)',
+              description: '',
+              aspect: '9:16',
+              width: 1080,
+              height: 1920,
+              fps: 60,
+              is_default: false,
+            },
+          ],
+        });
+      }
+
+      if (url === '/api/billing/estimate' && method === 'POST') {
+        estimateCalls += 1;
+        return jsonResponse({
+          allowed: true,
+          plan_used: 'payg',
+          billing_mode: 'credits',
+          cost_credits: 3,
+          has_master_tape: true,
+          available_credits: 40,
+          sub_quota_remaining: 0,
+          guest_remaining: 2,
+        });
+      }
+
+      if (url === '/api/jobs' && method === 'POST') {
+        submittedCreateBody = JSON.parse(String(init?.body || '{}'));
+        return jsonResponse({
+          ...doneJob,
+          job_id: 'job_rerender_new',
+          template_id: String(submittedCreateBody?.template_id || 'combat-rush-9x16'),
+          status: 'analyzing',
+        });
+      }
+
+      if (url === '/api/jobs/job_active_1/cancel' && method === 'POST') {
+        cancelledJobId = 'job_active_1';
+        return jsonResponse({
+          ...renderingJob,
+          status: 'cancelled',
+          stage: 'cancelled',
+          cost_credits: 0,
+          billing_state: 'refunded',
+        });
+      }
+
+      if (url.startsWith('/api/jobs?')) {
+        return jsonResponse([
+          cancelledJobId
+            ? { ...renderingJob, status: 'cancelled', stage: 'cancelled', cost_credits: 0 }
+            : renderingJob,
+          doneJob,
+        ]);
+      }
+
+      return jsonResponse({});
+    });
+
+    render(
+      <MemoryRouter initialEntries={['/jobs']}>
+        <AuthProvider>
+          <Jobs />
+        </AuthProvider>
+      </MemoryRouter>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId('open-rerender-btn')).toBeInTheDocument();
+      expect(screen.getByTestId('cancel-job-btn')).toBeInTheDocument();
+    });
+
+    // 1. 点击“换模板重剪” -> 打开二次确认弹窗，尚未提交 POST /api/jobs
+    await user.click(screen.getByTestId('open-rerender-btn'));
+    await waitFor(() => {
+      expect(screen.getByTestId('rerender-confirm-modal')).toBeInTheDocument();
+      expect(screen.getByTestId('rerender-cost-summary')).toHaveTextContent('预计消耗 3 积分');
+      expect(screen.getByTestId('rerender-cost-summary')).toHaveTextContent('已命中母带');
+    });
+    expect(estimateCalls).toBeGreaterThanOrEqual(1);
+    expect(submittedCreateBody).toBeNull();
+
+    // 确认提交后才发起 POST /api/jobs
+    await user.click(screen.getByRole('button', { name: '确认换模板重剪' }));
+    await waitFor(() => {
+      expect(submittedCreateBody).toMatchObject({
+        match_id: 8000002222,
+        template_id: 'combat-rush-9x16',
+      });
+    });
+
+    // 2. 点击进行中任务的“终止任务” -> 需要二次确认“确认终止”
+    await user.click(screen.getByTestId('cancel-job-btn'));
+    expect(cancelledJobId).toBe('');
+    await user.click(screen.getByTestId('confirm-cancel-job-btn'));
+    await waitFor(() => {
+      expect(cancelledJobId).toBe('job_active_1');
+      expect(screen.getByTestId('notice-bar')).toHaveTextContent('未计入消耗');
+    });
+  });
+
+  it('BgmPicker allows selecting BGM and toggling audio preview', async () => {
+    const user = userEvent.setup();
+    const playSpy = vi.fn().mockResolvedValue(undefined);
+    const pauseSpy = vi.fn();
+    const constructedUrls: string[] = [];
+
+    class FakeAudio {
+      src: string;
+      volume = 1;
+      currentTime = 0;
+      duration = 60;
+      ontimeupdate: (() => void) | null = null;
+      onended: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      constructor(url: string) {
+        this.src = url;
+        constructedUrls.push(url);
+      }
+      play = playSpy;
+      pause = pauseSpy;
+    }
+
+    vi.stubGlobal('Audio', FakeAudio);
+    const onChange = vi.fn();
+
+    render(
+      <BgmPicker value="" selectedTemplateId="cinema-combat-16x9" onChange={onChange} />,
+    );
+
+    // 点击“试听 史诗电竞”
+    await user.click(screen.getByRole('button', { name: '试听 史诗电竞' }));
+    expect(constructedUrls).toContain('/api/assets/bgm/epic.mp3');
+    expect(playSpy).toHaveBeenCalledTimes(1);
+
+    // 再次点击停止试听
+    await user.click(screen.getByRole('button', { name: '暂停试听 史诗电竞' }));
+    expect(pauseSpy).toHaveBeenCalled();
+
+    // 选择“电音高燃”
+    await user.click(screen.getByRole('button', { name: /^电音高燃/ }));
+    expect(onChange).toHaveBeenCalledWith('edm');
+
+    vi.unstubAllGlobals();
   });
 });

@@ -144,16 +144,19 @@ var allHeroes = []heroEntry{
 }
 
 var (
-	heroCNByNPC map[string]string
-	heroCNByID  map[int]string
+	heroCNByNPC  map[string]string
+	heroCNByID   map[int]string
+	heroSlugByID map[int]string
 )
 
 func init() {
 	heroCNByNPC = make(map[string]string, len(allHeroes))
 	heroCNByID = make(map[int]string, len(allHeroes))
+	heroSlugByID = make(map[int]string, len(allHeroes))
 	for _, h := range allHeroes {
 		heroCNByNPC[h.npc] = h.cn
 		heroCNByID[h.id] = h.cn
+		heroSlugByID[h.id] = strings.TrimPrefix(h.npc, "npc_dota_hero_")
 	}
 }
 
@@ -185,4 +188,18 @@ func HeroCNName(npcName string) string {
 // HeroIDToCN 将标准 Valve/OpenDota hero_id 映射为简体中文英雄名，未知时返回空串。
 func HeroIDToCN(heroID int) string {
 	return heroCNByID[heroID]
+}
+
+// HeroIDToSlug 将 hero_id 映射为肖像素材文件名 slug（如 11 -> nevermore），未知时返回空串。
+func HeroIDToSlug(heroID int) string {
+	return heroSlugByID[heroID]
+}
+
+// HeroNPCToSlug 将 npc_dota_hero_xxx 转为 slug（如 nevermore）。
+func HeroNPCToSlug(npcName string) string {
+	key := strings.ToLower(strings.TrimSpace(npcName))
+	if key == "" {
+		return ""
+	}
+	return strings.TrimPrefix(key, "npc_dota_hero_")
 }

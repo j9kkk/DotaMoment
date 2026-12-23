@@ -125,8 +125,11 @@ func main() {
 		store.SetLifecycleHooks(jobs.NewBillingLifecycleHooks(authStore, billingStore))
 	}
 
-	// 启动监听前先收口上次进程遗留的在途任务，避免任务永久卡在 analyzing/rendering。
-	requeued, failed, err := store.RecoverInFlight()
+	// 启动监听前先收口上次进程遗留的在途任务：
+	// - analyzing（控制面进程内）立即收口并退款；
+	// - rendering（独立渲染容器）仅重置超过租约宽限期的失联任务，避免控制面热重启打断正在录屏/合成的节点。
+	reaperCfg := jobs.ReaperConfigFromEnv()
+	requeued, failed, err := store.RecoverInFlightWithGrace(reaperCfg.RenderLeaseTimeout)
 	if err != nil {
 		logger.Error("recover in-flight jobs failed", "error", err)
 		os.Exit(1)
@@ -437,7 +440,6 @@ func main() {
 	)
 
 	// 启动后台租约超时回收器 + Worker 离线巡检，随 ctx 取消优雅退出。
-	reaperCfg := jobs.ReaperConfigFromEnv()
 	reaper := jobs.NewReaper(store, reaperCfg)
 	reaper.SetFinishMutex(srv.FinishMutex())
 	reaper.SetWorkerRegistry(workers)
@@ -963,6 +965,7 @@ func (watcherIdentityAdapter) Caller(r *http.Request) watcher.CallerInfo {
 	return watcher.CallerInfo{
 		UserID:        id.User.ID,
 		Role:          id.User.Role,
+		Steam32ID:     id.User.Steam32ID,
 		Authenticated: true,
 	}
 }

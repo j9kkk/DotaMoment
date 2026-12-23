@@ -4,7 +4,9 @@ import { Navbar } from './components/Navbar';
 import { AuthProvider } from './context/AuthContext';
 import { Admin } from './pages/Admin';
 import { Billing } from './pages/Billing';
+import { Home } from './pages/Home';
 import { Jobs } from './pages/Jobs';
+import { Settings } from './pages/Settings';
 import { Share } from './pages/Share';
 import { Studio } from './pages/Studio';
 
@@ -16,10 +18,11 @@ function AppShell() {
     <>
       {!isSharePage && <Navbar />}
       <Routes>
-        <Route path="/" element={<Studio />} />
+        <Route path="/" element={<Home />} />
         <Route path="/studio" element={<Studio />} />
         <Route path="/jobs" element={<Jobs />} />
         <Route path="/billing" element={<Billing />} />
+        <Route path="/settings" element={<Settings />} />
         <Route path="/admin" element={<Admin />} />
         <Route path="/share/:id" element={<Share />} />
         <Route path="*" element={<Navigate to="/" replace />} />

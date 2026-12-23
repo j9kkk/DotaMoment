@@ -312,8 +312,8 @@ func TestWatchHandlersAuthSubscriptionCooldownAndLocalDefault(t *testing.T) {
 		t.Fatalf("expected 401 unauth GET /api/me/watch, got %d", rec401.Code)
 	}
 
-	// 2. Non-subscribed logged-in user: GET returns 200 eligible=false
-	curCaller = CallerInfo{UserID: "u_free", Role: "user", Authenticated: true}
+	// 2. Non-subscribed logged-in user (bound steam32): GET returns 200 eligible=false
+	curCaller = CallerInfo{UserID: "u_free", Role: "user", Steam32ID: 111222, Authenticated: true}
 	recGetFree := httptest.NewRecorder()
 	mux.ServeHTTP(recGetFree, httptest.NewRequest(http.MethodGet, "/api/me/watch", nil))
 	if recGetFree.Code != http.StatusOK {
@@ -357,9 +357,26 @@ func TestWatchHandlersAuthSubscriptionCooldownAndLocalDefault(t *testing.T) {
 		t.Fatalf("expected 200 disabling watch without sub, got %d body=%s", recPutDisable.Code, recPutDisable.Body.String())
 	}
 
-	// 5. Subscribed user check-now before configuring watch -> 400 WATCH_NOT_CONFIGURED
-	curCaller = CallerInfo{UserID: "u_pro", Role: "user", Authenticated: true}
+	// 4.5. Subscribed user WITHOUT bound steam32_id enabling watch -> 400 STEAM_BIND_REQUIRED
+	curCaller = CallerInfo{UserID: "u_pro", Role: "user", Steam32ID: 0, Authenticated: true}
 	ent.subs["u_pro"] = true
+	recNoSteam := httptest.NewRecorder()
+	mux.ServeHTTP(recNoSteam, httptest.NewRequest(
+		http.MethodPut,
+		"/api/me/watch",
+		strings.NewReader(`{"steam32_id":111222,"enabled":true,"min_kills":10}`),
+	))
+	if recNoSteam.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 STEAM_BIND_REQUIRED when steam32 unbound, got %d body=%s", recNoSteam.Code, recNoSteam.Body.String())
+	}
+	errResp = apiError{}
+	_ = json.Unmarshal(recNoSteam.Body.Bytes(), &errResp)
+	if errResp.Code != CodeSteamBindRequired {
+		t.Fatalf("expected code=%s, got %q", CodeSteamBindRequired, errResp.Code)
+	}
+
+	// 5. Subscribed user (bound steam32) check-now before configuring watch -> 400 WATCH_NOT_CONFIGURED
+	curCaller = CallerInfo{UserID: "u_pro", Role: "user", Steam32ID: 111222, Authenticated: true}
 	recNoCfg := httptest.NewRecorder()
 	mux.ServeHTTP(recNoCfg, httptest.NewRequest(http.MethodPost, "/api/me/watch/check-now", nil))
 	if recNoCfg.Code != http.StatusBadRequest {
@@ -415,14 +432,14 @@ func TestWatchHandlersAuthSubscriptionCooldownAndLocalDefault(t *testing.T) {
 	}
 
 	// 9. Cross-user dismiss -> 403 FORBIDDEN; owner dismiss -> 200 OK
-	curCaller = CallerInfo{UserID: "u_free", Role: "user", Authenticated: true}
+	curCaller = CallerInfo{UserID: "u_free", Role: "user", Steam32ID: 111222, Authenticated: true}
 	recDis403 := httptest.NewRecorder()
 	mux.ServeHTTP(recDis403, httptest.NewRequest(http.MethodPost, "/api/me/watch/alerts/"+strconv.FormatInt(alertID, 10)+"/dismiss", nil))
 	if recDis403.Code != http.StatusForbidden {
 		t.Fatalf("expected 403 cross-user dismiss, got %d", recDis403.Code)
 	}
 
-	curCaller = CallerInfo{UserID: "u_pro", Role: "user", Authenticated: true}
+	curCaller = CallerInfo{UserID: "u_pro", Role: "user", Steam32ID: 111222, Authenticated: true}
 	recDis200 := httptest.NewRecorder()
 	mux.ServeHTTP(recDis200, httptest.NewRequest(http.MethodPost, "/api/me/watch/alerts/"+strconv.FormatInt(alertID, 10)+"/dismiss", nil))
 	if recDis200.Code != http.StatusOK {

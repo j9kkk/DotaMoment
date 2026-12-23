@@ -22,6 +22,7 @@ const (
 	StatusRendered           = "rendered"
 	CodeSubscriptionRequired = "SUBSCRIPTION_REQUIRED"
 	CodeWatchNotConfigured   = "WATCH_NOT_CONFIGURED"
+	CodeSteamBindRequired    = "STEAM_BIND_REQUIRED"
 	CodeRateLimited          = "RATE_LIMITED"
 
 	defaultIntervalSec     = 300
@@ -41,6 +42,7 @@ var (
 type CallerInfo struct {
 	UserID        string
 	Role          string // "user" | "admin"
+	Steam32ID     int64
 	Authenticated bool
 }
 

@@ -1,21 +1,26 @@
+import { Film, Plus, RefreshCw } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { createJob, deleteJob, listJobs, listTemplates } from '../api/jobs';
+import { getBillingPlans } from '../api/billing';
+import { cancelJob, createJob, deleteJob, listJobs, listTemplates } from '../api/jobs';
 import { JobCard } from '../components/JobCard';
 import { PublishKitModal } from '../components/PublishKitModal';
+import { ReRenderModal } from '../components/ReRenderModal';
 import { useAuth } from '../context/AuthContext';
 import type { Job, Template } from '../types/api';
 import { ACTIVE_JOB_STATUSES, FALLBACK_TEMPLATE, statusText } from '../utils/format';
 
-type StatusFilter = 'all' | 'active' | 'done' | 'failed';
+type StatusFilter = 'all' | 'active' | 'done' | 'failed' | 'cancelled';
 
 export function Jobs() {
   const { auth, refreshAuth } = useAuth();
   const [jobs, setJobs] = useState<Job[]>([]);
   const [templates, setTemplates] = useState<Template[]>([FALLBACK_TEMPLATE]);
+  const [premiumTemplateIds, setPremiumTemplateIds] = useState<string[]>([]);
   const [filter, setFilter] = useState<StatusFilter>('all');
   const [loading, setLoading] = useState(true);
   const [publishKitJob, setPublishKitJob] = useState<Job | null>(null);
+  const [reRenderJob, setReRenderJob] = useState<Job | null>(null);
 
   // 严格分离 pollError 与 notice：轮询瞬断不会污染/覆盖用户操作通知，轮询恢复自动清空 pollError
   const [notice, setNotice] = useState('');
@@ -37,6 +42,15 @@ export function Jobs() {
       })
       .catch(() => {
         // fallback template
+      });
+    getBillingPlans()
+      .then((res) => {
+        if (!cancelled && res.pricing && Array.isArray(res.pricing.premium_template_ids)) {
+          setPremiumTemplateIds(res.pricing.premium_template_ids);
+        }
+      })
+      .catch(() => {
+        // ignore
       });
     return () => {
       cancelled = true;
@@ -84,6 +98,7 @@ export function Jobs() {
       active: jobs.filter((j) => ACTIVE_JOB_STATUSES.has(j.status)).length,
       done: jobs.filter((j) => j.status === 'done').length,
       failed: jobs.filter((j) => j.status === 'failed').length,
+      cancelled: jobs.filter((j) => j.status === 'cancelled').length,
     }),
     [jobs],
   );
@@ -91,10 +106,26 @@ export function Jobs() {
   const handleDelete = async (job: Job) => {
     try {
       await deleteJob(job.job_id);
-      showNotice(`已删除任务 ${job.job_id}`, 'ok');
+      showNotice(`已彻底删除任务 ${job.job_id} 及关联成片文件（不可恢复）`, 'ok');
       await Promise.all([refreshJobs(), refreshAuth()]);
     } catch (e) {
       showNotice(`删除失败：${e instanceof Error ? e.message : '未知错误'}`, 'error');
+      await refreshJobs();
+    }
+  };
+
+  const handleCancel = async (job: Job) => {
+    try {
+      const res = await cancelJob(job.job_id);
+      showNotice(
+        res.refunded
+          ? `已主动终止任务 ${job.job_id}，消耗的积分/配额已全额退还`
+          : `已主动终止任务 ${job.job_id}（未计入消耗）`,
+        'ok',
+      );
+      await Promise.all([refreshJobs(), refreshAuth()]);
+    } catch (e) {
+      showNotice(`终止任务失败：${e instanceof Error ? e.message : '未知错误'}`, 'error');
       await refreshJobs();
     }
   };
@@ -125,95 +156,119 @@ export function Jobs() {
   };
 
   return (
-    <main className="page-main">
-      <div className="page-header">
-        <div>
-          <h1>我的成片库</h1>
-          <p className="page-sub">
-            {auth.auth_enabled
-              ? '仅展示归属当前账号 / 访客会话的高光任务，分享链接默认携带防枚举访问令牌。'
-              : '查看所有已生成的高光成片、下载 MP4、复制分享链接或秒级换模板重剪。'}
-          </p>
+    <div className="dm-shell-bg">
+      <main className="page-main">
+        <div className="page-header">
+          <div>
+            <div className="mb-1.5 inline-flex items-center gap-2 text-[11px] font-bold uppercase tracking-[0.16em] text-[#f0b849]">
+              <Film className="h-3.5 w-3.5" />
+              MEDIA LIBRARY
+            </div>
+            <h1>我的成片库</h1>
+            <p className="page-sub">
+              {auth.auth_enabled
+                ? '仅展示归属当前账号 / 访客会话的高光成片；进行中的任务可随时主动终止且全额退还。'
+                : '查看所有已生成的高光成片、下载 MP4、复制分享链接、导出发布套件或换模板重剪。'}
+            </p>
+          </div>
+          <div className="flex items-center gap-2">
+            <button type="button" className="dm-btn secondary sm" onClick={() => void refreshJobs()}>
+              <RefreshCw className="h-3.5 w-3.5" />
+              刷新列表
+            </button>
+            <Link to="/studio" className="btn sm">
+              <Plus className="h-3.5 w-3.5" />
+              新建高光任务
+            </Link>
+          </div>
         </div>
-        <div style={{ display: 'flex', gap: 8 }}>
-          <button type="button" className="secondary sm" onClick={() => void refreshJobs()}>
-            刷新列表
-          </button>
-          <Link to="/studio" className="btn sm">
-            + 新建高光任务
-          </Link>
-        </div>
-      </div>
 
-      <div className="filter-tabs" role="tablist" aria-label="任务状态过滤">
-        {(
-          [
-            ['all', `全部 (${counts.all})`],
-            ['active', `进行中 (${counts.active})`],
-            ['done', `已完成 (${counts.done})`],
-            ['failed', `失败 (${counts.failed})`],
-          ] as Array<[StatusFilter, string]>
-        ).map(([key, label]) => (
-          <button
-            key={key}
-            type="button"
-            role="tab"
-            aria-selected={filter === key}
-            className={`filter-tab${filter === key ? ' active' : ''}`}
-            onClick={() => setFilter(key)}
-          >
-            {label}
-          </button>
-        ))}
-      </div>
-
-      {pollError && (
-        <div className="notice error" role="alert" data-testid="poll-error">
-          {pollError}
-        </div>
-      )}
-
-      {notice && (
-        <div
-          className={`notice${noticeKind ? ` ${noticeKind}` : ''}`}
-          role="status"
-          data-testid="notice-bar"
-        >
-          <span>{notice}</span>
-          <button type="button" className="secondary sm" onClick={() => setNotice('')}>
-            关闭
-          </button>
-        </div>
-      )}
-
-      {loading ? (
-        <div className="empty">正在加载任务列表…</div>
-      ) : filteredJobs.length === 0 ? (
-        <div className="empty">
-          {filter === 'all' ? '暂无任务，去工作台挑一场高光对局吧。' : '当前筛选条件下没有任务。'}
-        </div>
-      ) : (
-        <div className="list">
-          {filteredJobs.map((job) => (
-            <JobCard
-              key={job.job_id}
-              job={job}
-              templates={templates}
-              onDelete={handleDelete}
-              onReRender={handleReRender}
-              onOpenPublishKit={(item) => setPublishKitJob(item)}
-              onNotify={showNotice}
-            />
+        <div className="filter-tabs" role="tablist" aria-label="任务状态过滤">
+          {(
+            [
+              ['all', `全部 (${counts.all})`],
+              ['active', `进行中 (${counts.active})`],
+              ['done', `已完成 (${counts.done})`],
+              ['failed', `失败 (${counts.failed})`],
+              ...(counts.cancelled > 0 ? ([['cancelled', `已终止 (${counts.cancelled})`]] as Array<[StatusFilter, string]>) : []),
+            ] as Array<[StatusFilter, string]>
+          ).map(([key, label]) => (
+            <button
+              key={key}
+              type="button"
+              role="tab"
+              aria-selected={filter === key}
+              className={`filter-tab${filter === key ? ' active' : ''}`}
+              onClick={() => setFilter(key)}
+            >
+              {label}
+            </button>
           ))}
         </div>
-      )}
 
-      <PublishKitModal
-        open={Boolean(publishKitJob)}
-        job={publishKitJob}
-        onClose={() => setPublishKitJob(null)}
-        onNotify={showNotice}
-      />
-    </main>
+        {pollError && (
+          <div className="notice error" role="alert" data-testid="poll-error">
+            {pollError}
+          </div>
+        )}
+
+        {notice && (
+          <div
+            className={`notice${noticeKind ? ` ${noticeKind}` : ''}`}
+            role="status"
+            data-testid="notice-bar"
+          >
+            <span>{notice}</span>
+            <button type="button" className="dm-btn secondary sm" onClick={() => setNotice('')}>
+              关闭
+            </button>
+          </div>
+        )}
+
+        {loading ? (
+          <div className="empty">正在加载任务列表…</div>
+        ) : filteredJobs.length === 0 ? (
+          <div className="rounded-2xl border border-dashed border-white/10 bg-[#0b0d13]/70 py-14 text-center">
+            <p className="m-0 text-sm text-white/55">
+              {filter === 'all' ? '暂无任务，去工作台挑一场高光对局吧。' : '当前筛选条件下没有任务。'}
+            </p>
+            <Link to="/studio" className="btn sm mt-4">
+              前往创作台一键出片
+            </Link>
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 items-start gap-4 md:grid-cols-2">
+            {filteredJobs.map((job) => (
+              <JobCard
+                key={job.job_id}
+                job={job}
+                templates={templates}
+                onDelete={handleDelete}
+                onCancel={handleCancel}
+                onOpenReRender={(item) => setReRenderJob(item)}
+                onOpenPublishKit={(item) => setPublishKitJob(item)}
+                onNotify={showNotice}
+              />
+            ))}
+          </div>
+        )}
+
+        <ReRenderModal
+          open={Boolean(reRenderJob)}
+          job={reRenderJob}
+          templates={templates}
+          premiumTemplateIds={premiumTemplateIds}
+          onClose={() => setReRenderJob(null)}
+          onConfirm={handleReRender}
+        />
+
+        <PublishKitModal
+          open={Boolean(publishKitJob)}
+          job={publishKitJob}
+          onClose={() => setPublishKitJob(null)}
+          onNotify={showNotice}
+        />
+      </main>
+    </div>
   );
 }

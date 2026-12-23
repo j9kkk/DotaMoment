@@ -1,105 +1,191 @@
-import { Link, NavLink } from 'react-router-dom';
+import { Crown, Film, LogOut, Settings, ShieldCheck, Sparkles } from 'lucide-react';
+import { Link, NavLink, useLocation } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
+import { cn } from '../utils/cn';
 import { PLAN_NAME_TEXT } from '../utils/format';
+import { BrandMark } from './BrandMark';
 
 export function Navbar() {
   const { auth, openAuthModal, logout } = useAuth();
+  const location = useLocation();
   const isAdmin = auth.authenticated && auth.user?.role === 'admin';
   const showAdminNav = isAdmin || !auth.auth_enabled;
+  const isHome = location.pathname === '/';
+
+  const navLinkClass = ({ isActive }: { isActive: boolean }) =>
+    cn(
+      'inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-[13px] font-medium transition-colors whitespace-nowrap',
+      isActive
+        ? 'bg-white/10 text-white font-semibold'
+        : 'text-white/65 hover:text-white hover:bg-white/[0.05]',
+    );
+
+  const displayName = auth.user?.nickname || auth.user?.email || auth.user?.user_id || '玩家';
+  const avatarInitial = Array.from(displayName)[0]?.toUpperCase() || 'D';
 
   return (
-    <header className="navbar">
-      <div className="navbar-inner">
-        <div className="nav-left">
-          <Link to="/" className="brand-link">
-            <span className="brand-name">DotaMoment</span>
-            <span className="ver-badge">v0.3</span>
+    <header
+      className={cn(
+        'sticky top-0 z-40 transition-colors',
+        isHome
+          ? 'border-b border-white/[0.06] bg-[#050608]/75 backdrop-blur-xl'
+          : 'border-b border-white/[0.08] bg-[#07080d]/90 backdrop-blur-xl',
+      )}
+    >
+      <div className="mx-auto flex max-w-[1220px] items-center justify-between gap-3 px-4 py-2.5 sm:px-6">
+        <div className="flex items-center gap-5 min-w-0">
+          <Link to="/" className="shrink-0 no-underline">
+            <BrandMark size={24} uppercase={isHome} />
           </Link>
-          <nav className="nav-links" aria-label="主导航">
-            <NavLink
-              to="/studio"
-              className={({ isActive }) => `nav-link${isActive ? ' active' : ''}`}
-            >
-              工作台
+
+          <nav className="hidden md:flex items-center gap-1" aria-label="主导航">
+            <NavLink to="/" end className={navLinkClass}>
+              首页
             </NavLink>
-            <NavLink
-              to="/jobs"
-              className={({ isActive }) => `nav-link${isActive ? ' active' : ''}`}
-            >
-              我的成片
+            <NavLink to="/studio" className={navLinkClass}>
+              <Sparkles className="w-3.5 h-3.5 text-[#f0b849]" />
+              创作台
             </NavLink>
-            <NavLink
-              to="/billing"
-              className={({ isActive }) => `nav-link${isActive ? ' active' : ''}`}
-            >
+            <NavLink to="/jobs" className={navLinkClass}>
+              <Film className="w-3.5 h-3.5 text-white/60" />
+              成片库
+            </NavLink>
+            <NavLink to="/billing" className={navLinkClass}>
+              <Crown className="w-3.5 h-3.5 text-[#f0b849]" />
               会员与积分
             </NavLink>
+            {auth.authenticated && (
+              <NavLink to="/settings" className={navLinkClass}>
+                <Settings className="w-3.5 h-3.5 text-white/60" />
+                设置
+              </NavLink>
+            )}
             {showAdminNav && (
-              <NavLink
-                to="/admin"
-                className={({ isActive }) => `nav-link${isActive ? ' active' : ''}`}
-              >
+              <NavLink to="/admin" className={navLinkClass}>
+                <ShieldCheck className="w-3.5 h-3.5 text-[#38bdf8]" />
                 管理后台
               </NavLink>
             )}
           </nav>
         </div>
 
-        <div className="nav-right">
+        <div className="flex items-center gap-2 shrink-0">
           {!auth.auth_enabled ? (
             <span className="pill ok" title="当前后端处于开源无鉴权模式">
               本地开放模式
             </span>
           ) : auth.authenticated && auth.user ? (
             <>
-              <Link to="/billing" className="balance-chip" title="前往会员与积分中心">
+              <Link
+                to="/billing"
+                className="inline-flex items-center gap-2 rounded-full border border-white/10 bg-[#131620] px-3 py-1.5 text-xs text-white/90 no-underline transition hover:border-[#f0b849]/50 dm-tnum"
+                title="前往会员与积分中心"
+              >
                 {isAdmin || auth.unlimited_credits ? (
                   <>
-                    <span className="vip-dot">★ 管理员最高权限</span>
-                    <span>
-                      积分 <strong>∞ 无限</strong>
+                    <span className="font-bold text-[#f0b849]">★ 管理员最高权限</span>
+                    <span className="text-white/70">
+                      积分 <strong className="text-white">∞ 无限</strong>
                     </span>
                   </>
                 ) : (
                   <>
                     {auth.subscription && auth.subscription.status === 'active' ? (
-                      <span className="vip-dot">
+                      <span className="font-bold text-[#f0b849]">
                         ★ {PLAN_NAME_TEXT[auth.subscription.plan_code] || '会员'} 剩{' '}
                         {auth.subscription.quota_remaining} 次
                       </span>
                     ) : null}
-                    <span>
-                      积分 <strong>{auth.balance}</strong>
+                    <span className="text-white/75">
+                      积分 <strong className="text-white">{auth.balance}</strong>
                       {auth.frozen > 0 ? ` (冻结 ${auth.frozen})` : ''}
                     </span>
                   </>
                 )}
               </Link>
+
               <button
                 type="button"
-                className="secondary sm"
                 onClick={() => openAuthModal('steam')}
+                className="inline-flex items-center gap-2 rounded-full border border-white/10 bg-[#161924] py-1 pl-1.5 pr-3 text-xs font-medium text-white/90 transition hover:border-white/25 cursor-pointer"
                 title="管理主邮箱与绑定微信 / 手机 / Steam32"
               >
-                {auth.user.nickname || auth.user.email || auth.user.user_id}
-                {auth.user.steam32_id > 0 ? ` · #${auth.user.steam32_id}` : ' · 账号绑定'}
+                <span className="inline-flex h-6 w-6 items-center justify-center rounded-full bg-gradient-to-br from-[#e5484d] to-[#f0b849] text-[11px] font-extrabold text-[#07080c]">
+                  {avatarInitial}
+                </span>
+                <span className="hidden sm:inline max-w-[140px] truncate">
+                  {displayName}
+                  {auth.user.steam32_id > 0 ? ` · #${auth.user.steam32_id}` : ''}
+                </span>
               </button>
-              <button type="button" className="secondary sm" onClick={() => void logout()}>
-                退出
+
+              <button
+                type="button"
+                onClick={() => void logout()}
+                className="inline-flex items-center gap-1 rounded-lg border border-white/10 bg-transparent px-2.5 py-1.5 text-xs text-white/65 transition hover:border-white/20 hover:text-white cursor-pointer"
+                title="退出登录"
+              >
+                <LogOut className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">退出</span>
               </button>
             </>
           ) : (
             <>
-              <span className="balance-chip" title="未登录访客每日免费体验额度">
-                访客体验 <strong>{auth.guest_quota.remaining}</strong>/{auth.guest_quota.limit}
+              <span
+                className="hidden sm:inline-flex items-center gap-1.5 rounded-full border border-white/10 bg-white/[0.04] px-3 py-1 text-xs text-white/75 dm-tnum"
+                title="未登录访客每日免费体验额度"
+              >
+                访客免费体验 <strong className="text-white">{auth.guest_quota.remaining}</strong>/
+                {auth.guest_quota.limit}
               </span>
-              <button type="button" className="sm" onClick={() => openAuthModal('login')}>
+              <button
+                type="button"
+                onClick={() => openAuthModal('login')}
+                className="rounded-lg border border-white/12 bg-white/[0.05] px-3 py-1.5 text-xs font-medium text-white/90 transition hover:bg-white/10 cursor-pointer"
+              >
                 登录 / 注册
               </button>
+              {isHome && (
+                <Link
+                  to="/studio"
+                  className="inline-flex items-center gap-1 rounded-full bg-gradient-to-r from-[#e5484d] to-[#ff5b37] px-4 py-1.5 text-xs font-bold text-white no-underline shadow-[0_0_20px_rgba(229,72,77,0.4)] transition hover:brightness-110"
+                >
+                  进入创作台 →
+                </Link>
+              )}
             </>
           )}
         </div>
       </div>
+
+      {/* 移动端底部紧凑二级导航条 */}
+      <nav
+        className="flex md:hidden items-center gap-1 overflow-x-auto border-t border-white/[0.06] px-4 py-1.5"
+        aria-label="移动端主导航"
+      >
+        <NavLink to="/" end className={navLinkClass}>
+          首页
+        </NavLink>
+        <NavLink to="/studio" className={navLinkClass}>
+          创作台
+        </NavLink>
+        <NavLink to="/jobs" className={navLinkClass}>
+          成片库
+        </NavLink>
+        <NavLink to="/billing" className={navLinkClass}>
+          会员与积分
+        </NavLink>
+        {auth.authenticated && (
+          <NavLink to="/settings" className={navLinkClass}>
+            设置
+          </NavLink>
+        )}
+        {showAdminNav && (
+          <NavLink to="/admin" className={navLinkClass}>
+            管理后台
+          </NavLink>
+        )}
+      </nav>
     </header>
   );
 }

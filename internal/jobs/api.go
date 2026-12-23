@@ -354,6 +354,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/templates", s.handleListTemplates)
 	mux.HandleFunc("GET /api/templates/{id}/sample", s.handleTemplateSample)
 	mux.HandleFunc("GET /api/templates/{id}/poster", s.handleTemplatePoster)
+	mux.HandleFunc("GET /api/assets/heroes/{slug}", s.handleHeroPortrait)
+	mux.HandleFunc("GET /api/assets/bgm/{name}", s.handleBgmPreview)
 	mux.HandleFunc("GET /api/players/{steam32_id}/recent-matches", s.handleRecentMatches)
 	mux.HandleFunc("POST /api/players/{steam32_id}/refresh", s.handleRefreshPlayer)
 	mux.HandleFunc("POST /api/matches/{match_id}/preview", s.handleMatchPreview)
@@ -362,6 +364,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/jobs", s.handleCreateJob)
 	mux.HandleFunc("GET /api/jobs", s.handleListJobs)
 	mux.HandleFunc("GET /api/jobs/{id}", s.handleGetJob)
+	mux.HandleFunc("POST /api/jobs/{id}/cancel", s.handleCancelJob)
 	mux.HandleFunc("DELETE /api/jobs/{id}", s.handleDeleteJob)
 	mux.HandleFunc("GET /api/jobs/{id}/video", s.handleVideo)
 	mux.HandleFunc("GET /api/jobs/{id}/poster", s.handlePoster)
@@ -402,6 +405,7 @@ func (s *Server) Handler() http.Handler {
 		mux.HandleFunc("GET /studio", s.handleSPAIndex)
 		mux.HandleFunc("GET /jobs", s.handleSPAIndex)
 		mux.HandleFunc("GET /billing", s.handleSPAIndex)
+		mux.HandleFunc("GET /settings", s.handleSPAIndex)
 		mux.HandleFunc("GET /admin", s.handleSPAIndex)
 	}
 
@@ -672,6 +676,63 @@ func (s *Server) serveTemplateSampleAsset(w http.ResponseWriter, r *http.Request
 	w.Header().Set("Content-Type", contentType)
 	w.Header().Set("Cache-Control", "public, max-age=300")
 	http.ServeFile(w, r, path)
+}
+
+func isValidHeroSlug(s string) bool {
+	if len(s) == 0 || len(s) > 48 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_') {
+			return false
+		}
+	}
+	return true
+}
+
+func (s *Server) handleHeroPortrait(w http.ResponseWriter, r *http.Request) {
+	raw := strings.TrimSpace(r.PathValue("slug"))
+	slug := strings.TrimSuffix(strings.ToLower(raw), ".png")
+	if !isValidHeroSlug(slug) {
+		writeErr(w, http.StatusBadRequest, "非法的英雄标识")
+		return
+	}
+	dir := s.TemplatesDir
+	if dir == "" {
+		dir = TemplatesDirFromEnv()
+	}
+	assetPath := filepath.Join(dir, "_assets", "heroes", slug+".png")
+	info, err := os.Stat(assetPath)
+	if err != nil || info.IsDir() || info.Size() == 0 {
+		writeErr(w, http.StatusNotFound, "英雄肖像不存在")
+		return
+	}
+	w.Header().Set("Content-Type", "image/png")
+	w.Header().Set("Cache-Control", "public, max-age=86400")
+	http.ServeFile(w, r, assetPath)
+}
+
+func (s *Server) handleBgmPreview(w http.ResponseWriter, r *http.Request) {
+	raw := strings.TrimSpace(r.PathValue("name"))
+	name := strings.TrimSuffix(strings.ToLower(raw), ".mp3")
+	if !isValidHeroSlug(name) && !templateIDRe.MatchString(name) {
+		writeErr(w, http.StatusBadRequest, "非法的 BGM 标识")
+		return
+	}
+	dir := s.TemplatesDir
+	if dir == "" {
+		dir = TemplatesDirFromEnv()
+	}
+	assetPath := filepath.Join(dir, "_assets", "bgm", name+".mp3")
+	info, err := os.Stat(assetPath)
+	if err != nil || info.IsDir() || info.Size() == 0 {
+		writeErr(w, http.StatusNotFound, "BGM 试听素材不存在")
+		return
+	}
+	w.Header().Set("Content-Type", "audio/mpeg")
+	w.Header().Set("Cache-Control", "public, max-age=86400")
+	http.ServeFile(w, r, assetPath)
 }
 
 type createJobReq struct {
@@ -1218,6 +1279,52 @@ func (s *Server) handleDeleteJob(w http.ResponseWriter, r *http.Request) {
 		s.deleteS3BestEffort(videoKey, posterKey, coverKey)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "job_id": id})
+}
+
+func (s *Server) handleCancelJob(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if s.AuthEnabled {
+		job, err := s.Store.Get(id)
+		if errors.Is(err, ErrNotFound) {
+			writeErr(w, http.StatusNotFound, "任务不存在")
+			return
+		}
+		if err != nil {
+			writeErr(w, http.StatusInternalServerError, "读取任务失败: "+err.Error())
+			return
+		}
+		if !s.authorizeJobWrite(r, job) {
+			writeJSON(w, http.StatusForbidden, billing.APIError{
+				Error: "无权终止该任务",
+				Code:  "FORBIDDEN",
+			})
+			return
+		}
+	}
+
+	s.finishMu.Lock()
+	cancelledJob, err := s.Store.Cancel(id)
+	s.finishMu.Unlock()
+
+	if err != nil {
+		switch {
+		case errors.Is(err, ErrNotFound):
+			writeErr(w, http.StatusNotFound, "任务不存在")
+		case errors.Is(err, ErrJobNotCancellable):
+			writeErr(w, http.StatusConflict, "任务已结束，无需终止")
+		default:
+			writeErr(w, http.StatusInternalServerError, "终止任务失败: "+err.Error())
+		}
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":            true,
+		"job_id":        cancelledJob.ID,
+		"status":        cancelledJob.Status,
+		"billing_state": cancelledJob.BillingState,
+		"refunded":      cancelledJob.BillingState == BillingStateRefunded,
+		"job":           cancelledJob,
+	})
 }
 
 func (s *Server) handleVideo(w http.ResponseWriter, r *http.Request) {

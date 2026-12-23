@@ -63,3 +63,11 @@ export function deleteJob(jobId: string): Promise<{ ok?: boolean }> {
     method: 'DELETE',
   });
 }
+
+export function cancelJob(
+  jobId: string,
+): Promise<{ ok: boolean; job_id: string; status: string; billing_state?: string; refunded?: boolean; job?: Job }> {
+  return apiRequest(`/api/jobs/${encodeURIComponent(jobId)}/cancel`, {
+    method: 'POST',
+  });
+}

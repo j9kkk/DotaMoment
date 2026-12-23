@@ -1,132 +1,258 @@
-import { useState } from 'react';
+import { Check, Crown, Play, Sparkles, X } from 'lucide-react';
+import { useEffect, useMemo, useState } from 'react';
 import type { Template } from '../types/api';
+import { cn } from '../utils/cn';
 import { isSafeURL } from '../utils/format';
 
 interface TemplatePickerProps {
+  open: boolean;
   templates: Template[];
   selectedId: string;
   premiumTemplateIds: string[];
+  initialPreviewId?: string;
   onSelect: (templateId: string) => void;
+  onClose: () => void;
 }
 
+type AspectFilter = 'all' | '16:9' | '9:16';
+
 export function TemplatePicker({
+  open,
   templates,
   selectedId,
   premiumTemplateIds,
+  initialPreviewId,
   onSelect,
+  onClose,
 }: TemplatePickerProps) {
   const [previewTemplate, setPreviewTemplate] = useState<Template | null>(null);
-  const premiumSet = new Set(premiumTemplateIds);
+  const [aspectFilter, setAspectFilter] = useState<AspectFilter>('all');
+  const premiumSet = useMemo(() => new Set(premiumTemplateIds), [premiumTemplateIds]);
 
-  if (templates.length === 0) return null;
+  useEffect(() => {
+    if (!open) {
+      setPreviewTemplate(null);
+      return;
+    }
+    if (initialPreviewId) {
+      const target = templates.find((t) => t.id === initialPreviewId) || null;
+      if (target && target.has_sample && isSafeURL(target.sample_url)) {
+        setPreviewTemplate(target);
+      } else {
+        setPreviewTemplate(null);
+      }
+    } else {
+      setPreviewTemplate(null);
+    }
+  }, [open, initialPreviewId, templates]);
+
+  const filtered = useMemo(() => {
+    if (aspectFilter === 'all') return templates;
+    return templates.filter((t) => t.aspect === aspectFilter);
+  }, [templates, aspectFilter]);
+
+  if (!open || templates.length === 0) return null;
+
+  const handleChoose = (tid: string) => {
+    onSelect(tid);
+    onClose();
+  };
 
   return (
-    <section className="card" aria-label="模板样片速览">
-      <div className="card-title">
-        <span>模板画廊与样片预览</span>
-        <span className="hint">点击样片实时预览成片效果 · 同一母带可秒级换模板重剪</span>
-      </div>
+    <div
+      className="modal-backdrop"
+      role="dialog"
+      aria-modal="true"
+      aria-label="选择视频包装模板"
+      data-testid="template-picker-modal"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
+      <div className="modal !max-w-[980px]">
+        <div className="modal-head">
+          <div>
+            <div className="flex items-center gap-2">
+              <Sparkles className="h-4 w-4 text-[#f0b849]" />
+              <h2>选择视频包装模板</h2>
+            </div>
+            <p className="mt-0.5 mb-0 text-xs text-white/55">
+              点击任意模板即可预览真实成片样片；选定后自动关闭，保持工作台清爽专注
+            </p>
+          </div>
 
-      <div className="samples-grid">
-        {templates.map((tpl) => {
-          const isSelected = tpl.id === selectedId;
-          const isPremium = premiumSet.has(tpl.id);
-          const canPlay = Boolean(tpl.has_sample && isSafeURL(tpl.sample_url));
-
-          return (
-            <div
-              key={tpl.id}
-              className={`sample-card${isSelected ? ' active' : ''}`}
-              data-template-id={tpl.id}
+          <div className="flex items-center gap-2">
+            <div className="inline-flex items-center gap-1 rounded-lg border border-white/10 bg-[#08090e] p-1">
+              {(
+                [
+                  ['all', `全部 (${templates.length})`],
+                  ['16:9', '16:9 横屏'],
+                  ['9:16', '9:16 竖屏'],
+                ] as Array<[AspectFilter, string]>
+              ).map(([key, label]) => (
+                <button
+                  key={key}
+                  type="button"
+                  onClick={() => setAspectFilter(key)}
+                  className={cn(
+                    'rounded-md border-0 px-2.5 py-1 text-xs font-semibold transition cursor-pointer',
+                    aspectFilter === key
+                      ? 'bg-white/12 text-white'
+                      : 'bg-transparent text-white/55 hover:text-white',
+                  )}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+            <button
+              type="button"
+              className="modal-close"
+              aria-label="关闭模板选择器"
+              onClick={onClose}
             >
-              <div
-                className="sample-thumb"
-                onClick={() => {
-                  if (canPlay) setPreviewTemplate(tpl);
-                  else onSelect(tpl.id);
-                }}
-              >
-                {tpl.poster_url && isSafeURL(tpl.poster_url) ? (
-                  <img src={tpl.poster_url} alt={`${tpl.name} 样片封面`} loading="lazy" />
-                ) : (
-                  <div className="sample-thumb-placeholder">
-                    <div>{tpl.width}×{tpl.height} @ {tpl.fps}fps</div>
-                  </div>
-                )}
-                <span className="sample-aspect-pill">{tpl.aspect}</span>
-                {isPremium && <span className="sample-premium-pill">高级模板</span>}
-                {canPlay && <span className="sample-play-badge">▶</span>}
-              </div>
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+        </div>
 
-              <div className="sample-body">
-                <div className="sample-title">
-                  <span>{tpl.name || tpl.id}</span>
-                  {tpl.is_default && <span className="pill info">默认</span>}
-                </div>
-                <div className="sample-desc">
-                  {tpl.description || `${tpl.width}×${tpl.height} @ ${tpl.fps}fps`}
-                </div>
-                <div className="sample-actions">
+        {/* 顶部按需展开的真实样片播放器 */}
+        {previewTemplate && previewTemplate.sample_url && isSafeURL(previewTemplate.sample_url) && (
+          <div className="mb-4 overflow-hidden rounded-xl border border-[#f0b849]/35 bg-[#07080c] p-3">
+            <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-xs font-bold text-white">
+                <span className="pill gold">{previewTemplate.aspect}</span>
+                <span>样片播放：{previewTemplate.name}</span>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  className="dm-btn sm"
+                  onClick={() => handleChoose(previewTemplate.id)}
+                >
+                  {previewTemplate.id === selectedId ? '继续使用此模板 ✓' : '选用此模板并关闭'}
+                </button>
+                <button
+                  type="button"
+                  className="dm-btn secondary sm"
+                  onClick={() => setPreviewTemplate(null)}
+                >
+                  收起样片
+                </button>
+              </div>
+            </div>
+            <video
+              key={previewTemplate.sample_url}
+              src={previewTemplate.sample_url}
+              poster={
+                previewTemplate.poster_url && isSafeURL(previewTemplate.poster_url)
+                  ? previewTemplate.poster_url
+                  : undefined
+              }
+              controls
+              autoPlay
+              playsInline
+              preload="metadata"
+              className="mx-auto block max-h-[48vh] w-full rounded-lg bg-black object-contain"
+            />
+          </div>
+        )}
+
+        {/* 模板卡片网格 */}
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+          {filtered.map((tpl) => {
+            const isSelected = tpl.id === selectedId;
+            const isPremium = premiumSet.has(tpl.id);
+            const canPlay = Boolean(tpl.has_sample && isSafeURL(tpl.sample_url));
+
+            return (
+              <div
+                key={tpl.id}
+                data-template-id={tpl.id}
+                className={cn(
+                  'group flex flex-col overflow-hidden rounded-xl border bg-[#090b10] transition-all',
+                  isSelected
+                    ? 'border-[#e5484d] shadow-[0_0_0_1px_rgba(229,72,77,0.4)]'
+                    : 'border-white/8 hover:border-white/25',
+                )}
+              >
+                <div
+                  onClick={() => {
+                    if (canPlay) setPreviewTemplate(tpl);
+                    else handleChoose(tpl.id);
+                  }}
+                  className="relative aspect-video w-full cursor-pointer overflow-hidden bg-black"
+                >
+                  {tpl.poster_url && isSafeURL(tpl.poster_url) ? (
+                    <img
+                      src={tpl.poster_url}
+                      alt={`${tpl.name} 样片封面`}
+                      loading="lazy"
+                      className={cn(
+                        'h-full w-full object-cover transition-transform duration-300 group-hover:scale-105',
+                        tpl.aspect === '9:16' && 'object-top',
+                      )}
+                    />
+                  ) : (
+                    <div className="flex h-full w-full items-center justify-center bg-gradient-to-br from-[#171b26] to-[#08090d] text-xs text-white/50">
+                      {tpl.width}×{tpl.height} @ {tpl.fps}fps
+                    </div>
+                  )}
+
+                  <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-black/75 via-transparent to-black/30" />
+                  <span className="absolute left-2 top-2 rounded-md border border-white/15 bg-black/70 px-1.5 py-0.5 text-[10px] font-bold text-white">
+                    {tpl.aspect}
+                  </span>
+                  {isPremium && (
+                    <span className="absolute right-2 top-2 inline-flex items-center gap-1 rounded-md bg-[#f0b849] px-1.5 py-0.5 text-[10px] font-extrabold text-[#090b10]">
+                      <Crown className="h-2.5 w-2.5" /> PRO
+                    </span>
+                  )}
                   {canPlay && (
+                    <span className="pointer-events-none absolute left-1/2 top-1/2 flex h-9 w-9 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full bg-[#e5484d]/90 text-white shadow-[0_0_18px_rgba(229,72,77,0.5)] transition-transform group-hover:scale-110">
+                      <Play className="h-3.5 w-3.5 fill-current pl-0.5" />
+                    </span>
+                  )}
+                </div>
+
+                <div className="flex flex-1 flex-col gap-2 p-3">
+                  <div className="flex items-center justify-between gap-2 text-xs font-bold text-white">
+                    <span className="truncate">{tpl.name || tpl.id}</span>
+                    {tpl.is_default && <span className="pill info">默认</span>}
+                  </div>
+                  <div className="line-clamp-2 flex-1 text-[11px] leading-relaxed text-white/55">
+                    {tpl.description || `${tpl.width}×${tpl.height} @ ${tpl.fps}fps`}
+                  </div>
+                  <div className="mt-1 flex gap-1.5">
+                    {canPlay && (
+                      <button
+                        type="button"
+                        className="dm-btn secondary sm flex-1"
+                        onClick={() => setPreviewTemplate(tpl)}
+                      >
+                        播样片
+                      </button>
+                    )}
                     <button
                       type="button"
-                      className="sm"
-                      onClick={() => setPreviewTemplate(tpl)}
+                      className={cn('dm-btn sm flex-1', !isSelected && 'secondary')}
+                      onClick={() => handleChoose(tpl.id)}
                     >
-                      播放样片
+                      {isSelected ? (
+                        <>
+                          <Check className="h-3.5 w-3.5" /> 已选
+                        </>
+                      ) : (
+                        '选用'
+                      )}
                     </button>
-                  )}
-                  <button
-                    type="button"
-                    className={isSelected ? 'sm' : 'secondary sm'}
-                    onClick={() => onSelect(tpl.id)}
-                  >
-                    {isSelected ? '当前已选 ✓' : '选用此模板'}
-                  </button>
+                  </div>
                 </div>
               </div>
-            </div>
-          );
-        })}
-      </div>
-
-      {previewTemplate && previewTemplate.sample_url && isSafeURL(previewTemplate.sample_url) && (
-        <div className="sample-player-wrap">
-          <div className="sample-player-head">
-            <span className="sample-player-title">
-              样片预览：{previewTemplate.name}（{previewTemplate.aspect}）
-            </span>
-            <div className="sample-player-actions">
-              <button
-                type="button"
-                className="sm"
-                onClick={() => onSelect(previewTemplate.id)}
-              >
-                {previewTemplate.id === selectedId ? '当前已选 ✓' : '使用此模板'}
-              </button>
-              <button
-                type="button"
-                className="secondary sm"
-                onClick={() => setPreviewTemplate(null)}
-              >
-                收起预览
-              </button>
-            </div>
-          </div>
-          <video
-            key={previewTemplate.sample_url}
-            src={previewTemplate.sample_url}
-            poster={
-              previewTemplate.poster_url && isSafeURL(previewTemplate.poster_url)
-                ? previewTemplate.poster_url
-                : undefined
-            }
-            controls
-            playsInline
-            preload="metadata"
-          />
+            );
+          })}
         </div>
-      )}
-    </section>
+      </div>
+    </div>
   );
 }

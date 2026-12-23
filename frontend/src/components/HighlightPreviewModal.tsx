@@ -1,6 +1,9 @@
+import { RefreshCw, Sparkles, X } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import type { CustomClipReq, PreviewClip, PreviewResponse } from '../types/api';
+import { cn } from '../utils/cn';
 import { clipLabelCN, fmtSec, heroShort } from '../utils/format';
+import { HeroPortrait } from './HeroPortrait';
 
 interface EditablePreviewClip {
   id: string;
@@ -32,6 +35,21 @@ interface HighlightPreviewModalProps {
 function round1(v: number): string {
   if (!Number.isFinite(v)) return '0';
   return String(Math.max(0, Math.round(v * 10) / 10));
+}
+
+function segmentColor(type: string, checked: boolean): string {
+  if (!checked) return 'rgba(255, 255, 255, 0.14)';
+  switch (type) {
+    case 'rampage':
+    case 'ultra_kill':
+      return '#ff5b37';
+    case 'aegis_snatch':
+    case 'roshan_wipe':
+    case 'buyback_turnaround':
+      return '#f0b849';
+    default:
+      return '#38bdf8';
+  }
 }
 
 export function HighlightPreviewModal({
@@ -74,6 +92,20 @@ export function HighlightPreviewModal({
   }, [preview]);
 
   const selectedCount = useMemo(() => rows.filter((r) => r.checked).length, [rows]);
+  const totalSelectedDur = useMemo(() => {
+    return rows.reduce((acc, r) => {
+      if (!r.checked) return acc;
+      const s = Number(r.startSec);
+      const e = Number(r.endSec);
+      if (Number.isFinite(s) && Number.isFinite(e) && e > s) return acc + (e - s);
+      return acc;
+    }, 0);
+  }, [rows]);
+  const timelineTotalSec = useMemo(() => {
+    if (preview && preview.match_duration_sec > 0) return preview.match_duration_sec;
+    const maxClipEnd = rows.reduce((m, r) => Math.max(m, Number(r.endSec) || 0), 0);
+    return Math.max(maxClipEnd, 1800);
+  }, [preview, rows]);
 
   if (!open) return null;
 
@@ -100,7 +132,9 @@ export function HighlightPreviewModal({
     }
 
     const maxEnd =
-      preview && preview.match_duration_sec > 0 ? preview.match_duration_sec + 30 : Number.POSITIVE_INFINITY;
+      preview && preview.match_duration_sec > 0
+        ? preview.match_duration_sec + 30
+        : Number.POSITIVE_INFINITY;
     const customClips: CustomClipReq[] = [];
     for (let i = 0; i < selected.length; i++) {
       const r = selected[i];
@@ -144,9 +178,10 @@ export function HighlightPreviewModal({
     >
       <div className="modal modal-wide">
         <div className="modal-head">
-          <h2>
-            高光预览与选片 · 比赛 #{matchId}
-          </h2>
+          <div className="flex items-center gap-2">
+            <Sparkles className="h-4 w-4 text-[#f0b849]" />
+            <h2>高光预览与选片 · 比赛 #{matchId}</h2>
+          </div>
           <button
             type="button"
             className="modal-close"
@@ -154,12 +189,15 @@ export function HighlightPreviewModal({
             disabled={submitting}
             onClick={onClose}
           >
-            ×
+            <X className="h-4 w-4" />
           </button>
         </div>
 
         {loading && (
-          <div className="preview-loading" data-testid="preview-loading">
+          <div
+            className="rounded-xl border border-[#38bdf8]/25 bg-[#0d1724]/60 p-6 text-center text-sm text-white/80"
+            data-testid="preview-loading"
+          >
             正在拉取并解析本局回放（0 积分免费预览，不扣配额、不触发 GPU 录制）…
           </div>
         )}
@@ -167,7 +205,7 @@ export function HighlightPreviewModal({
         {!loading && error && (
           <div className="notice error" role="alert">
             <span>预览解析失败：{error}</span>
-            <button type="button" className="secondary sm" onClick={onRefresh}>
+            <button type="button" className="dm-btn secondary sm" onClick={onRefresh}>
               重试解析
             </button>
           </div>
@@ -175,9 +213,14 @@ export function HighlightPreviewModal({
 
         {!loading && preview && (
           <>
-            <div className="preview-summary" data-testid="preview-summary">
-              <div className="preview-summary-main">
-                <strong className="preview-hero">{heroTitle}</strong>
+            {/* 英雄战绩摘要栏 */}
+            <div
+              className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-white/10 bg-[#08090e] p-3.5"
+              data-testid="preview-summary"
+            >
+              <div className="flex flex-wrap items-center gap-2.5">
+                <HeroPortrait heroName={preview.hero_name} heroCn={heroTitle} size="md" />
+                <strong className="text-base font-extrabold text-white">{heroTitle}</strong>
                 <span className={`pill ${preview.win ? 'win' : 'loss'}`}>
                   {preview.win ? '胜利' : '惜败'}
                 </span>
@@ -200,21 +243,25 @@ export function HighlightPreviewModal({
               </div>
               <button
                 type="button"
-                className="secondary sm"
+                className="dm-btn secondary sm"
                 disabled={loading || submitting}
                 onClick={onRefresh}
               >
+                <RefreshCw className="h-3.5 w-3.5" />
                 重新解析
               </button>
             </div>
 
             {rows.length === 0 ? (
-              <div className="preview-empty" data-testid="preview-empty">
-                <p>未自动识别到高光，可展开手动添加片段。</p>
+              <div
+                className="mt-4 rounded-xl border border-white/10 bg-[#08090e] p-6 text-center"
+                data-testid="preview-empty"
+              >
+                <p className="m-0 text-sm text-white/70">未自动识别到高光，可展开手动添加片段。</p>
                 {onManualFallback && (
                   <button
                     type="button"
-                    className="secondary sm"
+                    className="dm-btn secondary sm mt-3"
                     onClick={() => {
                       onManualFallback();
                       onClose();
@@ -226,21 +273,60 @@ export function HighlightPreviewModal({
               </div>
             ) : (
               <>
-                <div className="preview-toolbar">
-                  <span className="hint">
-                    已选 <strong>{selectedCount}</strong> / {rows.length} 段（可勾选并微调起止秒数，Steam32: {steam32Id}）
+                {/* 整局可视化高光时间轴 */}
+                <div className="mt-4 rounded-xl border border-[#38bdf8]/25 bg-[#090d16] p-3.5">
+                  <div className="mb-2 flex items-center justify-between text-xs">
+                    <span className="font-semibold text-white/85">
+                      整局高光时间轴（点击色块快速切换勾选）
+                    </span>
+                    <span className="text-white/50 dm-tnum">
+                      0:00 — {fmtSec(timelineTotalSec)}
+                    </span>
+                  </div>
+                  <div className="relative h-8 w-full overflow-hidden rounded-lg border border-white/10 bg-[#050609]">
+                    {rows.map((row) => {
+                      const s = Math.max(0, Number(row.startSec) || 0);
+                      const e = Math.max(s + 5, Number(row.endSec) || s + 15);
+                      const leftPct = Math.min(94, (s / timelineTotalSec) * 100);
+                      const widthPct = Math.max(6, Math.min(100 - leftPct, ((e - s) / timelineTotalSec) * 100));
+                      return (
+                        <button
+                          key={`tl-${row.id}`}
+                          type="button"
+                          onClick={() => toggleRow(row.id)}
+                          title={`${row.labelCn} (${fmtSec(s)} – ${fmtSec(e)})`}
+                          className="absolute top-1 bottom-1 flex items-center justify-center overflow-hidden rounded px-1 text-[10px] font-extrabold text-[#07080c] transition hover:brightness-110 cursor-pointer border-0"
+                          style={{
+                            left: `${leftPct}%`,
+                            width: `${widthPct}%`,
+                            background: segmentColor(row.type, row.checked),
+                            color: row.checked ? '#07080c' : 'rgba(255,255,255,0.55)',
+                          }}
+                        >
+                          <span className="truncate">{row.labelCn}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* 工具栏 */}
+                <div className="mt-4 mb-2.5 flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-xs text-white/65 dm-tnum">
+                    已选 <strong className="text-white">{selectedCount}</strong> / {rows.length}{' '}
+                    段（预计成片约 {Math.round(totalSelectedDur)} 秒 · Steam32: {steam32Id}）
                   </span>
-                  <div style={{ display: 'flex', gap: 6 }}>
+                  <div className="flex gap-1.5">
                     <button
                       type="button"
-                      className="secondary sm"
+                      className="dm-btn secondary sm"
                       onClick={() => toggleAll(true)}
                     >
                       全选
                     </button>
                     <button
                       type="button"
-                      className="secondary sm"
+                      className="dm-btn secondary sm"
                       onClick={() => toggleAll(false)}
                     >
                       全不选
@@ -248,7 +334,8 @@ export function HighlightPreviewModal({
                   </div>
                 </div>
 
-                <div className="preview-clip-list">
+                {/* 片段精细调整列表 */}
+                <div className="flex flex-col gap-2.5">
                   {rows.map((row) => {
                     const startNum = Number(row.startSec);
                     const endNum = Number(row.endSec);
@@ -259,10 +346,15 @@ export function HighlightPreviewModal({
                     return (
                       <div
                         key={row.id}
-                        className={`preview-clip-item${row.checked ? ' selected' : ''}`}
+                        className={cn(
+                          'rounded-xl border p-3 transition-colors',
+                          row.checked
+                            ? 'border-[#e5484d]/40 bg-[#141722]'
+                            : 'border-white/8 bg-[#090b10] opacity-70',
+                        )}
                         data-testid={`preview-clip-${row.id}`}
                       >
-                        <div className="preview-clip-top">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
                           <label className="check">
                             <input
                               type="checkbox"
@@ -272,40 +364,45 @@ export function HighlightPreviewModal({
                             />
                             <span className="pill gold">{row.labelCn}</span>
                             <span className="pill neutral">评分 {row.score}</span>
-                            <span className="preview-clip-dur mono">{durText}</span>
+                            <span className="mono text-xs text-white/75">{durText}</span>
                           </label>
-                        </div>
 
-                        <div className="preview-clip-inputs">
-                          <label className="preview-sec-field">
-                            <span>开始(秒)</span>
-                            <input
-                              type="number"
-                              min={0}
-                              step="0.5"
-                              aria-label={`${row.id} 开始秒数`}
-                              value={row.startSec}
-                              onChange={(e) => updateRowSec(row.id, 'startSec', e.target.value)}
-                            />
-                          </label>
-                          <label className="preview-sec-field">
-                            <span>结束(秒)</span>
-                            <input
-                              type="number"
-                              min={1}
-                              step="0.5"
-                              aria-label={`${row.id} 结束秒数`}
-                              value={row.endSec}
-                              onChange={(e) => updateRowSec(row.id, 'endSec', e.target.value)}
-                            />
-                          </label>
+                          <div className="flex items-center gap-2">
+                            <label className="mb-0 inline-flex items-center gap-1.5 text-[11px] text-white/60">
+                              <span>开始(秒)</span>
+                              <input
+                                type="number"
+                                min={0}
+                                step="0.5"
+                                aria-label={`${row.id} 开始秒数`}
+                                value={row.startSec}
+                                onChange={(e) => updateRowSec(row.id, 'startSec', e.target.value)}
+                                className="!w-24 !py-1 !px-2 text-xs dm-tnum"
+                              />
+                            </label>
+                            <label className="mb-0 inline-flex items-center gap-1.5 text-[11px] text-white/60">
+                              <span>结束(秒)</span>
+                              <input
+                                type="number"
+                                min={1}
+                                step="0.5"
+                                aria-label={`${row.id} 结束秒数`}
+                                value={row.endSec}
+                                onChange={(e) => updateRowSec(row.id, 'endSec', e.target.value)}
+                                className="!w-24 !py-1 !px-2 text-xs dm-tnum"
+                              />
+                            </label>
+                          </div>
                         </div>
 
                         {row.keyEvents && row.keyEvents.length > 0 && (
-                          <div className="preview-key-events">
-                            关键时刻：
+                          <div className="mt-2 flex flex-wrap items-center gap-1.5 text-[11px] text-white/55">
+                            <span>关键时刻：</span>
                             {row.keyEvents.slice(0, 5).map((ev, idx) => (
-                              <span key={`${row.id}-ev-${idx}`} className="preview-event-chip">
+                              <span
+                                key={`${row.id}-ev-${idx}`}
+                                className="rounded bg-white/[0.06] px-1.5 py-0.5 mono text-[10px] text-white/75"
+                              >
                                 {fmtSec(ev.sec)} {ev.type}
                               </span>
                             ))}
@@ -319,17 +416,17 @@ export function HighlightPreviewModal({
             )}
 
             {validationError && (
-              <div className="err" role="alert">
+              <div className="err mt-2" role="alert">
                 {validationError}
               </div>
             )}
 
             <div className="modal-foot">
               <span className="hint">从预览勾选片段免收自定义剪辑附加费</span>
-              <div style={{ display: 'flex', gap: 8 }}>
+              <div className="flex gap-2">
                 <button
                   type="button"
-                  className="secondary sm"
+                  className="dm-btn secondary sm"
                   disabled={submitting}
                   onClick={onClose}
                 >
@@ -337,6 +434,7 @@ export function HighlightPreviewModal({
                 </button>
                 <button
                   type="button"
+                  className="dm-btn sm"
                   disabled={submitting || rows.length === 0 || selectedCount === 0}
                   onClick={() => void handleSubmit()}
                 >

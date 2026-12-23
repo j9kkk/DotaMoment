@@ -136,10 +136,11 @@ func (h *Handlers) handleGetWatch(w http.ResponseWriter, r *http.Request) {
 	}
 
 	writeJSON(w, http.StatusOK, map[string]any{
-		"watch":           watch,
-		"eligible":        eligible,
-		"unread_count":    unread,
-		"watcher_enabled": h.cfg.Enabled,
+		"watch":            watch,
+		"eligible":         eligible,
+		"unread_count":     unread,
+		"watcher_enabled":  h.cfg.Enabled,
+		"bound_steam32_id": caller.Steam32ID,
 	})
 }
 
@@ -164,7 +165,21 @@ func (h *Handlers) handlePutWatch(w http.ResponseWriter, r *http.Request) {
 		writeAPIError(w, http.StatusBadRequest, "请求体 JSON 格式错误或超过 16 KiB 上限", "BAD_REQUEST")
 		return
 	}
-	if req.Steam32ID <= 0 || req.Steam32ID > math.MaxUint32 {
+	steam32ID := req.Steam32ID
+	if h.cfg.AuthEnabled {
+		if req.Enabled && caller.Steam32ID <= 0 {
+			writeAPIError(w, http.StatusBadRequest, "开启赛后高光自动监测前，请先绑定 Dota 2 好友代码（Steam32 ID）", CodeSteamBindRequired)
+			return
+		}
+		if caller.Steam32ID > 0 {
+			steam32ID = caller.Steam32ID
+		} else if !req.Enabled && steam32ID <= 0 {
+			if existing, _ := h.store.GetWatch(ownerID); existing != nil && existing.Steam32ID > 0 {
+				steam32ID = existing.Steam32ID
+			}
+		}
+	}
+	if steam32ID <= 0 || steam32ID > math.MaxUint32 {
 		writeAPIError(w, http.StatusBadRequest, "steam32_id 必须为合法正整数（1–4294967295）", "BAD_REQUEST")
 		return
 	}
@@ -188,7 +203,7 @@ func (h *Handlers) handlePutWatch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	watch, err := h.store.UpsertWatch(ownerID, req.Steam32ID, req.Enabled, minKills, req.NotifyWeChat)
+	watch, err := h.store.UpsertWatch(ownerID, steam32ID, req.Enabled, minKills, req.NotifyWeChat)
 	if err != nil {
 		writeAPIError(w, http.StatusInternalServerError, "保存自动监测配置失败", "INTERNAL_ERROR")
 		return
@@ -301,6 +316,10 @@ func (h *Handlers) handleCheckNow(w http.ResponseWriter, r *http.Request) {
 	}
 	if h.cfg.AuthEnabled && !eligible {
 		writeAPIError(w, http.StatusForbidden, "立即检测高光对局为创作者月卡/季卡专属权益，请先开通会员", CodeSubscriptionRequired)
+		return
+	}
+	if h.cfg.AuthEnabled && caller.Steam32ID <= 0 {
+		writeAPIError(w, http.StatusBadRequest, "请先绑定 Dota 2 好友代码（Steam32 ID）后再执行高光检测", CodeSteamBindRequired)
 		return
 	}
 

@@ -4,6 +4,7 @@ import { MemoryRouter } from 'react-router-dom';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { AuthProvider } from '../context/AuthContext';
 import { Jobs } from '../pages/Jobs';
+import { Settings } from '../pages/Settings';
 import { Studio } from '../pages/Studio';
 import { CLIP_TYPE_LABEL_CN, clipLabelCN } from '../utils/format';
 
@@ -108,8 +109,6 @@ describe('Phase 4 Creator Suite (React Web)', () => {
     const createPresetCalls: Array<Record<string, unknown>> = [];
     const deletedPresetIds: string[] = [];
     const dismissedAlertIds: number[] = [];
-    const watchPutCalls: Array<Record<string, unknown>> = [];
-    let checkNowCalled = false;
 
     const presetsState = [
       {
@@ -202,7 +201,6 @@ describe('Phase 4 Creator Suite (React Web)', () => {
       }
       if (url === '/api/me/watch' && method === 'PUT') {
         const body = JSON.parse(String(init?.body || '{}')) as Record<string, unknown>;
-        watchPutCalls.push(body);
         return jsonResponse({
           ok: true,
           eligible: true,
@@ -245,7 +243,6 @@ describe('Phase 4 Creator Suite (React Web)', () => {
         return jsonResponse({ ok: true, alert_id: 77 });
       }
       if (url === '/api/me/watch/check-now' && method === 'POST') {
-        checkNowCalled = true;
         return jsonResponse({
           ok: true,
           checked_matches: 15,
@@ -461,22 +458,137 @@ describe('Phase 4 Creator Suite (React Web)', () => {
       expect(deletedPresetIds).toContain('pr_dual_1');
     });
 
-    // 5. 忽略提醒 + 立即检测 + 保存监测设置
+    // 5. 忽略提醒；监测设置卡片已迁移至 Settings 页，不再出现在创作台
     await user.click(within(screen.getByTestId('watch-alerts-banner')).getByRole('button', { name: '忽略' }));
     await waitFor(() => {
       expect(dismissedAlertIds).toContain(77);
     });
+    expect(screen.queryByTestId('watch-control-card')).not.toBeInTheDocument();
+  });
 
-    const watchCard = screen.getByTestId('watch-control-card');
+  it('hosts auto-watch settings in Settings page and enforces Steam32 binding before enabling', async () => {
+    const user = userEvent.setup();
+    const watchPutCalls: Array<Record<string, unknown>> = [];
+    let checkNowCalled = false;
+    let boundSteam32 = 0;
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      const method = (init?.method || 'GET').toUpperCase();
+
+      if (url === '/api/auth/me') {
+        return jsonResponse({
+          ...AUTHED_USER_PAYLOAD,
+          user: { ...AUTHED_USER_PAYLOAD.user, steam32_id: boundSteam32 },
+        });
+      }
+      if (url === '/api/me/watch' && method === 'GET') {
+        return jsonResponse({
+          watch:
+            boundSteam32 > 0
+              ? {
+                  user_id: 'u_creator',
+                  steam32_id: boundSteam32,
+                  enabled: true,
+                  min_kills: 10,
+                  notify_wechat: false,
+                  last_seen_match_id: 0,
+                  last_checked_at: '',
+                  created_at: '2026-12-20T00:00:00Z',
+                  updated_at: '2026-12-20T03:00:00Z',
+                }
+              : null,
+          eligible: true,
+          unread_count: 0,
+          watcher_enabled: true,
+          bound_steam32_id: boundSteam32,
+        });
+      }
+      if (url.startsWith('/api/me/watch/alerts') && method === 'GET') {
+        return jsonResponse({ unread_count: 0, items: [] });
+      }
+      if (url === '/api/me/watch' && method === 'PUT') {
+        const body = JSON.parse(String(init?.body || '{}')) as Record<string, unknown>;
+        watchPutCalls.push(body);
+        return jsonResponse({
+          ok: true,
+          eligible: true,
+          watch: {
+            user_id: 'u_creator',
+            steam32_id: body.steam32_id,
+            enabled: Boolean(body.enabled),
+            min_kills: body.min_kills ?? 10,
+            notify_wechat: false,
+            last_seen_match_id: 0,
+            last_checked_at: '',
+            created_at: '2026-12-20T00:00:00Z',
+            updated_at: '2026-12-20T03:05:00Z',
+          },
+        });
+      }
+      if (url === '/api/me/watch/check-now' && method === 'POST') {
+        checkNowCalled = true;
+        return jsonResponse({
+          ok: true,
+          checked_matches: 15,
+          new_alerts: [
+            {
+              alert_id: 88,
+              user_id: 'u_creator',
+              match_id: 8123456999,
+              steam32_id: boundSteam32,
+              hero_cn: '祈求者',
+              kills: 16,
+              deaths: 1,
+              assists: 12,
+              win: true,
+              reason: '超高 KDA 胜局 (16/1/12)',
+              status: 'unread',
+              created_at: '2026-12-20T03:10:00Z',
+            },
+          ],
+          unread_count: 1,
+        });
+      }
+      return jsonResponse({});
+    });
+
+    // 1. 未绑定 Steam32 时，设置页明确拦截并展示「立即绑定 Steam32 ID」入口
+    const { unmount } = render(
+      <MemoryRouter initialEntries={['/settings']}>
+        <AuthProvider>
+          <Settings />
+        </AuthProvider>
+      </MemoryRouter>,
+    );
+
+    const bindGate = await screen.findByTestId('watch-steam-bind-required');
+    expect(bindGate).toHaveTextContent('请先绑定 Dota 2 好友代码（Steam32 ID）');
+    expect(screen.queryByRole('button', { name: '保存监测设置' })).not.toBeInTheDocument();
+    unmount();
+
+    // 2. 绑定 Steam32 后，可正常保存监测设置并点击立即检测
+    boundSteam32 = 170896543;
+    render(
+      <MemoryRouter initialEntries={['/settings']}>
+        <AuthProvider>
+          <Settings />
+        </AuthProvider>
+      </MemoryRouter>,
+    );
+
+    const watchCard = await screen.findByTestId('watch-control-card');
+    expect(screen.queryByTestId('watch-steam-bind-required')).not.toBeInTheDocument();
     await user.click(within(watchCard).getByRole('button', { name: '立即检测' }));
     await waitFor(() => {
       expect(checkNowCalled).toBe(true);
-      expect(screen.getByTestId('watch-alerts-banner')).toHaveTextContent('祈求者');
+      expect(screen.getByTestId('settings-notice')).toHaveTextContent('发现 1 条新高光对局提醒');
     });
 
     await user.click(within(watchCard).getByRole('button', { name: '保存监测设置' }));
     await waitFor(() => {
       expect(watchPutCalls).toHaveLength(1);
+      expect(watchPutCalls[0].steam32_id).toBe(170896543);
     });
   });
 

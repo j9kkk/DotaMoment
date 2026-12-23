@@ -56,6 +56,7 @@ func (testWatcherIdentityAdapter) Caller(r *http.Request) watcher.CallerInfo {
 	return watcher.CallerInfo{
 		UserID:        id.User.ID,
 		Role:          id.User.Role,
+		Steam32ID:     id.User.Steam32ID,
 		Authenticated: true,
 	}
 }
@@ -1093,7 +1094,7 @@ func TestPhase4E2E_CreatorKitVIPGateAndWatchAutoRendered(t *testing.T) {
 
 	owner := newJarClient(t)
 	vipVisitor := newJarClient(t)
-	devLogin(t, owner, env.ts.URL, "creator_user", "user", 0)
+	devLogin(t, owner, env.ts.URL, "creator_user", "user", 30001)
 	devLogin(t, vipVisitor, env.ts.URL, "vip_visitor", "user", 0)
 	// 给 vipVisitor 通过沙箱购买月卡以验证 share_token 访客即使持月卡也 jianying_eligible=false
 	visOrdResp, visOrdBody := doClientJSON(t, vipVisitor, env.ts.URL, http.MethodPost, "/api/billing/orders", map[string]any{

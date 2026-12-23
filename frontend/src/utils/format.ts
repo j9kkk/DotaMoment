@@ -4,9 +4,9 @@ export const STORAGE_STEAM_KEY = 'dotamoment.steam32_id';
 export const STORAGE_PENDING_REF_KEY = 'dotamoment.pending_ref';
 
 export const FALLBACK_TEMPLATE: Template = {
-  id: 'esports-clean-16x9',
-  name: '电竞简洁风 (16:9)',
-  description: '16:9 横屏电竞简洁风',
+  id: 'cinema-combat-16x9',
+  name: '电影级战斗混剪 (16:9)',
+  description: '电影级高燃战斗混剪：宽银幕黑边 + 变速推镜 + 史诗 BGM 踩点',
   aspect: '16:9',
   width: 1920,
   height: 1080,
@@ -20,18 +20,26 @@ export const STATUS_TEXT: Record<string, string> = {
   rendering: '渲染中',
   done: '已完成',
   failed: '失败',
+  cancelled: '已终止',
 };
 
 export const STAGE_TEXT: Record<string, string> = {
-  queued: '排队中',
+  queued: '排队等待处理',
   fetching_replay: '拉取回放',
   opening_replay: '打开回放',
   parsing_replay: '解析回放',
   detecting_highlights: '识别高光',
-  highlights_ready: '高光已就绪',
-  requeued_after_restart: '重启后重新排队',
-  claimed: '渲染节点已领取',
+  highlights_ready: '高光已就绪，等待渲染',
+  requeued_after_restart: '排队等待渲染节点接单',
+  claimed: '渲染节点已接单',
+  loading_replay: '加载回放中',
+  recording_clip: '实录高光片段',
+  recording: '实录高光片段',
+  compositing: '混剪合成成片',
+  encoding: '硬件编码中',
+  uploading: '上传成片与封面',
   rendered: '渲染完成',
+  cancelled: '用户已终止',
 };
 
 export const BGM_TEXT: Record<string, string> = {
@@ -125,6 +133,9 @@ export function clipLabelCN(type?: string, label?: string): string {
   const normLabel = normalizeClipKey(trimmedLabel);
 
   if (normType === 'custom' && trimmedLabel && normLabel !== 'custom' && normLabel !== 'custom_clip') {
+    if (normLabel && CLIP_LABEL_ALIAS_CN[normLabel]) {
+      return CLIP_LABEL_ALIAS_CN[normLabel];
+    }
     return trimmedLabel;
   }
   if (normType && CLIP_LABEL_ALIAS_CN[normType]) {

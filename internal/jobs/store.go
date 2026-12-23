@@ -20,13 +20,14 @@ import (
 	"github.com/j9kkk/dotamoment/internal/analyzer"
 )
 
-// 任务状态机：analyzing → ready_to_render → rendering → done，任一阶段可 → failed。
+// 任务状态机：analyzing → ready_to_render → rendering → done，任一阶段可 → failed 或用户主动 → cancelled。
 const (
 	StatusAnalyzing     = "analyzing"
 	StatusReadyToRender = "ready_to_render"
 	StatusRendering     = "rendering"
 	StatusDone          = "done"
 	StatusFailed        = "failed"
+	StatusCancelled     = "cancelled"
 )
 
 // 画质档位与自定义选项约束。
@@ -56,6 +57,9 @@ var ErrNotAnalyzing = errors.New("job is not analyzing")
 
 // ErrWorkerMismatch 表示任务租约归属其他 Worker，拒绝跨 Worker 心跳或结果上报。
 var ErrWorkerMismatch = errors.New("job owned by another worker")
+
+// ErrJobNotCancellable 表示任务已处于终态（done/failed/cancelled），不能再主动终止。
+var ErrJobNotCancellable = errors.New("job cannot be cancelled")
 
 // CustomClipReq 是用户手动指定的回放时间段（游戏内秒数）。
 type CustomClipReq struct {
@@ -953,8 +957,8 @@ func (s *Store) FindReusableWithOptions(matchID, steam32ID int64, templateID str
 		templateID = DefaultTemplateID
 	}
 	rows, err := s.db.Query(`SELECT `+jobColumns+` FROM jobs
-		WHERE match_id = ? AND steam32_id = ? AND template_id = ? AND status != ?
-		ORDER BY created_at DESC, rowid DESC`, matchID, steam32ID, templateID, StatusFailed)
+		WHERE match_id = ? AND steam32_id = ? AND template_id = ? AND status NOT IN (?, ?)
+		ORDER BY created_at DESC, rowid DESC`, matchID, steam32ID, templateID, StatusFailed, StatusCancelled)
 	if err != nil {
 		return nil, err
 	}
@@ -990,8 +994,8 @@ func (s *Store) FindReusableWithOptionsByUser(ownerKey string, matchID, steam32I
 		templateID = DefaultTemplateID
 	}
 	rows, err := s.db.Query(`SELECT `+jobColumns+` FROM jobs
-		WHERE user_id = ? AND match_id = ? AND steam32_id = ? AND template_id = ? AND status != ?
-		ORDER BY created_at DESC, rowid DESC`, strings.TrimSpace(ownerKey), matchID, steam32ID, templateID, StatusFailed)
+		WHERE user_id = ? AND match_id = ? AND steam32_id = ? AND template_id = ? AND status NOT IN (?, ?)
+		ORDER BY created_at DESC, rowid DESC`, strings.TrimSpace(ownerKey), matchID, steam32ID, templateID, StatusFailed, StatusCancelled)
 	if err != nil {
 		return nil, err
 	}
@@ -1270,6 +1274,8 @@ func (s *Store) DeleteReturningAllMedia(id string) (videoKey, posterKey, coverKe
 	if n, _ := res.RowsAffected(); n != 1 {
 		return "", "", "", ErrJobActive
 	}
+	// 同步清理关联订阅记录（若通知表已初始化，忽略表不存在错误）
+	_, _ = tx.Exec(`DELETE FROM job_subscriptions WHERE job_id = ?`, id)
 	if err := tx.Commit(); err != nil {
 		return "", "", "", err
 	}
@@ -1282,13 +1288,101 @@ func (s *Store) DeleteReturningAllMedia(id string) (videoKey, posterKey, coverKe
 	if err := os.Remove(s.CoverPath(id)); err != nil && !os.IsNotExist(err) {
 		return videoKey, posterKey, coverKey, fmt.Errorf("清理电竞封面失败: %w", err)
 	}
+	// 彻底清理 outputs 目录下可能残留的该任务附属文件（如临时文件、派生片段等）
+	if matches, gerr := filepath.Glob(filepath.Join(s.OutputDir(), id+".*")); gerr == nil {
+		for _, p := range matches {
+			_ = os.Remove(p)
+		}
+	}
+	if matches, gerr := filepath.Glob(filepath.Join(s.OutputDir(), id+"_*")); gerr == nil {
+		for _, p := range matches {
+			_ = os.Remove(p)
+		}
+	}
 	return videoKey, posterKey, coverKey, nil
 }
 
-// RecoverInFlight 在控制面启动时收口上次进程遗留的在途任务：
-//   - rendering：重置为 ready_to_render（stage=requeued_after_restart, progress=0, worker_id=”），Worker 可自动续跑；
-//   - analyzing：标记 failed（分析过程无法续跑，只能由用户重试），并在同一事务内触发退款钩子。
+// Cancel 原子终止进行中的任务（analyzing / ready_to_render / rendering），
+// 在同一事务内触发全额退款钩子并将 cost_credits 归零，确保主动终止不计入任何积分或配额消耗。
+func (s *Store) Cancel(id string) (*Job, error) {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+
+	var (
+		status      string
+		info        JobBillingInfo
+		createdUnix int64
+	)
+	err = tx.QueryRow(
+		`SELECT status, user_id, client_ip, billing_state, cost_credits, created_at FROM jobs WHERE id = ?`,
+		id,
+	).Scan(&status, &info.UserID, &info.ClientIP, &info.BillingState, &info.CostCredits, &createdUnix)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	if status != StatusAnalyzing && status != StatusReadyToRender && status != StatusRendering {
+		return nil, ErrJobNotCancellable
+	}
+	info.JobID = id
+	info.CreatedAt = time.Unix(createdUnix, 0).UTC()
+
+	now := time.Now().Unix()
+	res, err := tx.Exec(
+		`UPDATE jobs SET status = ?, stage = ?, error = ?, worker_id = '', updated_at = ?
+		 WHERE id = ? AND status IN (?, ?, ?)`,
+		StatusCancelled, StatusCancelled, "已由用户主动终止（未扣费）", now,
+		id, StatusAnalyzing, StatusReadyToRender, StatusRendering,
+	)
+	if err != nil {
+		return nil, err
+	}
+	if n, _ := res.RowsAffected(); n != 1 {
+		return nil, ErrJobNotCancellable
+	}
+
+	newState := info.BillingState
+	if s.hooks != nil && s.hooks.OnJobFailedTx != nil {
+		var herr error
+		newState, herr = s.hooks.OnJobFailedTx(tx, info)
+		if herr != nil {
+			return nil, herr
+		}
+	}
+	if _, uerr := tx.Exec(
+		`UPDATE jobs SET billing_state = ?, cost_credits = 0 WHERE id = ?`,
+		newState, id,
+	); uerr != nil {
+		return nil, uerr
+	}
+
+	row := tx.QueryRow(`SELECT `+jobColumns+` FROM jobs WHERE id = ?`, id)
+	job, err := scanJob(row)
+	if err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return job, nil
+}
+
+// RecoverInFlight 在控制面启动时收口上次进程遗留的在途任务（无宽限期，供测试与全量冷启动使用）。
 func (s *Store) RecoverInFlight() (requeued int, failed int, err error) {
+	return s.RecoverInFlightWithGrace(0)
+}
+
+// RecoverInFlightWithGrace 在控制面启动时收口在途任务：
+//   - analyzing：标记 failed（分析在控制面进程内执行，重启后无法续跑），并在同一事务内触发退款钩子；
+//   - rendering：当 renderGrace <= 0 时全部重置为 ready_to_render；
+//     当 renderGrace > 0 时仅重置已超过宽限期或无 worker_id 的失联任务，
+//     保留独立渲染容器仍在活跃执行中的任务，避免控制面热重启打断正常渲染。
+func (s *Store) RecoverInFlightWithGrace(renderGrace time.Duration) (requeued int, failed int, err error) {
 	tx, err := s.db.Begin()
 	if err != nil {
 		return 0, 0, err
@@ -1296,8 +1390,17 @@ func (s *Store) RecoverInFlight() (requeued int, failed int, err error) {
 	defer tx.Rollback()
 	now := time.Now().Unix()
 
-	res, err := tx.Exec(`UPDATE jobs SET status = ?, stage = ?, progress = 0, worker_id = '', updated_at = ? WHERE status = ?`,
-		StatusReadyToRender, "requeued_after_restart", now, StatusRendering)
+	var res sql.Result
+	if renderGrace <= 0 {
+		res, err = tx.Exec(`UPDATE jobs SET status = ?, stage = ?, progress = 0, worker_id = '', updated_at = ? WHERE status = ?`,
+			StatusReadyToRender, "requeued_after_restart", now, StatusRendering)
+	} else {
+		cutoff := now - int64(renderGrace.Seconds())
+		res, err = tx.Exec(
+			`UPDATE jobs SET status = ?, stage = ?, progress = 0, worker_id = '', updated_at = ?
+			 WHERE status = ? AND (COALESCE(worker_id, '') = '' OR updated_at < ?)`,
+			StatusReadyToRender, "requeued_after_restart", now, StatusRendering, cutoff)
+	}
 	if err != nil {
 		return 0, 0, err
 	}

@@ -163,12 +163,14 @@ describe('Studio page', () => {
     });
     expect(estimateCalls.some((c) => c.quality === 'high')).toBe(true);
 
-    // 校验 id="force" 复选框存在，并提交手动任务验证 reused 提示
+    // 切换至「指定比赛 ID」标签页，校验 id="force" 复选框存在，并提交手动任务验证 reused 提示
+    expect(screen.getByRole('tab', { name: '按玩家查战绩' })).toHaveAttribute('aria-selected', 'true');
+    await user.click(screen.getByRole('tab', { name: '指定比赛 ID' }));
+
     const forceCheckbox = document.getElementById('force') as HTMLInputElement;
     expect(forceCheckbox).not.toBeNull();
     expect(forceCheckbox.type).toBe('checkbox');
 
-    await user.click(screen.getByText(/高级选项：手动输入/));
     await user.type(screen.getByLabelText('比赛 ID（match_id）'), '8123456789');
     await user.type(screen.getByLabelText('玩家好友代码（steam32_id）'), '170896543');
     await user.click(forceCheckbox);

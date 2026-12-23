@@ -130,8 +130,13 @@ describe('Jobs page', () => {
     );
 
     await waitFor(() => {
-      expect(screen.getByText('job_done_1')).toBeInTheDocument();
+      expect(screen.getByText('敌法师')).toBeInTheDocument();
+      expect(document.querySelector('[data-job-id="job_done_1"]')).toBeInTheDocument();
     });
+
+    // 验证成片库网格支持自适应多列布局（14 寸屏 4 列、大屏自动扩展更多列）
+    const jobsGrid = screen.getByTestId('jobs-grid');
+    expect(jobsGrid.className).toContain('repeat(auto-fill,minmax(min(100%,290px),1fr))');
 
     // 复制分享链接 -> 产生持久 notice 且链接带 ?t=tok_secret_xyz
     await user.click(screen.getByRole('button', { name: '复制分享链接' }));

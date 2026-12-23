@@ -157,7 +157,7 @@ export function Jobs() {
 
   return (
     <div className="dm-shell-bg">
-      <main className="page-main">
+      <main className="page-main !max-w-none !px-4 sm:!px-6 lg:!px-8">
         <div className="page-header">
           <div>
             <div className="mb-1.5 inline-flex items-center gap-2 text-[11px] font-bold uppercase tracking-[0.16em] text-[#f0b849]">
@@ -237,7 +237,10 @@ export function Jobs() {
             </Link>
           </div>
         ) : (
-          <div className="grid grid-cols-1 items-start gap-4 md:grid-cols-2">
+          <div
+            data-testid="jobs-grid"
+            className="grid items-start gap-4 grid-cols-[repeat(auto-fill,minmax(min(100%,290px),1fr))]"
+          >
             {filteredJobs.map((job) => (
               <JobCard
                 key={job.job_id}

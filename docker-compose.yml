@@ -61,6 +61,7 @@ services:
     build:
       context: .
       dockerfile: docker/Dockerfile.renderer
+      network: host
       args:
         BASE_IMAGE: ${BASE_IMAGE:-debian:trixie-slim}
         DEBIAN_MIRROR: ${DEBIAN_MIRROR:-}

@@ -40,6 +40,64 @@
   font-size: 23rpx;
 }
 
+.active-progress-box {
+  background-color: #0d1117;
+  border: 2rpx solid #21262d;
+  border-radius: 14rpx;
+  padding: 16rpx 18rpx;
+}
+
+.pipeline-steps {
+  display: flex;
+  gap: 8rpx;
+}
+
+.pipeline-step {
+  flex: 1;
+  text-align: center;
+  font-size: 20rpx;
+  padding: 6rpx 0;
+  border-radius: 8rpx;
+  background-color: rgba(255, 255, 255, 0.04);
+  color: #6e7681;
+}
+
+.pipeline-step.step-done {
+  background-color: rgba(48, 209, 141, 0.14);
+  color: #30d18d;
+  font-weight: 600;
+}
+
+.pipeline-step.step-active {
+  background-color: rgba(240, 184, 73, 0.18);
+  color: #f0b849;
+  font-weight: 700;
+}
+
+.eta-line {
+  font-size: 22rpx;
+  color: #f6d383;
+  font-weight: 600;
+}
+
+.stage-hint-line {
+  font-size: 21rpx;
+  color: #8b949e;
+  line-height: 1.45;
+}
+
+.mt-4 {
+  margin-top: 6rpx;
+}
+
+.mt-8 {
+  margin-top: 10rpx;
+}
+
+.mb-12 {
+  margin-bottom: 12rpx;
+}
+
 .poster-wrap {
   position: relative;
   width: 100%;
@@ -99,12 +157,24 @@
 .kit-drawer-sheet {
   width: 100%;
   max-height: 85vh;
-  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
   background-color: #161b22;
   border-top: 2rpx solid #30363d;
   border-radius: 24rpx 24rpx 0 0;
-  padding: 28rpx 26rpx 40rpx;
+  padding: 28rpx 26rpx calc(40rpx + env(safe-area-inset-bottom));
   box-sizing: border-box;
+}
+
+.kit-drawer-header,
+.kit-drawer-footer {
+  flex-shrink: 0;
+}
+
+.kit-drawer-scroll {
+  max-height: 60vh;
+  width: 100%;
 }
 
 .kit-drawer-close {
@@ -163,6 +233,7 @@
 }
 
 .kit-copy-title {
+  display: block;
   font-size: 28rpx;
   font-weight: 700;
   color: #f0f6fc;
@@ -187,4 +258,18 @@
   width: 100%;
   height: 84rpx;
   font-size: 28rpx;
+}
+
+.kit-save-cover-btn {
+  width: 100%;
+}
+
+.kit-jianying-tip {
+  font-size: 22rpx;
+  color: #79c0ff;
+  background-color: rgba(68, 147, 248, 0.12);
+  border: 1rpx solid rgba(68, 147, 248, 0.3);
+  border-radius: 12rpx;
+  padding: 12rpx 16rpx;
+  line-height: 1.5;
 }

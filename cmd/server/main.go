@@ -51,8 +51,15 @@ func main() {
 
 	// Phase 2: 共享单写连接 jobs.db 初始化 auth / billing / payment 仓库与网关（wechat_v3 缺密钥 fail-fast）。
 	authCfg := auth.ConfigFromEnv()
+	if err := auth.ValidateRuntimeConfig(authCfg); err != nil {
+		logger.Error("invalid auth runtime config", "error", err)
+		os.Exit(1)
+	}
 	pricingCfg := billing.PricingConfigFromEnv()
 	payCfg := payment.ConfigFromEnv()
+	if payCfg.WeChatJSAPIAppID == "" && authCfg.WeChatMPAppID != "" {
+		payCfg.WeChatJSAPIAppID = authCfg.WeChatMPAppID
+	}
 	adminDevOpen := envBool("ADMIN_DEV_OPEN", false)
 
 	authStore, err := auth.NewStore(store.DB(), authCfg)
@@ -124,6 +131,10 @@ func main() {
 	if authCfg.Enabled {
 		store.SetLifecycleHooks(jobs.NewBillingLifecycleHooks(authStore, billingStore))
 	}
+	store.SetOnJobCancelled(func(jobID string) error {
+		_, err := notifyStore.DeletePendingByJob(jobID)
+		return err
+	})
 
 	// 启动监听前先收口上次进程遗留的在途任务：
 	// - analyzing（控制面进程内）立即收口并退款；
@@ -144,6 +155,7 @@ func main() {
 		logger.Error("init storage provider failed", "backend", storageCfg.Backend, "error", err)
 		os.Exit(1)
 	}
+	cleanupCfg := jobs.CleanupConfigFromEnv()
 
 	alertCfg := obs.AlertConfigFromEnv()
 	alerter := obs.NewAlerter(alertCfg)
@@ -187,6 +199,7 @@ func main() {
 	srv.ReadyRequireWorker = readyRequireWorker
 	srv.Storage = storageProvider
 	srv.StorageConfig = storageCfg
+	srv.OutputsTTLDays = cleanupCfg.OutputsTTLDays()
 	srv.PublicBaseURL = strings.TrimSpace(os.Getenv("PUBLIC_BASE_URL"))
 	srv.Alerter = alerter
 	srv.Logger = logger
@@ -237,6 +250,8 @@ func main() {
 		PaymentProvider:     payGateway.Name(),
 		NotifyProvider:      notifyDispatcher.Provider(),
 		SubscribeTemplateID: notifyDispatcher.DefaultTemplateID(),
+		AdminDevOpen:        adminDevOpen,
+		WatcherEnabled:      watcherCfg.Enabled,
 		RewardInviter:       pricingCfg.ReferralInviterCredits,
 		RewardInvitee:       pricingCfg.ReferralInviteeCredits,
 		Mailer:              emailSender,
@@ -302,13 +317,16 @@ func main() {
 			return billingStore.BindReferral(inviterID, inviteeID)
 		},
 	})
+	authHandlers.SetStorageFeatures(storageProvider.Name(), cleanupCfg.OutputsTTLDays(), cleanupCfg.ClipsTTLDays())
 	billingHandlers := billing.NewHandlers(billingStore, policyEngine, billing.HandlerDeps{
 		AuthEnabled:     authCfg.Enabled,
 		HasMasterTape:   store.HasMasterTape,
 		HasMatchPreview: store.HasValidPreview,
+		GetMatchPreview: store.LookupPreviewMeta,
 		GetGuestQuota: func(r *http.Request, id auth.Identity) (auth.GuestQuotaStatus, error) {
 			return authStore.GetGuestQuota(id.GuestID, jobs.ClientIP(r, rateCfg.TrustProxyHeaders), time.Now())
 		},
+		EstimateQueue: srv.EstimateQueueForBilling,
 	})
 	idAdapter := paymentIdentityAdapter{}
 	paySvc := payment.NewService(
@@ -319,6 +337,16 @@ func main() {
 		payCfg,
 	)
 	paySvc.SetLogger(logger)
+	paySvc.SetOnOrderRefundedTx(func(tx *sql.Tx, order *payment.Order, outcome payment.RefundOutcome, operatorID, reason string) error {
+		if order == nil {
+			return nil
+		}
+		detail := fmt.Sprintf(
+			"order_no=%s user_id=%s amount_fen=%d clawed_back_credits=%d subscription_cancelled=%v reason=%s",
+			order.OrderNo, order.UserID, order.AmountFen, outcome.ClawedBackCredits, outcome.SubscriptionCancelled, reason,
+		)
+		return authStore.RecordAuditTx(tx, operatorID, order.UserID, "order_refund", "ok", "", "", detail)
+	})
 	paySvc.SetOnOrderPaid(func(order *payment.Order) {
 		if order == nil {
 			return
@@ -353,8 +381,10 @@ func main() {
 		billingStore:       billingStore,
 		workers:            workers,
 		workerOfflineAfter: workerOfflineAfter,
+		finishMu:           srv.FinishMutex(),
 	}
 	adminHandlers := payment.NewAdminHandlers(adminBackend, payStore, idAdapter, authCfg.Enabled, adminDevOpen)
+	adminHandlers.SetPaymentService(paySvc)
 	notifyHandlers := notify.NewHandlers(notifyStore, notifyJobLookupAdapter{store: store}, notifyIdentityAdapter{}, notifyCfg)
 	analyticsHandlers := analytics.NewHandlers(analyticsStore, analyticsIdentityAdapter{}, authCfg.Enabled, adminDevOpen)
 
@@ -408,8 +438,8 @@ func main() {
 	var bgWG sync.WaitGroup
 
 	// 启动后台单机防爆盘 TTL/LRU 清理器，随 ctx 取消优雅退出。
-	cleanupCfg := jobs.CleanupConfigFromEnv()
 	cleaner := jobs.NewCleaner(store, cleanupCfg)
+	cleaner.SetSkipMarkMediaExpired(storageProvider.Name() == storage.BackendS3)
 	cleaner.SetLowDiskCallback(func(freeBytes, minFreeBytes uint64) {
 		freeGiB := float64(freeBytes) / float64(1<<30)
 		minGiB := float64(minFreeBytes) / float64(1<<30)
@@ -686,6 +716,34 @@ func (a paymentFulfillerAdapter) FulfillOrderTx(tx *sql.Tx, order *payment.Order
 	}
 }
 
+func (a paymentFulfillerAdapter) RefundOrderTx(tx *sql.Tx, order *payment.Order, sku payment.SKUInfo, operatorID, reason string) (payment.RefundOutcome, error) {
+	var out payment.RefundOutcome
+	switch sku.Kind {
+	case billing.SKUKindCredits:
+		if sku.Credits > 0 {
+			clawed, err := a.billingStore.ClawbackCreditsTx(tx, order.UserID, sku.Credits, order.OrderNo, operatorID, reason)
+			if err != nil {
+				return out, err
+			}
+			out.ClawedBackCredits = clawed
+		}
+	case billing.SKUKindSubscription:
+		cancelled, err := a.billingStore.RevokeSubscriptionForOrderTx(tx, order.UserID, sku.DurationDays, order.OrderNo)
+		if err != nil {
+			return out, err
+		}
+		out.SubscriptionCancelled = cancelled
+		if sku.Credits > 0 {
+			clawed, err := a.billingStore.ClawbackCreditsTx(tx, order.UserID, sku.Credits, order.OrderNo, operatorID, reason)
+			if err != nil {
+				return out, err
+			}
+			out.ClawedBackCredits = clawed
+		}
+	}
+	return out, nil
+}
+
 type paymentIdentityAdapter struct{}
 
 func (paymentIdentityAdapter) Caller(r *http.Request) payment.CallerInfo {
@@ -757,6 +815,7 @@ type adminBackendAdapter struct {
 	billingStore       *billing.Store
 	workers            *jobs.WorkerRegistry
 	workerOfflineAfter time.Duration
+	finishMu           *sync.Mutex
 }
 
 func (a *adminBackendAdapter) Overview(ctx context.Context) (*payment.AdminOverview, error) {
@@ -778,8 +837,20 @@ func (a *adminBackendAdapter) Overview(ctx context.Context) (*payment.AdminOverv
 		return nil, err
 	}
 	var snap jobs.WorkerStatusSnapshot
+	workerItems := make([]payment.AdminWorkerItem, 0)
 	if a.workers != nil {
 		snap = a.workers.Snapshot(now, a.workerOfflineAfter)
+		for _, w := range a.workers.ListWorkers(now, a.workerOfflineAfter) {
+			workerItems = append(workerItems, payment.AdminWorkerItem{
+				WorkerID:    w.WorkerID,
+				Online:      w.Online,
+				FirstSeenAt: w.FirstSeenAt,
+				LastSeenAt:  w.LastSeenAt,
+				LastSeenSec: w.LastSeenSec,
+				UptimeSec:   w.UptimeSec,
+				JobsClaimed: w.JobsClaimed,
+			})
+		}
 	}
 	return &payment.AdminOverview{
 		UsersTotal:    usersTotal,
@@ -791,6 +862,8 @@ func (a *adminBackendAdapter) Overview(ctx context.Context) (*payment.AdminOverv
 		InFlightJobs:  inflight,
 		WorkerOnline:  snap.Online,
 		ActiveWorkers: snap.ActiveWorkers,
+		WorkerCount:   snap.ActiveWorkers,
+		Workers:       workerItems,
 	}, nil
 }
 
@@ -892,7 +965,7 @@ func (a *adminBackendAdapter) AdjustUserCredits(ctx context.Context, userID stri
 	}, nil
 }
 
-func (a *adminBackendAdapter) UpdateUserStatus(ctx context.Context, userID, status string) (string, int64, error) {
+func (a *adminBackendAdapter) UpdateUserStatus(ctx context.Context, userID, status, operatorID, reason string) (string, int64, error) {
 	u, revoked, err := a.authStore.UpdateUserStatus(userID, status)
 	if err != nil {
 		if errors.Is(err, auth.ErrUserNotFound) {
@@ -900,19 +973,27 @@ func (a *adminBackendAdapter) UpdateUserStatus(ctx context.Context, userID, stat
 		}
 		return "", 0, err
 	}
+	actor := strings.TrimSpace(operatorID)
+	if actor == "" {
+		actor = adminActorFromContext(ctx)
+	}
+	detail := fmt.Sprintf("status=%s revoked_sessions=%d", u.Status, revoked)
+	if r := strings.TrimSpace(reason); r != "" {
+		detail += " reason=" + r
+	}
 	_ = a.authStore.RecordAudit(
-		adminActorFromContext(ctx),
+		actor,
 		userID,
 		"admin_update_status",
 		"ok",
 		"",
 		"",
-		fmt.Sprintf("status=%s revoked_sessions=%d", u.Status, revoked),
+		detail,
 	)
 	return u.Status, revoked, nil
 }
 
-func (a *adminBackendAdapter) UpdateUserRole(ctx context.Context, userID, role string) (string, error) {
+func (a *adminBackendAdapter) UpdateUserRole(ctx context.Context, userID, role, operatorID, reason string) (string, error) {
 	u, err := a.authStore.UpdateUserRole(userID, role)
 	if err != nil {
 		if errors.Is(err, auth.ErrUserNotFound) {
@@ -920,16 +1001,76 @@ func (a *adminBackendAdapter) UpdateUserRole(ctx context.Context, userID, role s
 		}
 		return "", err
 	}
+	actor := strings.TrimSpace(operatorID)
+	if actor == "" {
+		actor = adminActorFromContext(ctx)
+	}
+	detail := fmt.Sprintf("role=%s", u.Role)
+	if r := strings.TrimSpace(reason); r != "" {
+		detail += " reason=" + r
+	}
 	_ = a.authStore.RecordAudit(
-		adminActorFromContext(ctx),
+		actor,
 		userID,
 		"admin_update_role",
 		"ok",
 		"",
 		"",
-		fmt.Sprintf("role=%s", u.Role),
+		detail,
 	)
 	return u.Role, nil
+}
+
+func (a *adminBackendAdapter) CancelJob(ctx context.Context, jobID, operatorID, reason string) (*payment.AdminJobCancelResult, error) {
+	msg := "已由管理员强制终止（已退还积分/配额）"
+	trimmedReason := strings.TrimSpace(reason)
+	if trimmedReason != "" {
+		msg = "已由管理员强制终止：" + trimmedReason
+	}
+	if a.finishMu != nil {
+		a.finishMu.Lock()
+	}
+	cancelledJob, err := a.jobStore.CancelWithMessage(jobID, msg)
+	if a.finishMu != nil {
+		a.finishMu.Unlock()
+	}
+	if err != nil {
+		switch {
+		case errors.Is(err, jobs.ErrNotFound):
+			return nil, payment.ErrJobNotFound
+		case errors.Is(err, jobs.ErrJobNotCancellable):
+			return nil, payment.ErrJobNotCancellable
+		default:
+			return nil, err
+		}
+	}
+	actor := strings.TrimSpace(operatorID)
+	if actor == "" {
+		actor = adminActorFromContext(ctx)
+	}
+	refunded := cancelledJob.BillingState == jobs.BillingStateRefunded
+	detail := fmt.Sprintf("job_id=%s billing_state=%s refunded=%v", cancelledJob.ID, cancelledJob.BillingState, refunded)
+	if trimmedReason != "" {
+		detail += " reason=" + trimmedReason
+	}
+	_ = a.authStore.RecordAudit(
+		actor,
+		cancelledJob.UserID,
+		"admin_job_cancel",
+		"ok",
+		"",
+		"",
+		detail,
+	)
+	return &payment.AdminJobCancelResult{
+		OK:           true,
+		JobID:        cancelledJob.ID,
+		UserID:       cancelledJob.UserID,
+		Status:       cancelledJob.Status,
+		BillingState: cancelledJob.BillingState,
+		Refunded:     refunded,
+		Reason:       trimmedReason,
+	}, nil
 }
 
 func adminActorFromContext(ctx context.Context) string {

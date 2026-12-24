@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { cn } from '../utils/cn';
 import { heroPortraitURL } from '../utils/heroes';
 
@@ -27,6 +27,10 @@ export function HeroPortrait({
 }: HeroPortraitProps) {
   const [failed, setFailed] = useState(false);
   const src = heroPortraitURL({ heroId, heroName, heroCn, heroSlug });
+
+  useEffect(() => {
+    setFailed(false);
+  }, [src]);
   const label = (heroCn || heroName || 'D2').trim();
   const initial = Array.from(label).slice(0, 2).join('');
 

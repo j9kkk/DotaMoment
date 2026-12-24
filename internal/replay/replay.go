@@ -18,6 +18,16 @@ import (
 	"time"
 )
 
+// 回放拉取细粒度子阶段（供控制面写入 jobs.stage 与预览实时状态使用）。
+const (
+	StageSyncingMeta   = "syncing_replay_meta"
+	StageDownloading   = "downloading_replay"
+	StageDecompressing = "decompressing_replay"
+)
+
+// FetchProgressFunc 报告回放拉取过程中的细粒度阶段、阶段内百分比（0..100）与人类可读明细。
+type FetchProgressFunc func(stage string, pct int, detail string)
+
 // ErrRateLimited 表示 OpenDota 上游触发 429 限流（重试耗尽后返回）。
 var ErrRateLimited = errors.New("OpenDota 接口限流，请 1 分钟后重试")
 
@@ -260,6 +270,11 @@ func (c *Client) RequestParse(matchID int64) error {
 //     自动调用 POST /request/{id} 向 OpenDota 请求拿盐并短暂轮询 /matches/{id}；
 //  4. 若仍未拿到，再兼容回落查 /replays?match_id=。
 func (c *Client) MatchReplay(matchID int64) (*MatchInfo, error) {
+	return c.MatchReplayWithProgress(matchID, nil)
+}
+
+// MatchReplayWithProgress 是 MatchReplay 的带进度回调版本，向调用方报告拿盐/轮询子阶段。
+func (c *Client) MatchReplayWithProgress(matchID int64, onProgress FetchProgressFunc) (*MatchInfo, error) {
 	if cache := c.getCache(); cache != nil {
 		if raw, ok, err := cache.Get(matchReplayCacheKey(matchID), c.now()); err == nil && ok {
 			var cached MatchInfo
@@ -274,6 +289,10 @@ func (c *Client) MatchReplay(matchID int64) (*MatchInfo, error) {
 		}
 	}
 
+	if onProgress != nil {
+		onProgress(StageSyncingMeta, 15, "正在查询 OpenDota 回放信息")
+	}
+
 	mi, mErr := c.Match(matchID)
 	if mErr == nil {
 		if _, err := c.replayURL(mi); err == nil {
@@ -281,12 +300,19 @@ func (c *Client) MatchReplay(matchID int64) (*MatchInfo, error) {
 			return mi, nil
 		}
 		// 比赛存在但尚无 replay_salt/replay_url：尝试向 OpenDota 触发一次解析请求并轮询等待拿盐。
+		if onProgress != nil {
+			onProgress(StageSyncingMeta, 30, "新对局尚未同步回放地址，已向 OpenDota 请求同步")
+		}
 		if rErr := c.RequestParse(matchID); rErr == nil {
 			delays := c.parsePollDelays
 			if delays == nil {
 				delays = defaultParsePollDelays
 			}
-			for _, d := range delays {
+			for idx, d := range delays {
+				if onProgress != nil {
+					pct := 35 + (idx+1)*55/max(1, len(delays))
+					onProgress(StageSyncingMeta, pct, fmt.Sprintf("等待 OpenDota 同步官方回放地址（第 %d/%d 次查询）", idx+1, len(delays)))
+				}
 				if d > 0 {
 					time.Sleep(d)
 				}
@@ -524,6 +550,11 @@ func (e *retryableDownloadError) Unwrap() error { return e.err }
 // 遇到网络瞬断、5xx 或响应被截断（io.ErrUnexpectedEOF）时按 1s/2s/4s 退避最多重试 3 次；
 // 每次失败都立即清理 .part 残留，避免下一次重试拼接出坏文件。
 func (c *Client) Download(url, dest string) (int64, error) {
+	return c.DownloadWithProgress(url, dest, nil)
+}
+
+// DownloadWithProgress 把 url 下载到 dest，并在下载过程中节流回调字节进度。
+func (c *Client) DownloadWithProgress(url, dest string, onProgress FetchProgressFunc) (int64, error) {
 	if err := os.MkdirAll(filepath.Dir(dest), 0o755); err != nil {
 		return 0, err
 	}
@@ -536,7 +567,10 @@ func (c *Client) Download(url, dest string) (int64, error) {
 		err error
 	)
 	for attempt := 0; ; attempt++ {
-		n, err = c.downloadOnce(url, dest)
+		if attempt > 0 && onProgress != nil {
+			onProgress(StageDownloading, 0, fmt.Sprintf("回放下载波动，正在第 %d 次重试", attempt+1))
+		}
+		n, err = c.downloadOnce(url, dest, onProgress)
 		if err == nil {
 			return n, nil
 		}
@@ -549,7 +583,7 @@ func (c *Client) Download(url, dest string) (int64, error) {
 }
 
 // downloadOnce 执行一次下载尝试；失败时保证 .part 被清理干净。
-func (c *Client) downloadOnce(url, dest string) (int64, error) {
+func (c *Client) downloadOnce(url, dest string, onProgress FetchProgressFunc) (int64, error) {
 	tmp := dest + ".part"
 	// 清掉上一次失败/进程被杀留下的 .part，绝不续写到旧数据上。
 	_ = os.Remove(tmp)
@@ -560,6 +594,9 @@ func (c *Client) downloadOnce(url, dest string) (int64, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return 0, err
+	}
+	if onProgress != nil {
+		onProgress(StageDownloading, 2, "正在连接 Valve 回放服务器")
 	}
 	resp, err := c.httpClient().Do(req)
 	if err != nil {
@@ -581,7 +618,17 @@ func (c *Client) downloadOnce(url, dest string) (int64, error) {
 	stall := time.AfterFunc(downloadStallTimeout, cancel)
 	defer stall.Stop()
 
-	n, err := io.Copy(f, &stallReader{r: resp.Body, timer: stall})
+	var reader io.Reader = &stallReader{r: resp.Body, timer: stall}
+	if onProgress != nil {
+		reader = &downloadProgressReader{
+			r:          reader,
+			total:      resp.ContentLength,
+			onProgress: onProgress,
+			lastEmit:   time.Now().Add(-2 * time.Second),
+		}
+	}
+
+	n, err := io.Copy(f, reader)
 	if cerr := f.Close(); err == nil {
 		err = cerr
 	}
@@ -593,7 +640,47 @@ func (c *Client) downloadOnce(url, dest string) (int64, error) {
 		os.Remove(tmp)
 		return n, err
 	}
+	if onProgress != nil {
+		onProgress(StageDownloading, 100, fmt.Sprintf("回放下载完成（%s）", HumanSize(n)))
+	}
 	return n, nil
+}
+
+type downloadProgressReader struct {
+	r          io.Reader
+	total      int64
+	read       int64
+	lastPct    int
+	lastEmit   time.Time
+	onProgress FetchProgressFunc
+}
+
+func (d *downloadProgressReader) Read(p []byte) (int, error) {
+	n, err := d.r.Read(p)
+	if n > 0 {
+		d.read += int64(n)
+		now := time.Now()
+		pct := 50
+		var detail string
+		if d.total > 0 {
+			pct = int(d.read * 100 / d.total)
+			if pct > 99 {
+				pct = 99
+			}
+			if pct < 1 {
+				pct = 1
+			}
+			detail = fmt.Sprintf("已下载 %s / %s", HumanSize(d.read), HumanSize(d.total))
+		} else {
+			detail = fmt.Sprintf("已下载 %s", HumanSize(d.read))
+		}
+		if pct >= d.lastPct+5 || now.Sub(d.lastEmit) >= 800*time.Millisecond {
+			d.lastPct = pct
+			d.lastEmit = now
+			d.onProgress(StageDownloading, pct, detail)
+		}
+	}
+	return n, err
 }
 
 // stallReader 每次收到数据都重置超时计时器；读不到数据超过超时时间时由调用方取消请求。
@@ -614,12 +701,20 @@ func (s *stallReader) Read(p []byte) (int, error) {
 // 若 demPath 已存在且是完整 .dem，则直接复用（不重复下载）。
 // 返回回放直链与 dem 文件大小。
 func FetchReplay(c *Client, matchID int64, workDir string) (replayURL, demPath string, size int64, err error) {
+	return FetchReplayWithProgress(c, matchID, workDir, nil)
+}
+
+// FetchReplayWithProgress 是 FetchReplay 的带细粒度进度回调版本。
+func FetchReplayWithProgress(c *Client, matchID int64, workDir string, onProgress FetchProgressFunc) (replayURL, demPath string, size int64, err error) {
 	demPath = filepath.Join(workDir, fmt.Sprintf("%d.dem", matchID))
 	if ok, sz := IsCompleteDem(demPath); ok {
+		if onProgress != nil {
+			onProgress(StageDownloading, 100, fmt.Sprintf("命中本地回放缓存（%s），跳过下载", HumanSize(sz)))
+		}
 		return cachedReplayURL(c, matchID, demPath), demPath, sz, nil
 	}
 
-	mi, err := c.MatchReplay(matchID)
+	mi, err := c.MatchReplayWithProgress(matchID, onProgress)
 	if err != nil {
 		return "", "", 0, err
 	}
@@ -630,8 +725,11 @@ func FetchReplay(c *Client, matchID int64, workDir string) (replayURL, demPath s
 
 	raw := filepath.Join(workDir, fmt.Sprintf("%d.dem.download", matchID))
 	defer os.Remove(raw)
-	if _, err := c.Download(replayURL, raw); err != nil {
+	if _, err := c.DownloadWithProgress(replayURL, raw, onProgress); err != nil {
 		return replayURL, "", 0, err
+	}
+	if onProgress != nil {
+		onProgress(StageDecompressing, 15, "正在本地解压并校验回放文件")
 	}
 	if err := DecompressFile(raw, demPath); err != nil {
 		return replayURL, "", 0, err
@@ -639,6 +737,9 @@ func FetchReplay(c *Client, matchID int64, workDir string) (replayURL, demPath s
 	st, err := os.Stat(demPath)
 	if err != nil {
 		return replayURL, "", 0, err
+	}
+	if onProgress != nil {
+		onProgress(StageDecompressing, 100, fmt.Sprintf("回放解压就绪（%s）", HumanSize(st.Size())))
 	}
 	// 记下直链，供缓存命中时回填 highlights.replay_url（契约字段）。
 	_ = os.WriteFile(replayURLSidecar(demPath), []byte(replayURL), 0o644)

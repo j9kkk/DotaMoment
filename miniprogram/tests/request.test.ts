@@ -1,6 +1,12 @@
 import { describe, expect, it, vi } from 'vitest';
 import { DM_SOURCE_HEADER, DM_SOURCE_VALUE, STORAGE_KEYS } from '../miniprogram/services/config';
-import { ApiError, getHeader, request, requestWithMeta } from '../miniprogram/services/request';
+import {
+  ApiError,
+  getHeader,
+  onUnauthorized,
+  request,
+  requestWithMeta,
+} from '../miniprogram/services/request';
 import type { WxAdapter, WxRequestOptions, WxRequestResponse } from '../miniprogram/services/wx_adapter';
 
 function createMockAdapter(
@@ -132,19 +138,41 @@ describe('services/request', () => {
     });
   });
 
-  it('clears stale dm_mp_token on HTTP 401 response', async () => {
-    const { adapter, store } = createMockAdapter(
-      { [STORAGE_KEYS.TOKEN]: 'expired_tok' },
-      async () => ({
-        statusCode: 401,
-        data: { error: '请先登录', code: 'UNAUTHORIZED' } as never,
-        header: {},
-      }),
-    );
+  it('clears stale dm_mp_token, app.globalData.me, and invokes onUnauthorized callback on HTTP 401', async () => {
+    const originalGetApp = (globalThis as Record<string, unknown>).getApp;
+    const globalData: { me: unknown; loginPromise: unknown } = {
+      me: { authenticated: true },
+      loginPromise: Promise.resolve(null),
+    };
+    (globalThis as Record<string, unknown>).getApp = () => ({ globalData });
 
-    expect(store.get(STORAGE_KEYS.TOKEN)).toBe('expired_tok');
+    const unauthSpy = vi.fn();
+    const off = onUnauthorized(unauthSpy);
 
-    await expect(request('/api/jobs', {}, adapter)).rejects.toBeInstanceOf(ApiError);
-    expect(store.has(STORAGE_KEYS.TOKEN)).toBe(false);
+    try {
+      const { adapter, store } = createMockAdapter(
+        { [STORAGE_KEYS.TOKEN]: 'expired_tok' },
+        async () => ({
+          statusCode: 401,
+          data: { error: '请先登录', code: 'UNAUTHORIZED' } as never,
+          header: {},
+        }),
+      );
+
+      expect(store.get(STORAGE_KEYS.TOKEN)).toBe('expired_tok');
+
+      await expect(request('/api/jobs', {}, adapter)).rejects.toBeInstanceOf(ApiError);
+      expect(store.has(STORAGE_KEYS.TOKEN)).toBe(false);
+      expect(unauthSpy).toHaveBeenCalledTimes(1);
+      expect(globalData.me).toBeNull();
+      expect(globalData.loginPromise).toBeNull();
+    } finally {
+      off();
+      if (originalGetApp === undefined) {
+        delete (globalThis as Record<string, unknown>).getApp;
+      } else {
+        (globalThis as Record<string, unknown>).getApp = originalGetApp;
+      }
+    }
   });
 });

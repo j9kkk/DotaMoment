@@ -17,7 +17,7 @@ export interface PaymentResult {
   paid: boolean;
   cancelled?: boolean;
   channel: 'jsapi' | 'sandbox';
-  order: Order;
+  order: Order | null;
   message?: string;
 }
 
@@ -112,14 +112,16 @@ export async function payForSKU(
     };
   }
 
-  // Sandbox fallback channel
-  const created = await createOrder({ sku: options.sku, channel: 'sandbox' }, adapter);
-  const priceLabel = fmtYuan(options.amountFen ?? created.order.amount_fen);
-  const itemName = options.skuName || created.order.title || options.sku;
+  // Sandbox fallback channel: confirm BEFORE creating any order so cancel leaves no dirty pending order.
+  const itemName = options.skuName || options.sku;
+  const priceSuffix =
+    typeof options.amountFen === 'number' && Number.isFinite(options.amountFen)
+      ? `（${fmtYuan(options.amountFen)}）`
+      : '';
 
   const modal = await adapter.showModal({
     title: '沙箱模拟支付',
-    content: `确认模拟支付「${itemName}」（${priceLabel}）？该环境不产生真实扣款。`,
+    content: `确认模拟支付「${itemName}」${priceSuffix}？该环境不产生真实扣款。`,
     confirmText: '确认支付',
     cancelText: '取消',
     showCancel: true,
@@ -130,11 +132,12 @@ export async function payForSKU(
       paid: false,
       cancelled: true,
       channel: 'sandbox',
-      order: created.order,
+      order: null,
       message: '已取消模拟支付',
     };
   }
 
+  const created = await createOrder({ sku: options.sku, channel: 'sandbox' }, adapter);
   const paidRes = await sandboxPayOrder(created.order.order_no, adapter);
   const finalOrder = paidRes.order;
 

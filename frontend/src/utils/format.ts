@@ -1,13 +1,13 @@
-import type { Highlights, PreviewKeyEvent, Template } from '../types/api';
+import type { Highlights, LedgerEntry, PreviewKeyEvent, Template } from '../types/api';
 import { heroCnByName } from './heroes';
 
 export const STORAGE_STEAM_KEY = 'dotamoment.steam32_id';
 export const STORAGE_PENDING_REF_KEY = 'dotamoment.pending_ref';
 
 export const FALLBACK_TEMPLATE: Template = {
-  id: 'cinema-combat-16x9',
-  name: '电影级战斗混剪 (16:9)',
-  description: '电影级高燃战斗混剪：宽银幕黑边 + 变速推镜 + 史诗 BGM 踩点',
+  id: 'esports-clean-16x9',
+  name: '电竞简洁风 (16:9)',
+  description: '16:9 横屏电竞简洁风：信息清晰紧凑，兼容所有回放对局',
   aspect: '16:9',
   width: 1920,
   height: 1080,
@@ -25,13 +25,18 @@ export const STATUS_TEXT: Record<string, string> = {
 };
 
 export const STAGE_TEXT: Record<string, string> = {
-  queued: '排队等待处理',
-  fetching_replay: '拉取回放',
-  opening_replay: '打开回放',
-  parsing_replay: '解析回放',
-  detecting_highlights: '识别高光',
+  queued: '排队等待解析',
+  analyze_queued: '排队等待解析',
+  syncing_replay_meta: '同步官方回放地址',
+  fetching_replay: '拉取官方回放',
+  downloading_replay: '下载官方回放',
+  decompressing_replay: '解压校验回放',
+  opening_replay: '打开回放文件',
+  parsing_replay: '解析战斗日志',
+  detecting_highlights: '智能识别高光',
   highlights_ready: '高光已就绪，等待渲染',
   requeued_after_restart: '排队等待渲染节点接单',
+  requeued_lease_timeout: '渲染节点超时，已重新排队',
   claimed: '渲染节点已接单',
   loading_replay: '加载回放中',
   recording_clip: '实录高光片段',
@@ -39,9 +44,95 @@ export const STAGE_TEXT: Record<string, string> = {
   compositing: '混剪合成成片',
   encoding: '硬件编码中',
   uploading: '上传成片与封面',
+  storing: '正在归档存储成片',
   rendered: '渲染完成',
   cancelled: '用户已终止',
 };
+
+export function formatEta(sec?: number | null): string {
+  const s = Number(sec);
+  if (!Number.isFinite(s) || s <= 0) return '';
+  if (s < 55) return '约 1 分钟内';
+  const mins = Math.max(1, Math.ceil(s / 60));
+  if (mins === 1) return '约 1 分钟';
+  return `约 ${mins} 分钟`;
+}
+
+export function formatElapsedClock(sec: number): string {
+  const s = Math.max(0, Math.floor(sec));
+  const m = Math.floor(s / 60);
+  const r = s % 60;
+  return `${String(m).padStart(2, '0')}:${String(r).padStart(2, '0')}`;
+}
+
+export function activePipelineStep(status?: string, stage?: string): 1 | 2 | 3 | 4 {
+  if (status === 'analyzing') return 1;
+  if (status === 'ready_to_render') return 2;
+  if (status === 'rendering') {
+    if (stage === 'compositing' || stage === 'encoding' || stage === 'uploading' || stage === 'storing') {
+      return 4;
+    }
+    return 3;
+  }
+  return 4;
+}
+
+export function stageHelperHint(stage?: string, status?: string, stageDetail?: string): string {
+  const detail = String(stageDetail || '').trim();
+  if (detail) return detail;
+  if (status === 'analyzing') {
+    switch (stage) {
+      case 'queued':
+      case 'analyze_queued':
+        return '正在等待分析通道，完成后将自动拉取并解析本局高光';
+      case 'syncing_replay_meta':
+        return '新对局/国服局需向 OpenDota 请求同步回放地址，通常需 5–20 秒';
+      case 'fetching_replay':
+      case 'downloading_replay':
+        return '首次拉取 Valve 官方录像（约 50–150MB）视海外节点速度需 20–60 秒，可放心离开本页';
+      case 'decompressing_replay':
+        return '录像已下载完毕，正在本地高速解压与校验';
+      case 'opening_replay':
+      case 'parsing_replay':
+        return '正在逐帧扫描整场击杀、团战与技能释放轨迹（约 5–15 秒）';
+      case 'detecting_highlights':
+        return '正在为精彩操作打分、定位视角并生成时间轴';
+      default:
+        return '后台正在准备本局回放与高光数据，完成后自动进入渲染队列';
+    }
+  }
+  if (status === 'ready_to_render') {
+    return '高光片段已识别就绪，渲染节点空闲后将自动接单制作';
+  }
+  if (status === 'rendering') {
+    switch (stage) {
+      case 'compositing':
+      case 'encoding':
+        return '正在进行特效包装、转场混剪与高清编码';
+      case 'uploading':
+      case 'storing':
+        return '成片已生成，正在上传封面与高清视频';
+      default:
+        return '正在启动回放录制精彩镜头，完成后自动合成成片';
+    }
+  }
+  return '';
+}
+
+export function friendlyPreviewError(raw: string): string {
+  const msg = String(raw || '').trim();
+  if (!msg) return '预览解析失败，请稍后重试。';
+  if (msg.includes('429') || msg.includes('限流')) {
+    return 'OpenDota 上游接口暂时限流，请约 1 分钟后重试，或直接手动填写高光时间。';
+  }
+  if (msg.includes('超时') || msg.toLowerCase().includes('timeout')) {
+    return '本局回放拉取或解析等待较长已触发超时，系统可能仍在后台缓存，稍后重试通常会秒开，或直接点击一键生成。';
+  }
+  if (msg.includes('404') || msg.includes('过期') || msg.includes('cluster/replay_salt')) {
+    return '暂未获取到该局官方回放文件（可能刚结束尚未同步，或已超过 Valve 14 天保留期）。';
+  }
+  return msg;
+}
 
 export const BGM_TEXT: Record<string, string> = {
   '': '跟随模板',
@@ -107,14 +198,131 @@ export const BILLING_STATE_TEXT: Record<string, string> = {
 
 export const LEDGER_KIND_TEXT: Record<string, string> = {
   signup_bonus: '注册赠礼',
-  freeze: '任务冻结',
-  settle: '成片核销',
-  refund: '失败退还',
-  topup: '积分充值',
+  freeze: '预扣冻结',
+  settle: '渲染结算',
+  refund: '任务取消或失败退还',
+  topup: '充值到账',
   sub_grant: '会员赠积分',
   referral_reward: '邀请返点',
+  admin_refund: '退款扣回',
+  order_refund: '退款扣回',
   admin_adjust: '人工调账',
 };
+
+export interface FriendlyLedgerDisplay {
+  label: string;
+  amountText: string;
+  tone: 'positive' | 'negative' | 'neutral';
+  detail: string;
+  balanceText: string;
+}
+
+export function formatLedgerEntry(entry: LedgerEntry): FriendlyLedgerDisplay {
+  const kind = String(entry.kind || '').trim().toLowerCase();
+  const label = LEDGER_KIND_TEXT[kind] || entry.kind || '积分变动';
+  const defaultDetail = entry.note?.trim() || (entry.ref_id ? `关联单号 ${entry.ref_id}` : '—');
+  const balanceText =
+    entry.frozen_after > 0
+      ? `${entry.balance_after}（冻结 ${entry.frozen_after}）`
+      : String(entry.balance_after);
+
+  if (kind === 'freeze') {
+    const amt = Math.abs(entry.delta_balance || entry.delta_frozen || 0);
+    return {
+      label: '预扣冻结',
+      amountText: `-${amt} 积分（冻结中）`,
+      tone: 'neutral',
+      detail: entry.note?.trim() || (entry.ref_id ? `任务 ${entry.ref_id} 预扣冻结` : '任务下单预扣'),
+      balanceText,
+    };
+  }
+
+  if (kind === 'settle') {
+    const amt = Math.abs(entry.delta_frozen || entry.delta_balance || 0);
+    return {
+      label: '渲染结算',
+      amountText: `-${amt} 积分`,
+      tone: 'negative',
+      detail: entry.note?.trim() || (entry.ref_id ? `任务 ${entry.ref_id} 成片结算` : '成片完成核销'),
+      balanceText,
+    };
+  }
+
+  if (kind === 'refund') {
+    const amt = Math.abs(entry.delta_balance || entry.delta_frozen || 0);
+    return {
+      label: '任务取消或失败退还',
+      amountText: `+${amt} 积分`,
+      tone: 'positive',
+      detail: entry.note?.trim() || (entry.ref_id ? `任务 ${entry.ref_id} 退还冻结积分` : '任务退还'),
+      balanceText,
+    };
+  }
+
+  if (kind === 'topup') {
+    const amt = Math.abs(entry.delta_balance || 0);
+    return {
+      label: '充值到账',
+      amountText: `+${amt} 积分`,
+      tone: 'positive',
+      detail: defaultDetail,
+      balanceText,
+    };
+  }
+
+  if (kind === 'admin_refund' || kind === 'order_refund') {
+    const amt = Math.abs(entry.delta_balance || 0);
+    return {
+      label: '退款扣回',
+      amountText: `-${amt} 积分`,
+      tone: 'negative',
+      detail: defaultDetail,
+      balanceText,
+    };
+  }
+
+  const delta = Number(entry.delta_balance) || 0;
+  if (delta > 0) {
+    return {
+      label,
+      amountText: `+${delta} 积分`,
+      tone: 'positive',
+      detail: defaultDetail,
+      balanceText,
+    };
+  }
+  if (delta < 0) {
+    return {
+      label,
+      amountText: `${delta} 积分`,
+      tone: 'negative',
+      detail: defaultDetail,
+      balanceText,
+    };
+  }
+  const frozenDelta = Number(entry.delta_frozen) || 0;
+  return {
+    label,
+    amountText: frozenDelta !== 0 ? `${frozenDelta > 0 ? '+' : ''}${frozenDelta} 积分` : '0 积分',
+    tone: frozenDelta > 0 ? 'positive' : frozenDelta < 0 ? 'negative' : 'neutral',
+    detail: defaultDetail,
+    balanceText,
+  };
+}
+
+export function buildBillingHref(params?: { from?: string; need?: number | null }): string {
+  const sp = new URLSearchParams();
+  const cleanFrom = String(params?.from || '').trim();
+  if (cleanFrom) {
+    sp.set('from', cleanFrom);
+  }
+  const needNum = Number(params?.need);
+  if (Number.isFinite(needNum) && needNum > 0) {
+    sp.set('need', String(Math.ceil(needNum)));
+  }
+  const qs = sp.toString();
+  return qs ? `/billing?${qs}` : '/billing';
+}
 
 export const ORDER_STATUS_TEXT: Record<string, string> = {
   pending: '待支付',
@@ -359,20 +567,22 @@ export function isSafeURL(url?: string): boolean {
   );
 }
 
-export function makeShareURL(jobID: string, shareToken?: string): string {
-  const base = `${window.location.origin}/share/${encodeURIComponent(jobID)}`;
+export function makeSharePath(jobID: string, shareToken?: string, refCode?: string): string {
+  const base = `/share/${encodeURIComponent(jobID)}`;
+  const params = new URLSearchParams();
   if (shareToken) {
-    return `${base}?t=${encodeURIComponent(shareToken)}`;
+    params.set('t', shareToken);
   }
-  return base;
+  const cleanRef = String(refCode || '').trim();
+  if (cleanRef) {
+    params.set('ref', cleanRef);
+  }
+  const qs = params.toString();
+  return qs ? `${base}?${qs}` : base;
 }
 
-export function makeSharePath(jobID: string, shareToken?: string): string {
-  const base = `/share/${encodeURIComponent(jobID)}`;
-  if (shareToken) {
-    return `${base}?t=${encodeURIComponent(shareToken)}`;
-  }
-  return base;
+export function makeShareURL(jobID: string, shareToken?: string, refCode?: string): string {
+  return `${window.location.origin}${makeSharePath(jobID, shareToken, refCode)}`;
 }
 
 export function appendShareTokenToMediaURL(url: string, shareToken?: string): string {
@@ -384,13 +594,34 @@ export function appendShareTokenToMediaURL(url: string, shareToken?: string): st
   return `${url}${sep}t=${encodeURIComponent(shareToken)}`;
 }
 
+export function fmtTimeInput(v: number | undefined | null): string {
+  const raw = Math.max(0, Number(v) || 0);
+  const rounded = Math.round(raw * 10) / 10;
+  const totalInt = Math.floor(rounded);
+  const frac = Math.round((rounded - totalInt) * 10);
+  const h = Math.floor(totalInt / 3600);
+  const m = Math.floor((totalInt % 3600) / 60);
+  const s = totalInt % 60;
+  const secStr = `${String(s).padStart(2, '0')}${frac > 0 ? `.${frac}` : ''}`;
+  if (h > 0) {
+    return `${h}:${String(m).padStart(2, '0')}:${secStr}`;
+  }
+  return `${String(m).padStart(2, '0')}:${secStr}`;
+}
+
 export function parseTimeSec(raw: string): number | null {
   const s = String(raw || '').trim();
   if (!s) return null;
   if (/^\d+(\.\d+)?$/.test(s)) return Number(s);
   const parts = s.split(':').map((x) => x.trim());
   if (parts.length !== 2 && parts.length !== 3) return Number.NaN;
-  const nums = parts.map((p) => (/^\d+$/.test(p) ? Number(p) : Number.NaN));
+  const secPartIdx = parts.length - 1;
+  const nums = parts.map((p, idx) => {
+    if (idx === secPartIdx) {
+      return /^\d+(\.\d+)?$/.test(p) ? Number(p) : Number.NaN;
+    }
+    return /^\d+$/.test(p) ? Number(p) : Number.NaN;
+  });
   if (nums.some((n) => !Number.isFinite(n))) return Number.NaN;
   if (parts.length === 2) {
     if (nums[1] >= 60) return Number.NaN;

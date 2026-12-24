@@ -1,4 +1,4 @@
-<view class="page-container">
+<view class="page-container page-safe-bottom">
   <view wx:if="{{loading}}" class="card empty-state">正在加载高光视频...</view>
 
   <view wx:elif="{{errorMessage}}" class="card">
@@ -20,6 +20,21 @@
         enable-play-gesture="{{true}}"
         object-fit="contain"
       />
+      <view wx:elif="{{isMediaExpired}}" class="terminal-state">
+        <text class="badge badge-muted">成片已过期</text>
+        <view class="terminal-title mt-12">该高光视频已超过保存期限</view>
+        <view class="terminal-reason mt-12">视频文件已自动清理{{mediaExpiredLabel ? '（' + mediaExpiredLabel + '）' : ''}}，可前往工作台重新生成。</view>
+      </view>
+      <view wx:elif="{{isFailed}}" class="terminal-state">
+        <text class="badge badge-bad">渲染失败</text>
+        <view class="terminal-title mt-12">该高光视频未能完成渲染</view>
+        <view class="terminal-reason mt-12">{{failReason || '可能是对局回放不可用或渲染节点异常'}}</view>
+      </view>
+      <view wx:elif="{{isCancelled}}" class="terminal-state">
+        <text class="badge badge-muted">已取消</text>
+        <view class="terminal-title mt-12">该任务已被取消</view>
+        <view wx:if="{{failReason}}" class="terminal-reason mt-12">{{failReason}}</view>
+      </view>
       <view wx:else class="empty-state">成片正在渲染中（{{statusLabel}} · {{job.progress}}%）</view>
     </view>
 
@@ -36,7 +51,7 @@
       <view class="meta-row mt-12">
         <text>对局 #{{job.match_id}}</text>
         <text class="dot">·</text>
-        <text>{{job.template_id}}</text>
+        <text>{{templateName}}</text>
         <text wx:if="{{clipCount > 0}}" class="dot">·</text>
         <text wx:if="{{clipCount > 0}}">{{clipCount}} 个高光片段</text>
       </view>

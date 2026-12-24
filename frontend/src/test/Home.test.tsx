@@ -3,6 +3,7 @@ import userEvent from '@testing-library/user-event';
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { AuthProvider } from '../context/AuthContext';
+import { Navbar } from '../components/Navbar';
 import { Home } from '../pages/Home';
 import { heroPortraitURL, resolveHeroSlug } from '../utils/heroes';
 
@@ -85,5 +86,59 @@ describe('Home landing page & hero portrait utilities', () => {
         '/studio?steam32=172287252&autorun=1',
       );
     });
+  });
+
+  it('keeps Navbar brand wordmark and container width consistent between / and /jobs', async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url === '/api/auth/me') {
+        return jsonResponse({
+          auth_enabled: false,
+          authenticated: false,
+          is_guest: false,
+          guest_id: '',
+          user: null,
+          balance: 0,
+          frozen: 0,
+          subscription: null,
+          guest_quota: { day: '2026-12-24', used: 0, limit: 2, remaining: 2 },
+          features: {
+            dev_login_enabled: false,
+            wechat_web_enabled: false,
+            wechat_mp_enabled: false,
+            payment_provider: 'sandbox',
+          },
+        });
+      }
+      return jsonResponse({});
+    });
+
+    const { unmount } = render(
+      <MemoryRouter initialEntries={['/']}>
+        <AuthProvider>
+          <Navbar />
+        </AuthProvider>
+      </MemoryRouter>,
+    );
+
+    expect(screen.getByText('DotaMoment')).toBeInTheDocument();
+    expect(screen.queryByText('DOTAMOMENT')).not.toBeInTheDocument();
+    const homeBar = document.querySelector('header > div');
+    expect(homeBar?.className).toContain('max-w-[1220px]');
+    unmount();
+
+    render(
+      <MemoryRouter initialEntries={['/jobs']}>
+        <AuthProvider>
+          <Navbar />
+        </AuthProvider>
+      </MemoryRouter>,
+    );
+
+    expect(screen.getByText('DotaMoment')).toBeInTheDocument();
+    expect(screen.queryByText('DOTAMOMENT')).not.toBeInTheDocument();
+    const jobsBar = document.querySelector('header > div');
+    expect(jobsBar?.className).toContain('max-w-[1220px]');
+    expect(jobsBar?.className).not.toContain('max-w-none');
   });
 });

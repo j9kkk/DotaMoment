@@ -19,6 +19,7 @@ const (
 	LedgerKindSubGrant       = "sub_grant"
 	LedgerKindReferralReward = "referral_reward"
 	LedgerKindAdminAdjust    = "admin_adjust"
+	LedgerKindAdminRefund    = "admin_refund"
 
 	RefTypeJob          = "job"
 	RefTypeOrder        = "order"
@@ -1077,6 +1078,150 @@ func (s *Store) CountActiveSubscriptions(now time.Time) (int, error) {
 		SubStatusActive, now.UTC().Unix(),
 	).Scan(&count)
 	return count, err
+}
+
+// ClawbackCreditsTx 在管理员订单退款事务内安全扣回用户可用积分 min(balance, maxAmount)，
+// 写入 kind="admin_refund" 负向流水（幂等键 order:admin_refund:<orderNo>），严禁产生负余额。
+func (s *Store) ClawbackCreditsTx(tx *sql.Tx, userID string, maxAmount int, orderNo, operatorID, reason string) (int, error) {
+	if tx == nil {
+		return 0, errors.New("billing: tx is nil")
+	}
+	uid := strings.TrimSpace(userID)
+	if uid == "" {
+		return 0, errors.New("billing: userID is empty")
+	}
+	if maxAmount <= 0 {
+		return 0, nil
+	}
+	ordNo := strings.TrimSpace(orderNo)
+	if ordNo == "" {
+		return 0, errors.New("billing: orderNo is empty")
+	}
+
+	idemKey := "order:admin_refund:" + ordNo
+	var existingDelta int
+	err := tx.QueryRow(`SELECT delta_balance FROM credit_ledger WHERE idempotency_key = ? LIMIT 1`, idemKey).Scan(&existingDelta)
+	if err == nil {
+		if existingDelta < 0 {
+			return -existingDelta, nil
+		}
+		return 0, nil
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return 0, err
+	}
+
+	nowUnix := s.now().UTC().Unix()
+	balance, frozen, _, _, err := s.ensureAccountTx(tx, uid, nowUnix)
+	if err != nil {
+		return 0, err
+	}
+	clawback := balance
+	if maxAmount < clawback {
+		clawback = maxAmount
+	}
+	if clawback <= 0 {
+		return 0, nil
+	}
+
+	newBalance := balance - clawback
+	res, err := tx.Exec(
+		`UPDATE credit_accounts SET balance = balance - ?, updated_at = ? WHERE user_id = ? AND balance >= ?`,
+		clawback, nowUnix, uid, clawback,
+	)
+	if err != nil {
+		return 0, err
+	}
+	if n, err := res.RowsAffected(); err != nil {
+		return 0, err
+	} else if n == 0 {
+		return 0, fmt.Errorf("billing: concurrent balance underflow on admin refund for order %s", ordNo)
+	}
+
+	note := "管理员订单退款扣回积分"
+	if r := strings.TrimSpace(reason); r != "" {
+		note += "：" + r
+	}
+	if op := strings.TrimSpace(operatorID); op != "" {
+		note += " (by " + op + ")"
+	}
+	if _, err := tx.Exec(`
+INSERT INTO credit_ledger (
+	user_id, kind, delta_balance, delta_frozen, balance_after, frozen_after,
+	ref_type, ref_id, idempotency_key, note, created_at
+) VALUES (?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?)`,
+		uid, LedgerKindAdminRefund, -clawback, newBalance, frozen,
+		RefTypeOrder, ordNo, idemKey, note, nowUnix,
+	); err != nil {
+		return 0, err
+	}
+	return clawback, nil
+}
+
+// RevokeSubscriptionForOrderTx 在管理员订单退款事务内缩减用户当前有效订阅时长；
+// 若缩减后已无剩余有效期（或 durationDays <= 0），则将当前有效订阅状态置为 cancelled。
+// 返回 true 表示成功缩减或取消了有效订阅。
+func (s *Store) RevokeSubscriptionForOrderTx(tx *sql.Tx, userID string, durationDays int, orderNo string) (bool, error) {
+	if tx == nil {
+		return false, errors.New("billing: tx is nil")
+	}
+	uid := strings.TrimSpace(userID)
+	if uid == "" {
+		return false, errors.New("billing: userID is empty")
+	}
+
+	now := s.now().UTC()
+	nowUnix := now.Unix()
+
+	var (
+		subID       string
+		expiresUnix int64
+		resetUnix   int64
+	)
+	err := tx.QueryRow(`
+SELECT id, expires_at, quota_reset_at
+FROM subscriptions
+WHERE user_id = ? AND status = ? AND expires_at > ?
+ORDER BY expires_at DESC
+LIMIT 1`, uid, SubStatusActive, nowUnix).Scan(&subID, &expiresUnix, &resetUnix)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+
+	expiresAt := time.Unix(expiresUnix, 0).UTC()
+	newExpiresAt := expiresAt
+	if durationDays > 0 {
+		newExpiresAt = expiresAt.Add(-time.Duration(durationDays) * 24 * time.Hour)
+	}
+
+	if durationDays <= 0 || !newExpiresAt.After(now) {
+		if _, err := tx.Exec(`
+UPDATE subscriptions
+SET status = ?, expires_at = ?, updated_at = ?
+WHERE id = ?`,
+			SubStatusCancelled, nowUnix, nowUnix, subID,
+		); err != nil {
+			return false, err
+		}
+		return true, nil
+	}
+
+	newResetUnix := resetUnix
+	if newResetUnix > newExpiresAt.Unix() {
+		newResetUnix = newExpiresAt.Unix()
+	}
+	if _, err := tx.Exec(`
+UPDATE subscriptions
+SET expires_at = ?, quota_reset_at = ?, updated_at = ?
+WHERE id = ?`,
+		newExpiresAt.Unix(), newResetUnix, nowUnix, subID,
+	); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 func newSubID() (string, error) {

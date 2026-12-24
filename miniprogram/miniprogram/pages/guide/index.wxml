@@ -1,4 +1,4 @@
-<view class="page-container">
+<view class="page-container page-safe-bottom">
   <view class="hero-header">
     <view>
       <view class="brand-title">3 步开启公开战绩</view>
@@ -19,10 +19,42 @@
 
   <view class="card-elevated">
     <view class="card-title">快速验证 Steam32 / Steam64</view>
-    <view class="card-subtitle mt-12">如果记不住短 ID，也可以粘贴 17 位 Steam64，系统会自动换算为 Steam32。</view>
-    <view class="notice-banner notice-ok mt-16">
-      示例：游戏内「好友 ID」如 <text class="font-bold">139876032</text> 即为你的 Steam32 ID。
+    <view class="card-subtitle mt-12">粘贴你的好友 ID 或 17 位 Steam64，系统将实时校验并换算为 Steam32。</view>
+
+    <input
+      class="input-dark mt-16"
+      type="text"
+      placeholder="输入 Steam32 或 17 位 Steam64（如 76561198100141760）"
+      placeholder-style="color:#6e7681"
+      value="{{verifyInput}}"
+      bindinput="onVerifyInput"
+    />
+
+    <view wx:if="{{parsedSteam32 > 0}}" class="notice-banner notice-ok mt-16">
+      <view>
+        验证通过！Steam32 ID：<text class="font-bold">{{parsedSteam32}}</text>
+      </view>
+      <view wx:if="{{isConvertedFromSteam64}}" class="verify-sub mt-8">
+        已由 17 位 Steam64 自动换算为 Steam32
+      </view>
     </view>
-    <button class="btn btn-primary mt-16" bindtap="goBackToStudio">返回工作台查询战绩</button>
+
+    <view wx:elif="{{verifyError}}" class="notice-banner notice-bad mt-16">
+      {{verifyError}}
+    </view>
+
+    <view wx:else class="notice-banner notice-ok mt-16">
+      示例：游戏内「好友 ID」如 <text class="font-bold">139876032</text> 或 Steam64 <text class="font-bold">76561198100141760</text> 均可识别。
+    </view>
+
+    <button
+      wx:if="{{parsedSteam32 > 0}}"
+      class="btn btn-gold mt-16"
+      bindtap="handleFillToStudio"
+    >一键填入工作台</button>
+    <button
+      class="btn {{parsedSteam32 > 0 ? 'btn-secondary' : 'btn-primary'}} mt-16"
+      bindtap="goBackToStudio"
+    >返回工作台查询战绩</button>
   </view>
 </view>

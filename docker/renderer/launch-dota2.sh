@@ -92,13 +92,31 @@ env LD_LIBRARY_PATH="$DOTA_LD_LIBRARY_PATH" LD_PRELOAD="$DOTA_LD_PRELOAD" \
 PID=$!
 echo "$PID"
 
+# Poll for VConsole2 TCP readiness (up to 60s) instead of blindly sleeping a
+# full 60s on every cold launch — typically saves 35-45s per match.
+VCONSOLE_READY=0
 for _ in $(seq 1 60); do
     if ! kill -0 "$PID" 2>/dev/null; then
         log "dota2 exited during startup; last lines of $LOG:"
         tail -n 30 "$LOG" >&2 || true
         exit 1
     fi
+    if python3 -c 'import socket, sys
+try:
+    s = socket.create_connection(("127.0.0.1", int(sys.argv[1])), 0.3)
+    s.close()
+    sys.exit(0)
+except OSError:
+    sys.exit(1)
+' "$VCONSOLE_PORT" 2>/dev/null; then
+        VCONSOLE_READY=1
+        break
+    fi
     sleep 1
 done
 
-log "dota2 running (pid $PID, log $LOG, vconsole port $VCONSOLE_PORT)"
+if [ "$VCONSOLE_READY" = 1 ]; then
+    log "dota2 ready (pid $PID, vconsole port $VCONSOLE_PORT reachable, log $LOG)"
+else
+    log "dota2 running (pid $PID, log $LOG, vconsole port $VCONSOLE_PORT still warming up)"
+fi

@@ -119,7 +119,7 @@ func (h *Handlers) handleSubscribe(w http.ResponseWriter, r *http.Request) {
 	}
 
 	jobStatus := strings.ToLower(strings.TrimSpace(job.Status))
-	if jobStatus == "done" || jobStatus == "failed" {
+	if jobStatus == "done" || jobStatus == "failed" || jobStatus == "cancelled" {
 		writeAPIError(w, http.StatusConflict, "任务已结束，无需再订阅通知", "JOB_ALREADY_TERMINAL")
 		return
 	}

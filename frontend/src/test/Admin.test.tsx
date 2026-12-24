@@ -365,4 +365,198 @@ describe('Admin page', () => {
     // 原有 KPI 仍正常显示
     expect(screen.getByText('¥50.00')).toBeInTheDocument();
   });
+
+  it('requires danger confirmation for role/status changes, displays adjustError inside adjust modal, and fixes 401 button style with dm-shell-bg', async () => {
+    const user = userEvent.setup();
+    const roleCalls: Array<{ url: string; body: Record<string, unknown> }> = [];
+    const statusCalls: Array<{ url: string; body: Record<string, unknown> }> = [];
+    let adjustFail = true;
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      const method = (init?.method || 'GET').toUpperCase();
+
+      if (url === '/api/auth/me') {
+        return jsonResponse({
+          auth_enabled: true,
+          authenticated: true,
+          is_guest: false,
+          guest_id: '',
+          user: {
+            user_id: 'u_admin',
+            role: 'admin',
+            nickname: 'Admin',
+            steam32_id: 0,
+            referral_code: 'ADMIN001',
+            status: 'active',
+            created_at: '2026-12-19T00:00:00Z',
+            updated_at: '2026-12-19T00:00:00Z',
+          },
+          balance: 999,
+          frozen: 0,
+          subscription: null,
+          guest_quota: { day: '2026-12-19', used: 0, limit: 2, remaining: 2 },
+          features: {
+            dev_login_enabled: true,
+            wechat_web_enabled: false,
+            wechat_mp_enabled: false,
+            payment_provider: 'sandbox',
+          },
+        });
+      }
+
+      if (url === '/api/admin/overview') {
+        return jsonResponse({
+          users_total: 2,
+          active_subs: 0,
+          jobs_total: 0,
+          jobs_today: 0,
+          jobs_by_status: {},
+          queue_depth: 0,
+          inflight_jobs: 0,
+          revenue_fen_total: 0,
+          revenue_fen_today: 0,
+          paid_orders_total: 0,
+          worker_online: true,
+          active_workers: 1,
+        });
+      }
+
+      if (url.startsWith('/api/admin/users?')) {
+        return jsonResponse({
+          items: [
+            {
+              user_id: 'u_target',
+              email: 'target@example.com',
+              role: 'user',
+              nickname: '目标玩家',
+              steam32_id: 170896543,
+              referral_code: 'TGT12345',
+              status: 'active',
+              balance: 20,
+              frozen: 0,
+              created_at: '2026-12-19T08:00:00Z',
+            },
+          ],
+          total: 1,
+        });
+      }
+
+      if (url === '/api/admin/users/u_target/role' && method === 'PATCH') {
+        roleCalls.push({ url, body: JSON.parse(String(init?.body || '{}')) });
+        return jsonResponse({ ok: true });
+      }
+
+      if (url === '/api/admin/users/u_target/status' && method === 'PATCH') {
+        statusCalls.push({ url, body: JSON.parse(String(init?.body || '{}')) });
+        return jsonResponse({ ok: true, revoked_sessions: 2 });
+      }
+
+      if (url === '/api/admin/users/u_target/credits' && method === 'POST') {
+        if (adjustFail) {
+          return jsonResponse({ error: '余额不足无法扣减' }, 400);
+        }
+        return jsonResponse({ ok: true, user_id: 'u_target', balance: 70, frozen: 0, ledger_id: 99 });
+      }
+
+      return jsonResponse({ items: [], total: 0 });
+    });
+
+    const { container, unmount } = render(
+      <MemoryRouter initialEntries={['/admin']}>
+        <AuthProvider>
+          <Admin />
+        </AuthProvider>
+      </MemoryRouter>,
+    );
+
+    expect(container.querySelector('.dm-shell-bg')).toBeInTheDocument();
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: /用户与调账/ })).toBeInTheDocument();
+    });
+    await user.click(screen.getByRole('button', { name: /用户与调账/ }));
+    await screen.findByText('目标玩家');
+
+    // 1. 点击「设为管理员」必须弹出二次确认弹窗，未确认前不发请求
+    await user.click(screen.getByRole('button', { name: '设为管理员' }));
+    const dangerModal = screen.getByTestId('admin-danger-confirm-modal');
+    expect(dangerModal).toHaveTextContent('目标玩家');
+    expect(dangerModal).toHaveTextContent('全站管理后台访问权');
+    expect(roleCalls).toHaveLength(0);
+
+    // 取消后关闭且不发请求
+    await user.click(screen.getByRole('button', { name: '取消' }));
+    expect(screen.queryByTestId('admin-danger-confirm-modal')).not.toBeInTheDocument();
+    expect(roleCalls).toHaveLength(0);
+
+    // 点击「封禁」并确认 -> 发起请求
+    await user.click(screen.getByRole('button', { name: '封禁' }));
+    const banModal = screen.getByTestId('admin-danger-confirm-modal');
+    expect(banModal).toHaveTextContent('强制踢出全部在线会话');
+    expect(statusCalls).toHaveLength(0);
+    await user.click(screen.getByTestId('admin-danger-confirm-btn'));
+    await waitFor(() => {
+      expect(statusCalls).toHaveLength(1);
+      expect(statusCalls[0].body).toEqual({ status: 'banned' });
+    });
+
+    // 2. 调账弹窗内部报错（校验错误 + 接口错误均在弹窗内显示，不关闭弹窗）
+    await user.click(screen.getByRole('button', { name: '积分调账' }));
+    expect(screen.getByTestId('admin-adjust-modal')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: '确认调账' }));
+    expect(screen.getByTestId('adjust-error')).toHaveTextContent('请填写人工调账原因');
+    expect(screen.getByTestId('admin-adjust-modal')).toBeInTheDocument();
+
+    await user.type(screen.getByLabelText('调账原因'), '手工扣减测试');
+    await user.click(screen.getByRole('button', { name: '确认调账' }));
+    await waitFor(() => {
+      expect(screen.getByTestId('adjust-error')).toHaveTextContent('余额不足无法扣减');
+    });
+    expect(screen.getByTestId('admin-adjust-modal')).toBeInTheDocument();
+
+    adjustFail = false;
+    await user.click(screen.getByRole('button', { name: '确认调账' }));
+    await waitFor(() => {
+      expect(screen.queryByTestId('admin-adjust-modal')).not.toBeInTheDocument();
+    });
+    unmount();
+
+    // 3. 401 页面样式校验：存在 dm-shell-bg 且「管理员登录」按钮带 dm-btn 类名
+    vi.restoreAllMocks();
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url === '/api/auth/me') {
+        return jsonResponse({
+          auth_enabled: true,
+          authenticated: false,
+          is_guest: true,
+          guest_id: 'g1',
+          user: null,
+          balance: 0,
+          frozen: 0,
+          subscription: null,
+          guest_quota: { day: '2026-12-19', used: 0, limit: 2, remaining: 2 },
+          features: {
+            dev_login_enabled: true,
+            wechat_web_enabled: false,
+            wechat_mp_enabled: false,
+            payment_provider: 'sandbox',
+          },
+        });
+      }
+      return jsonResponse({ error: 'unauthorized' }, 401);
+    });
+
+    const res401 = render(
+      <MemoryRouter initialEntries={['/admin']}>
+        <AuthProvider>
+          <Admin />
+        </AuthProvider>
+      </MemoryRouter>,
+    );
+    const loginBtn = await screen.findByRole('button', { name: '管理员登录' });
+    expect(loginBtn).toHaveClass('dm-btn');
+    expect(res401.container.querySelector('.dm-shell-bg')).toBeInTheDocument();
+  });
 });

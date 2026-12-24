@@ -165,6 +165,8 @@ export function Home() {
   const [heroInputErr, setHeroInputErr] = useState('');
 
   const rafRef = useRef<number | null>(null);
+  const mouseRafRef = useRef<number | null>(null);
+  const pendingMouseRef = useRef<{ nx: number; ny: number } | null>(null);
 
   useEffect(() => {
     trackEvent({ event_name: 'page_view', source: 'web', meta: { page: 'home' } });
@@ -211,6 +213,7 @@ export function Home() {
     return () => {
       window.removeEventListener('scroll', onScroll);
       if (rafRef.current !== null) window.cancelAnimationFrame(rafRef.current);
+      if (mouseRafRef.current !== null) window.cancelAnimationFrame(mouseRafRef.current);
     };
   }, []);
 
@@ -259,11 +262,26 @@ export function Home() {
   };
 
   const handleMouseMove = (ev: React.MouseEvent<HTMLDivElement>) => {
+    if (
+      typeof window !== 'undefined' &&
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches
+    ) {
+      return;
+    }
     const rect = ev.currentTarget.getBoundingClientRect();
     if (!rect.width || !rect.height) return;
     const nx = (ev.clientX - rect.left) / rect.width - 0.5;
     const ny = (ev.clientY - rect.top) / rect.height - 0.5;
-    setParallax((prev) => ({ ...prev, nx, ny }));
+    pendingMouseRef.current = { nx, ny };
+    if (mouseRafRef.current !== null) return;
+    mouseRafRef.current = window.requestAnimationFrame(() => {
+      mouseRafRef.current = null;
+      const next = pendingMouseRef.current;
+      if (next) {
+        setParallax((prev) => ({ ...prev, nx: next.nx, ny: next.ny }));
+      }
+    });
   };
 
   const bgScrollOffset = parallax.scrollY * 0.25;

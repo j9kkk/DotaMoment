@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"math"
 	"os"
 	"path/filepath"
@@ -18,6 +19,7 @@ import (
 	_ "modernc.org/sqlite"
 
 	"github.com/j9kkk/dotamoment/internal/analyzer"
+	"github.com/j9kkk/dotamoment/internal/billing"
 )
 
 // 任务状态机：analyzing → ready_to_render → rendering → done，任一阶段可 → failed 或用户主动 → cancelled。
@@ -340,27 +342,36 @@ type Job struct {
 	Priority      int                  `json:"priority"`
 	RenderOptions *RenderOptions       `json:"render_options,omitempty"`
 	QueuePosition int                  `json:"queue_position"`
-	Status        string               `json:"status"`
-	Stage         string               `json:"stage"`
-	Progress      int                  `json:"progress"`
-	Error         string               `json:"error,omitempty"`
-	Highlights    *analyzer.Highlights `json:"highlights,omitempty"`
-	VideoURL      string               `json:"video_url,omitempty"`
-	PosterURL     string               `json:"poster_url,omitempty"`
-	CoverURL      string               `json:"cover_url,omitempty"`
-	RetryCount    int                  `json:"retry_count,omitempty"`
-	WorkerID      string               `json:"worker_id,omitempty"`
-	UserID        string               `json:"user_id,omitempty"`
-	CostCredits   int                  `json:"cost_credits,omitempty"`
-	BillingState  string               `json:"billing_state,omitempty"`
-	ShareToken    string               `json:"share_token,omitempty"`
-	ClientIP      string               `json:"-"`
-	VideoKey      string               `json:"-"`
-	PosterKey     string               `json:"-"`
-	CoverKey      string               `json:"-"`
-	ReplayPath    string               `json:"-"`
-	CreatedAt     time.Time            `json:"created_at"`
-	UpdatedAt     time.Time            `json:"updated_at"`
+	Status          string               `json:"status"`
+	Stage           string               `json:"stage"`
+	StageDetail     string               `json:"stage_detail,omitempty"`
+	Progress        int                  `json:"progress"`
+	QueueInfo       *QueueInfo           `json:"queue_info,omitempty"`
+	Error           string               `json:"error,omitempty"`
+	Highlights      *analyzer.Highlights `json:"highlights,omitempty"`
+	VideoURL        string               `json:"video_url,omitempty"`
+	PosterURL       string               `json:"poster_url,omitempty"`
+	CoverURL        string               `json:"cover_url,omitempty"`
+	RetryCount      int                  `json:"retry_count,omitempty"`
+	WorkerID        string               `json:"worker_id,omitempty"`
+	UserID          string               `json:"user_id,omitempty"`
+	CostCredits     int                  `json:"cost_credits,omitempty"`
+	BillingState    string               `json:"billing_state,omitempty"`
+	ShareToken      string               `json:"share_token,omitempty"`
+	MediaExpired    bool                 `json:"media_expired,omitempty"`
+	MediaExpiredAt  string               `json:"media_expired_at,omitempty"`
+	MediaExpiresAt  string               `json:"media_expires_at,omitempty"`
+	MasterReused    bool                 `json:"master_reused,omitempty"`
+	ReadyAt         *time.Time           `json:"ready_at,omitempty"`
+	RenderStartedAt *time.Time           `json:"render_started_at,omitempty"`
+	FinishedAt      *time.Time           `json:"finished_at,omitempty"`
+	ClientIP        string               `json:"-"`
+	VideoKey        string               `json:"-"`
+	PosterKey       string               `json:"-"`
+	CoverKey        string               `json:"-"`
+	ReplayPath      string               `json:"-"`
+	CreatedAt       time.Time            `json:"created_at"`
+	UpdatedAt       time.Time            `json:"updated_at"`
 }
 
 // ReapReport 记录一次超时租约扫描的回收结果。
@@ -389,9 +400,10 @@ type ActiveResources struct {
 
 // Store 是 SQLite 支撑的任务仓库，同时管理 data 目录下的产物摆放。
 type Store struct {
-	db      *sql.DB
-	dataDir string
-	hooks   *LifecycleHooks
+	db       *sql.DB
+	dataDir  string
+	hooks    *LifecycleHooks
+	onCancel func(jobID string) error
 }
 
 // DB 返回底层共享 SQLite 连接（WAL + MaxOpenConns(1)），供 auth/billing/payment 共享单库原子事务。
@@ -399,6 +411,9 @@ func (s *Store) DB() *sql.DB { return s.db }
 
 // SetLifecycleHooks 注入任务终结/删除时的单事务计费钩子（nil 表示关闭）。
 func (s *Store) SetLifecycleHooks(hooks *LifecycleHooks) { s.hooks = hooks }
+
+// SetOnJobCancelled 注入任务主动终止（Cancel）成功提交后的可选清理钩子（例如清理未发送订阅），保持模块解耦。
+func (s *Store) SetOnJobCancelled(fn func(jobID string) error) { s.onCancel = fn }
 
 // Open 打开（必要时创建）jobs.db 并完成目录准备。
 func Open(dataDir string) (*Store, error) {
@@ -536,6 +551,12 @@ CREATE INDEX IF NOT EXISTS idx_jobs_created ON jobs(created_at DESC);
 		{"share_token", `ALTER TABLE jobs ADD COLUMN share_token TEXT NOT NULL DEFAULT ''`},
 		{"batch_id", `ALTER TABLE jobs ADD COLUMN batch_id TEXT NOT NULL DEFAULT ''`},
 		{"cover_key", `ALTER TABLE jobs ADD COLUMN cover_key TEXT NOT NULL DEFAULT ''`},
+		{"media_expired_at", `ALTER TABLE jobs ADD COLUMN media_expired_at TEXT NOT NULL DEFAULT ''`},
+		{"stage_detail", `ALTER TABLE jobs ADD COLUMN stage_detail TEXT NOT NULL DEFAULT ''`},
+		{"ready_at", `ALTER TABLE jobs ADD COLUMN ready_at INTEGER NOT NULL DEFAULT 0`},
+		{"render_started_at", `ALTER TABLE jobs ADD COLUMN render_started_at INTEGER NOT NULL DEFAULT 0`},
+		{"finished_at", `ALTER TABLE jobs ADD COLUMN finished_at INTEGER NOT NULL DEFAULT 0`},
+		{"master_reused", `ALTER TABLE jobs ADD COLUMN master_reused INTEGER NOT NULL DEFAULT 0`},
 	}
 	for _, m := range migrations {
 		has, err := s.hasColumn("jobs", m.column)
@@ -780,6 +801,43 @@ func (s *Store) HasValidPreview(matchID, steam32ID int64) bool {
 	return err == nil && exists == 1
 }
 
+// LookupPreviewMeta 查询 (match_id, steam32_id) 当前有效预览缓存的元数据（含对局时长），
+// 供 /api/billing/estimate 与 POST /api/jobs 共享同一套 clip_source="preview" 边界校验内核。
+func (s *Store) LookupPreviewMeta(matchID, steam32ID int64) (billing.MatchPreviewMeta, bool) {
+	if s == nil || matchID <= 0 || steam32ID <= 0 {
+		return billing.MatchPreviewMeta{}, false
+	}
+	prev, err := s.GetValidPreview(matchID, steam32ID, time.Now())
+	if err != nil || prev == nil || prev.Highlights == nil {
+		return billing.MatchPreviewMeta{}, false
+	}
+	return billing.MatchPreviewMeta{
+		Valid:            true,
+		MatchDurationSec: prev.Highlights.MatchDurationSec,
+	}, true
+}
+
+// MarkMediaExpired 幂等标记指定任务的本地成片已过期被清理（写入 RFC3339 时间戳）。
+// 任务不存在或已删除时静默返回 nil，避免孤儿文件清理报错。
+func (s *Store) MarkMediaExpired(jobID string, at time.Time) error {
+	if s == nil {
+		return nil
+	}
+	id := strings.TrimSpace(jobID)
+	if id == "" {
+		return nil
+	}
+	if at.IsZero() {
+		at = time.Now()
+	}
+	ts := at.UTC().Format(time.RFC3339)
+	_, err := s.db.Exec(
+		`UPDATE jobs SET media_expired_at = ? WHERE id = ? AND media_expired_at = ''`,
+		ts, id,
+	)
+	return err
+}
+
 // UpsertPreview 写入或刷新对局预览缓存：先清理过期记录，再按 500 条上限淘汰最旧记录。
 func (s *Store) UpsertPreview(matchID, steam32ID int64, h *analyzer.Highlights, replayPath string, now, expiresAt time.Time) error {
 	if s == nil || matchID <= 0 || steam32ID <= 0 || h == nil {
@@ -906,22 +964,44 @@ func (s *Store) SetPriority(id string, priority int) error {
 	return nil
 }
 
-const jobColumns = `id, batch_id, match_id, steam32_id, template_id, priority, options_json, status, stage, progress, error, highlights, replay_path, retry_count, worker_id, client_ip, video_key, poster_key, cover_key, user_id, cost_credits, billing_state, share_token, created_at, updated_at`
+const jobColumns = `id, batch_id, match_id, steam32_id, template_id, priority, options_json, status, stage, stage_detail, progress, error, highlights, replay_path, retry_count, worker_id, client_ip, video_key, poster_key, cover_key, user_id, cost_credits, billing_state, share_token, media_expired_at, master_reused, ready_at, render_started_at, finished_at, created_at, updated_at`
 
 func scanJob(sc interface{ Scan(...any) error }) (*Job, error) {
 	var (
-		j           Job
-		optionsJSON string
-		highlights  string
-		created     int64
-		updated     int64
+		j               Job
+		optionsJSON     string
+		highlights      string
+		masterReusedInt int
+		readyUnix       int64
+		renderStartUnix int64
+		finishedUnix    int64
+		created         int64
+		updated         int64
 	)
 	if err := sc.Scan(&j.ID, &j.BatchID, &j.MatchID, &j.Steam32ID, &j.TemplateID, &j.Priority, &optionsJSON,
-		&j.Status, &j.Stage, &j.Progress, &j.Error, &highlights, &j.ReplayPath,
+		&j.Status, &j.Stage, &j.StageDetail, &j.Progress, &j.Error, &highlights, &j.ReplayPath,
 		&j.RetryCount, &j.WorkerID, &j.ClientIP, &j.VideoKey, &j.PosterKey, &j.CoverKey,
-		&j.UserID, &j.CostCredits, &j.BillingState, &j.ShareToken,
+		&j.UserID, &j.CostCredits, &j.BillingState, &j.ShareToken, &j.MediaExpiredAt,
+		&masterReusedInt, &readyUnix, &renderStartUnix, &finishedUnix,
 		&created, &updated); err != nil {
 		return nil, err
+	}
+	j.MasterReused = masterReusedInt != 0
+	if readyUnix > 0 {
+		t := time.Unix(readyUnix, 0)
+		j.ReadyAt = &t
+	}
+	if renderStartUnix > 0 {
+		t := time.Unix(renderStartUnix, 0)
+		j.RenderStartedAt = &t
+	}
+	if finishedUnix > 0 {
+		t := time.Unix(finishedUnix, 0)
+		j.FinishedAt = &t
+	}
+	j.MediaExpiredAt = strings.TrimSpace(j.MediaExpiredAt)
+	if j.MediaExpiredAt != "" {
+		j.MediaExpired = true
 	}
 	j.CreatedAt = time.Unix(created, 0)
 	j.UpdatedAt = time.Unix(updated, 0)
@@ -1033,7 +1113,7 @@ func (s *Store) FindReusableWithOptions(matchID, steam32ID int64, templateID str
 		templateID = DefaultTemplateID
 	}
 	rows, err := s.db.Query(`SELECT `+jobColumns+` FROM jobs
-		WHERE match_id = ? AND steam32_id = ? AND template_id = ? AND status NOT IN (?, ?)
+		WHERE match_id = ? AND steam32_id = ? AND template_id = ? AND status NOT IN (?, ?) AND media_expired_at = ''
 		ORDER BY created_at DESC, rowid DESC`, matchID, steam32ID, templateID, StatusFailed, StatusCancelled)
 	if err != nil {
 		return nil, err
@@ -1070,7 +1150,7 @@ func (s *Store) FindReusableWithOptionsByUser(ownerKey string, matchID, steam32I
 		templateID = DefaultTemplateID
 	}
 	rows, err := s.db.Query(`SELECT `+jobColumns+` FROM jobs
-		WHERE user_id = ? AND match_id = ? AND steam32_id = ? AND template_id = ? AND status NOT IN (?, ?)
+		WHERE user_id = ? AND match_id = ? AND steam32_id = ? AND template_id = ? AND status NOT IN (?, ?) AND media_expired_at = ''
 		ORDER BY created_at DESC, rowid DESC`, strings.TrimSpace(ownerKey), matchID, steam32ID, templateID, StatusFailed, StatusCancelled)
 	if err != nil {
 		return nil, err
@@ -1381,6 +1461,15 @@ func (s *Store) DeleteReturningAllMedia(id string) (videoKey, posterKey, coverKe
 // Cancel 原子终止进行中的任务（analyzing / ready_to_render / rendering），
 // 在同一事务内触发全额退款钩子并将 cost_credits 归零，确保主动终止不计入任何积分或配额消耗。
 func (s *Store) Cancel(id string) (*Job, error) {
+	return s.CancelWithMessage(id, "已由用户主动终止（未扣费）")
+}
+
+// CancelWithMessage 原子终止进行中的任务并写入自定义终止说明（供用户取消或管理员强制终止复用）。
+func (s *Store) CancelWithMessage(id, errMsg string) (*Job, error) {
+	msg := strings.TrimSpace(errMsg)
+	if msg == "" {
+		msg = "已由用户主动终止（未扣费）"
+	}
 	tx, err := s.db.Begin()
 	if err != nil {
 		return nil, err
@@ -1412,7 +1501,7 @@ func (s *Store) Cancel(id string) (*Job, error) {
 	res, err := tx.Exec(
 		`UPDATE jobs SET status = ?, stage = ?, error = ?, worker_id = '', updated_at = ?
 		 WHERE id = ? AND status IN (?, ?, ?)`,
-		StatusCancelled, StatusCancelled, "已由用户主动终止（未扣费）", now,
+		StatusCancelled, StatusCancelled, msg, now,
 		id, StatusAnalyzing, StatusReadyToRender, StatusRendering,
 	)
 	if err != nil {
@@ -1445,6 +1534,11 @@ func (s *Store) Cancel(id string) (*Job, error) {
 	if err := tx.Commit(); err != nil {
 		return nil, err
 	}
+	if s.onCancel != nil {
+		if cerr := s.onCancel(job.ID); cerr != nil {
+			slog.Warn("onJobCancelled hook failed", "job_id", job.ID, "error", cerr)
+		}
+	}
 	return job, nil
 }
 
@@ -1468,12 +1562,12 @@ func (s *Store) RecoverInFlightWithGrace(renderGrace time.Duration) (requeued in
 
 	var res sql.Result
 	if renderGrace <= 0 {
-		res, err = tx.Exec(`UPDATE jobs SET status = ?, stage = ?, progress = 0, worker_id = '', updated_at = ? WHERE status = ?`,
+		res, err = tx.Exec(`UPDATE jobs SET status = ?, stage = ?, stage_detail = '', progress = 0, worker_id = '', render_started_at = 0, updated_at = ? WHERE status = ?`,
 			StatusReadyToRender, "requeued_after_restart", now, StatusRendering)
 	} else {
 		cutoff := now - int64(renderGrace.Seconds())
 		res, err = tx.Exec(
-			`UPDATE jobs SET status = ?, stage = ?, progress = 0, worker_id = '', updated_at = ?
+			`UPDATE jobs SET status = ?, stage = ?, stage_detail = '', progress = 0, worker_id = '', render_started_at = 0, updated_at = ?
 			 WHERE status = ? AND (COALESCE(worker_id, '') = '' OR updated_at < ?)`,
 			StatusReadyToRender, "requeued_after_restart", now, StatusRendering, cutoff)
 	}
@@ -1569,8 +1663,13 @@ func (s *Store) List(limit int) ([]*Job, error) {
 
 // SetStage 更新分析阶段/进度（仅在 status = 'analyzing' 时生效，避免覆盖已超时任务）。
 func (s *Store) SetStage(id, stage string, progress int) error {
-	res, err := s.db.Exec(`UPDATE jobs SET stage = ?, progress = ?, updated_at = ? WHERE id = ? AND status = ?`,
-		stage, clampPct(progress), time.Now().Unix(), id, StatusAnalyzing)
+	return s.SetStageWithDetail(id, stage, progress, "")
+}
+
+// SetStageWithDetail 更新分析阶段、进度与人类可读阶段明细（仅在 status = 'analyzing' 时生效）。
+func (s *Store) SetStageWithDetail(id, stage string, progress int, detail string) error {
+	res, err := s.db.Exec(`UPDATE jobs SET stage = ?, stage_detail = ?, progress = ?, updated_at = ? WHERE id = ? AND status = ?`,
+		stage, strings.TrimSpace(detail), clampPct(progress), time.Now().Unix(), id, StatusAnalyzing)
 	if err != nil {
 		return err
 	}
@@ -1637,8 +1736,9 @@ func (s *Store) SetReadyToRender(id string, h *analyzer.Highlights, replayPath s
 	if err != nil {
 		return err
 	}
-	res, err := s.db.Exec(`UPDATE jobs SET status = ?, stage = ?, progress = 100, highlights = ?, replay_path = ?, updated_at = ? WHERE id = ? AND status = ?`,
-		StatusReadyToRender, "highlights_ready", string(raw), replayPath, time.Now().Unix(), id, StatusAnalyzing)
+	now := time.Now().Unix()
+	res, err := s.db.Exec(`UPDATE jobs SET status = ?, stage = ?, stage_detail = '', progress = 100, highlights = ?, replay_path = ?, ready_at = ?, updated_at = ? WHERE id = ? AND status = ?`,
+		StatusReadyToRender, "highlights_ready", string(raw), replayPath, now, now, id, StatusAnalyzing)
 	if err != nil {
 		return err
 	}
@@ -1671,9 +1771,34 @@ func (s *Store) UpdateWorker(id, stage string, progress int) error {
 // UpdateWorkerWithID 带严格 Worker 租约归属校验地更新渲染阶段与心跳时间戳。
 // 仅当任务处于 rendering 且（cur.WorkerID == "" 或 cur.WorkerID == workerID）时允许更新。
 func (s *Store) UpdateWorkerWithID(id, workerID, stage string, progress int) error {
-	res, err := s.db.Exec(`UPDATE jobs SET stage = ?, progress = ?, updated_at = ?
-		WHERE id = ? AND status = ? AND (worker_id = '' OR worker_id = ?)`,
-		stage, clampPct(progress), time.Now().Unix(), id, StatusRendering, workerID)
+	return s.UpdateWorkerWithMeta(id, workerID, stage, progress, "", nil)
+}
+
+// UpdateWorkerWithMeta 带严格 Worker 租约归属校验地更新渲染阶段、进度、阶段明细与母带复用标记。
+func (s *Store) UpdateWorkerWithMeta(id, workerID, stage string, progress int, detail string, masterReused *bool) error {
+	var (
+		res sql.Result
+		err error
+	)
+	now := time.Now().Unix()
+	cleanDetail := strings.TrimSpace(detail)
+	if masterReused != nil {
+		reusedInt := 0
+		if *masterReused {
+			reusedInt = 1
+		}
+		res, err = s.db.Exec(`UPDATE jobs SET stage = ?, stage_detail = ?, progress = ?, master_reused = ?, updated_at = ?
+			WHERE id = ? AND status = ? AND (worker_id = '' OR worker_id = ?)`,
+			stage, cleanDetail, clampPct(progress), reusedInt, now, id, StatusRendering, workerID)
+	} else if cleanDetail != "" {
+		res, err = s.db.Exec(`UPDATE jobs SET stage = ?, stage_detail = ?, progress = ?, updated_at = ?
+			WHERE id = ? AND status = ? AND (worker_id = '' OR worker_id = ?)`,
+			stage, cleanDetail, clampPct(progress), now, id, StatusRendering, workerID)
+	} else {
+		res, err = s.db.Exec(`UPDATE jobs SET stage = ?, progress = ?, updated_at = ?
+			WHERE id = ? AND status = ? AND (worker_id = '' OR worker_id = ?)`,
+			stage, clampPct(progress), now, id, StatusRendering, workerID)
+	}
 	if err != nil {
 		return err
 	}
@@ -1720,6 +1845,11 @@ func (s *Store) FinishWithMedia(id, workerID, status, reason, videoKey, posterKe
 // FinishWithAllMedia 在单个 SQLite 事务内带严格 Worker 归属校验地终结 rendering 任务，
 // 持久化 video_key / poster_key / cover_key，并原子执行核销/邀请返点或失败退款钩子。
 func (s *Store) FinishWithAllMedia(id, workerID, status, reason, videoKey, posterKey, coverKey string) error {
+	return s.FinishWithResultMeta(id, workerID, status, reason, videoKey, posterKey, coverKey, nil)
+}
+
+// FinishWithResultMeta 在 FinishWithAllMedia 基础上记录 finished_at 与可选的 master_reused 标记。
+func (s *Store) FinishWithResultMeta(id, workerID, status, reason, videoKey, posterKey, coverKey string, masterReused *bool) error {
 	tx, err := s.db.Begin()
 	if err != nil {
 		return err
@@ -1754,13 +1884,23 @@ func (s *Store) FinishWithAllMedia(id, workerID, status, reason, videoKey, poste
 	var res sql.Result
 	now := time.Now().Unix()
 	if status == StatusDone {
-		res, err = tx.Exec(`UPDATE jobs SET status = ?, stage = ?, progress = 100, error = '', video_key = ?, poster_key = ?, cover_key = ?, updated_at = ?
-			WHERE id = ? AND status = ? AND (worker_id = '' OR worker_id = ?)`,
-			StatusDone, "rendered", videoKey, posterKey, coverKey, now, id, StatusRendering, workerID)
+		if masterReused != nil {
+			reusedInt := 0
+			if *masterReused {
+				reusedInt = 1
+			}
+			res, err = tx.Exec(`UPDATE jobs SET status = ?, stage = ?, stage_detail = '', progress = 100, error = '', video_key = ?, poster_key = ?, cover_key = ?, master_reused = ?, finished_at = ?, updated_at = ?
+				WHERE id = ? AND status = ? AND (worker_id = '' OR worker_id = ?)`,
+				StatusDone, "rendered", videoKey, posterKey, coverKey, reusedInt, now, now, id, StatusRendering, workerID)
+		} else {
+			res, err = tx.Exec(`UPDATE jobs SET status = ?, stage = ?, stage_detail = '', progress = 100, error = '', video_key = ?, poster_key = ?, cover_key = ?, finished_at = ?, updated_at = ?
+				WHERE id = ? AND status = ? AND (worker_id = '' OR worker_id = ?)`,
+				StatusDone, "rendered", videoKey, posterKey, coverKey, now, now, id, StatusRendering, workerID)
+		}
 	} else {
-		res, err = tx.Exec(`UPDATE jobs SET status = ?, error = ?, updated_at = ?
+		res, err = tx.Exec(`UPDATE jobs SET status = ?, error = ?, finished_at = ?, updated_at = ?
 			WHERE id = ? AND status = ? AND (worker_id = '' OR worker_id = ?)`,
-			StatusFailed, reason, now, id, StatusRendering, workerID)
+			StatusFailed, reason, now, now, id, StatusRendering, workerID)
 	}
 	if err != nil {
 		return err
@@ -1819,8 +1959,8 @@ func (s *Store) ClaimNextWithWorkerID(workerID string) (*Job, error) {
 		return nil, err
 	}
 	now := time.Now().Unix()
-	res, err := tx.Exec(`UPDATE jobs SET status = ?, stage = ?, progress = ?, worker_id = ?, updated_at = ? WHERE id = ? AND status = ?`,
-		StatusRendering, "claimed", 0, workerID, now, j.ID, StatusReadyToRender)
+	res, err := tx.Exec(`UPDATE jobs SET status = ?, stage = ?, stage_detail = '', progress = ?, worker_id = ?, render_started_at = ?, updated_at = ? WHERE id = ? AND status = ?`,
+		StatusRendering, "claimed", 0, workerID, now, now, j.ID, StatusReadyToRender)
 	if err != nil {
 		return nil, err
 	}
@@ -1830,12 +1970,15 @@ func (s *Store) ClaimNextWithWorkerID(workerID string) (*Job, error) {
 	if err := tx.Commit(); err != nil {
 		return nil, err
 	}
+	started := time.Unix(now, 0)
 	j.Status = StatusRendering
 	j.Stage = "claimed"
+	j.StageDetail = ""
 	j.Progress = 0
 	j.WorkerID = workerID
 	j.QueuePosition = 0
-	j.UpdatedAt = time.Unix(now, 0)
+	j.RenderStartedAt = &started
+	j.UpdatedAt = started
 	return j, nil
 }
 
@@ -1897,7 +2040,7 @@ func (s *Store) ReapStale(now time.Time, renderTimeout, analyzeTimeout time.Dura
 		for _, item := range stale {
 			if item.retryCount < maxRetries {
 				res, err := tx.Exec(
-					`UPDATE jobs SET status = ?, stage = ?, progress = 0, retry_count = retry_count + 1, worker_id = '', updated_at = ?
+					`UPDATE jobs SET status = ?, stage = ?, stage_detail = '', progress = 0, retry_count = retry_count + 1, worker_id = '', render_started_at = 0, updated_at = ?
 					 WHERE id = ? AND status = ?`,
 					StatusReadyToRender, "requeued_lease_timeout", nowSec, item.info.JobID, StatusRendering,
 				)

@@ -135,11 +135,17 @@ func (h *Handlers) handleGetWatch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	var lastCheckedAt *time.Time
+	if watch != nil {
+		lastCheckedAt = watch.LastCheckedAt
+	}
+
 	writeJSON(w, http.StatusOK, map[string]any{
 		"watch":            watch,
 		"eligible":         eligible,
 		"unread_count":     unread,
 		"watcher_enabled":  h.cfg.Enabled,
+		"last_checked_at":  lastCheckedAt,
 		"bound_steam32_id": caller.Steam32ID,
 	})
 }
@@ -163,6 +169,10 @@ func (h *Handlers) handlePutWatch(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := decodeStrictJSONBody(r, maxWatchBodyBytes, &req); err != nil {
 		writeAPIError(w, http.StatusBadRequest, "请求体 JSON 格式错误或超过 16 KiB 上限", "BAD_REQUEST")
+		return
+	}
+	if req.Enabled && !h.cfg.Enabled {
+		writeAPIError(w, http.StatusServiceUnavailable, "当前服务未开启赛后自动监测，请联系管理员开启", CodeWatcherDisabled)
 		return
 	}
 	steam32ID := req.Steam32ID

@@ -38,3 +38,12 @@
 .font-bold {
   font-weight: 700;
 }
+
+.mt-8 {
+  margin-top: 8rpx;
+}
+
+.verify-sub {
+  font-size: 22rpx;
+  opacity: 0.9;
+}

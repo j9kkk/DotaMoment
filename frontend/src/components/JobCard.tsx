@@ -3,12 +3,15 @@ import {
   AlertTriangle,
   Ban,
   Check,
+  Clock,
   Download,
   ExternalLink,
   Film,
   Layers,
   Loader2,
   Play,
+  RefreshCw,
+  RotateCcw,
   Share2,
   Sparkles,
   Square,
@@ -17,18 +20,24 @@ import {
 } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
+import { Link, useInRouterContext } from 'react-router-dom';
+import { useAuth } from '../context/AuthContext';
 import type { Job, Template } from '../types/api';
 import { cn } from '../utils/cn';
 import {
   ACTIVE_JOB_STATUSES,
+  activePipelineStep,
   clipLabelCN,
   copyText,
+  fmtISOTime,
   fmtSec,
+  formatEta,
   formatKDA,
   heroDisplay,
   isSafeURL,
   makeSharePath,
   makeShareURL,
+  stageHelperHint,
   stageText,
   statusText,
 } from '../utils/format';
@@ -41,6 +50,7 @@ interface JobCardProps {
   onDelete: (job: Job) => Promise<void>;
   onCancel?: (job: Job) => Promise<void>;
   onOpenReRender?: (job: Job) => void;
+  onRetryRender?: (job: Job) => Promise<void>;
   onOpenPublishKit?: (job: Job) => void;
   onNotify?: (msg: string, kind?: '' | 'ok' | 'error') => void;
 }
@@ -51,13 +61,18 @@ export function JobCard({
   onDelete,
   onCancel,
   onOpenReRender,
+  onRetryRender,
   onOpenPublishKit,
   onNotify,
 }: JobCardProps) {
+  const { auth } = useAuth();
+  const inRouter = useInRouterContext();
   const [confirmingDelete, setConfirmingDelete] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [confirmingCancel, setConfirmingCancel] = useState(false);
   const [cancelling, setCancelling] = useState(false);
+  const [retryingRender, setRetryingRender] = useState(false);
+  const [errorExpanded, setErrorExpanded] = useState(false);
   const [copied, setCopied] = useState(false);
   const [showPlayer, setShowPlayer] = useState(false);
   const [heroBgFailed, setHeroBgFailed] = useState(false);
@@ -73,33 +88,64 @@ export function JobCard({
   const extraClipCount = Math.max(0, clips.length - visibleClips.length);
   const active = ACTIVE_JOB_STATUSES.has(job.status);
   const isWaitingQueue = job.status === 'ready_to_render';
-  const undeletable = job.status === 'analyzing' || job.status === 'rendering';
+  const undeletable = ACTIVE_JOB_STATUSES.has(job.status);
   const isFailed = job.status === 'failed';
   const isCancelled = job.status === 'cancelled';
+  const isMediaExpired =
+    job.status === 'done' && (Boolean(job.media_expired) || Boolean(job.media_expired_at));
+  const expiringSoonDays = (() => {
+    if (job.status !== 'done' || isMediaExpired || !job.media_expires_at) return null;
+    const ms = new Date(job.media_expires_at).getTime() - Date.now();
+    if (!Number.isFinite(ms) || ms <= 0 || ms > 3 * 86400 * 1000) return null;
+    return Math.max(1, Math.ceil(ms / 86400000));
+  })();
   const pct = Math.max(0, Math.min(100, Number(job.progress) || 0));
   const showIndeterminate = active && (isWaitingQueue || pct <= 0);
+  const qi = job.queue_info;
   const queuePos = Number(job.queue_position) || 0;
-  const activeStageLabel = isWaitingQueue
-    ? queuePos > 0
-      ? `排队中 · 前方 ${queuePos} 个`
-      : '即将开始渲染'
-    : pct <= 0
-      ? job.status === 'analyzing'
-        ? `${stageText(job.stage)} · 处理中`
-        : '准备启动渲染'
-      : stageText(job.stage);
+  const aheadTotal = qi ? qi.ahead_total : queuePos;
+  const workerOffline = Boolean(qi && !qi.worker_online);
+  const etaStartLabel = qi && qi.worker_online ? formatEta(qi.eta_start_sec) : '';
+  const etaDoneLabel = qi && qi.worker_online ? formatEta(qi.eta_done_sec) : '';
+  const pipelineStep = activePipelineStep(job.status, job.stage);
+  const helperHint = workerOffline
+    ? '渲染节点暂时离线，任务已安全保留在队列中，恢复后自动继续处理。'
+    : stageHelperHint(job.stage, job.status, job.stage_detail);
+
+  const activeStageLabel = workerOffline && isWaitingQueue
+    ? '渲染节点维护中 · 已安全排队'
+    : isWaitingQueue
+      ? aheadTotal > 0
+        ? qi && qi.ahead_rendering > 0 && qi.ahead_queued === 0
+          ? `前方 ${qi.ahead_rendering} 个任务渲染中 · 即将轮到您`
+          : `排队中 · 前方 ${aheadTotal} 个任务`
+        : '即将开始渲染'
+      : pct <= 0
+        ? job.status === 'analyzing'
+          ? `${stageText(job.stage)} · 准备中`
+          : '准备启动渲染'
+        : stageText(job.stage);
   const safeStatus = String(job.status || '').replace(/[^a-z0-9_-]/gi, '');
-  const vurl = job.status === 'done' && isSafeURL(job.video_url) ? job.video_url! : '';
+  const vurl =
+    job.status === 'done' && !isMediaExpired && isSafeURL(job.video_url) ? job.video_url! : '';
 
   // 仅使用本任务真实产出的封面/首帧，绝不借用其他对局的模板样片图
-  const coverUrl = job.status === 'done' && isSafeURL(job.cover_url) ? job.cover_url : undefined;
-  const posterUrl = job.status === 'done' && isSafeURL(job.poster_url) ? job.poster_url : undefined;
+  const coverUrl =
+    job.status === 'done' && !isMediaExpired && isSafeURL(job.cover_url)
+      ? job.cover_url
+      : undefined;
+  const posterUrl =
+    job.status === 'done' && !isMediaExpired && isSafeURL(job.poster_url)
+      ? job.poster_url
+      : undefined;
   const realMatchMedia = coverUrl || posterUrl;
 
   const heroBgUrl = heroPortraitURL({ heroName: h?.hero_name, heroCn: hero });
   const batchShort = job.batch_id ? job.batch_id.replace(/^b_/, '').slice(0, 8) : '';
-  const sharePath = makeSharePath(job.job_id, job.share_token);
+  const refCode = auth.user?.referral_code || undefined;
+  const sharePath = makeSharePath(job.job_id, job.share_token, refCode);
   const hasOtherTemplates = templates.some((t) => t.id !== job.template_id);
+  const editRetryHref = `/studio?match_id=${encodeURIComponent(String(job.match_id))}&steam32=${encodeURIComponent(String(job.steam32_id))}&template=${encodeURIComponent(job.template_id)}`;
 
   useEffect(() => {
     if (!confirmingDelete) return;
@@ -111,6 +157,27 @@ export function JobCard({
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [confirmingDelete, deleting]);
+
+  useEffect(() => {
+    if (!confirmingCancel) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !cancelling) {
+        setConfirmingCancel(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [confirmingCancel, cancelling]);
+
+  const handleRetryExpiredRender = async () => {
+    if (!onRetryRender || retryingRender) return;
+    setRetryingRender(true);
+    try {
+      await onRetryRender(job);
+    } finally {
+      setRetryingRender(false);
+    }
+  };
 
   const handleConfirmDelete = async () => {
     if (undeletable || deleting) return;
@@ -135,7 +202,7 @@ export function JobCard({
   };
 
   const handleCopyShare = async () => {
-    const url = makeShareURL(job.job_id, job.share_token);
+    const url = makeShareURL(job.job_id, job.share_token, refCode);
     const ok = await copyText(url);
     if (ok) {
       setCopied(true);
@@ -212,6 +279,29 @@ export function JobCard({
                 {job.status !== 'done' && (
                   <span className={`status ${safeStatus}`}>{statusText(job.status)}</span>
                 )}
+                {isMediaExpired && (
+                  <span
+                    className="pill warn !px-1.5 !py-0.5 !text-[10px]"
+                    data-testid="media-expired-badge"
+                    title={
+                      job.media_expired_at
+                        ? `成片已于 ${fmtISOTime(job.media_expired_at)} 过期清理`
+                        : '成片文件已超过保留期限'
+                    }
+                  >
+                    成片已过期
+                  </span>
+                )}
+                {expiringSoonDays !== null && (
+                  <span
+                    className="pill warn !px-1.5 !py-0.5 !text-[10px]"
+                    data-testid="media-expiring-badge"
+                    title={`预计于 ${fmtISOTime(job.media_expires_at)} 到期清理，请及时下载保存`}
+                  >
+                    <Clock className="h-2.5 w-2.5" />
+                    即将过期 · 剩 {expiringSoonDays} 天
+                  </span>
+                )}
                 {tpl?.aspect && (
                   <span className="rounded bg-black/65 px-1.5 py-0.5 text-[10px] font-bold text-white/90 backdrop-blur-sm">
                     {tpl.aspect}
@@ -260,6 +350,11 @@ export function JobCard({
                   <div className="inline-flex items-center gap-1.5 rounded-full border border-[#ef5350]/35 bg-black/55 px-2.5 py-1 text-[11px] font-semibold text-[#ff8a87]">
                     <AlertCircle className="h-3 w-3" />
                     <span>渲染失败</span>
+                  </div>
+                ) : isMediaExpired ? (
+                  <div className="inline-flex items-center gap-1.5 rounded-full border border-[#f0b849]/35 bg-black/65 px-3 py-1 text-[11px] font-semibold text-[#f0b849]">
+                    <Clock className="h-3 w-3" />
+                    <span>成片已过期</span>
                   </div>
                 ) : (
                   <div className="inline-flex items-center gap-1.5 rounded-full border border-white/10 bg-black/50 px-2.5 py-1 text-[11px] text-white/60">
@@ -335,9 +430,40 @@ export function JobCard({
           )}
         </div>
 
-        {/* 2. 进行中：紧凑进度条与主动终止 */}
+        {/* 2. 进行中：4 步全链路指示 + 排队位次/ETA + 情境提示与主动终止 */}
         {active && (
-          <div className="space-y-2 rounded-lg border border-white/8 bg-[#08090e] p-2.5">
+          <div className="space-y-2 rounded-lg border border-white/8 bg-[#08090e] p-2.5" data-testid="active-job-panel">
+            {/* 4 步微进度管线：消除 analyzing 100% 后清零的进度倒退错觉 */}
+            <div className="grid grid-cols-4 gap-1 text-[10px]" aria-label="处理阶段进度">
+              {(
+                [
+                  [1, '1.解析'],
+                  [2, '2.排队'],
+                  [3, '3.实录'],
+                  [4, '4.出片'],
+                ] as const
+              ).map(([stepIdx, label]) => {
+                const done = pipelineStep > stepIdx;
+                const current = pipelineStep === stepIdx;
+                return (
+                  <div
+                    key={stepIdx}
+                    className={cn(
+                      'rounded px-1 py-0.5 text-center font-semibold transition-colors',
+                      done
+                        ? 'bg-[#30d18d]/15 text-[#30d18d]'
+                        : current
+                          ? 'bg-[#f0b849]/18 text-[#f0b849]'
+                          : 'bg-white/[0.04] text-white/35',
+                    )}
+                  >
+                    {done ? '✓ ' : ''}
+                    {label}
+                  </div>
+                );
+              })}
+            </div>
+
             <div className="flex items-center justify-between gap-2 text-[11px] text-white/75 dm-tnum">
               <span className="truncate font-medium text-white/85">
                 {showIndeterminate ? (
@@ -348,19 +474,53 @@ export function JobCard({
                   </>
                 )}
               </span>
-              {isWaitingQueue ? (
-                <span className="pill gold shrink-0 !px-1.5 !py-0 !text-[10px]">
-                  {queuePos > 0 ? `第 ${queuePos + 1} 位` : '即将接单'}
+              {workerOffline ? (
+                <span className="pill warn shrink-0 !px-1.5 !py-0 !text-[10px]" data-testid="worker-offline-badge">
+                  节点暂离线
                 </span>
-              ) : queuePos > 0 ? (
-                <span className="pill gold shrink-0 !px-1.5 !py-0 !text-[10px]">
-                  排队 {queuePos}
+              ) : isWaitingQueue ? (
+                <span className="pill gold shrink-0 !px-1.5 !py-0 !text-[10px]" data-testid="queue-rank-badge">
+                  {aheadTotal > 0 ? `第 ${aheadTotal + 1} 位` : '即将接单'}
+                </span>
+              ) : job.status === 'analyzing' && (qi?.analyze_queue_position || 0) > 0 ? (
+                <span className="pill gold shrink-0 !px-1.5 !py-0 !text-[10px]" data-testid="analyze-queue-badge">
+                  解析排队 #{(qi?.analyze_queue_position || 0) + 1}
+                </span>
+              ) : aheadTotal > 0 ? (
+                <span className="pill gold shrink-0 !px-1.5 !py-0 !text-[10px]" data-testid="queue-rank-badge">
+                  前方 {aheadTotal} 个
+                </span>
+              ) : qi?.is_master_reuse ? (
+                <span className="pill ok shrink-0 !px-1.5 !py-0 !text-[10px]">
+                  母带快剪
                 </span>
               ) : null}
             </div>
             <div className={cn('bar !mt-0', showIndeterminate && 'indeterminate')}>
               <i style={showIndeterminate ? undefined : { width: `${pct}%` }} />
             </div>
+
+            {/* 预估等待时间 & 阶段情境提示 */}
+            {(etaStartLabel || etaDoneLabel || helperHint) && (
+              <div className="space-y-1 text-[11px] leading-snug text-white/55 dm-tnum" data-testid="job-eta-hint">
+                {!workerOffline && (etaStartLabel || etaDoneLabel) && (
+                  <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[#f6d383]/90">
+                    <span className="inline-flex items-center gap-1">
+                      <Clock className="h-3 w-3 shrink-0" />
+                      {job.status === 'rendering'
+                        ? `预计剩余 ${etaDoneLabel}`
+                        : isWaitingQueue && aheadTotal > 0 && etaStartLabel
+                          ? `预计 ${etaStartLabel} 开始 · ${etaDoneLabel} 出片`
+                          : `预计 ${etaDoneLabel} 出片`}
+                    </span>
+                    {qi?.may_be_preempted && isWaitingQueue && aheadTotal > 0 && (
+                      <span className="text-[10px] text-white/45">（受 VIP 优先通道影响可能微调）</span>
+                    )}
+                  </div>
+                )}
+                {helperHint && <div className="text-[10.5px] text-white/50">{helperHint}</div>}
+              </div>
+            )}
 
             {onCancel && (
               <div className="flex items-center justify-end gap-1.5 pt-0.5">
@@ -373,7 +533,7 @@ export function JobCard({
                     className="inline-flex items-center gap-1 rounded-md border border-[#ef5350]/35 bg-[#ef5350]/10 px-2 py-1 text-[11px] font-semibold text-[#ff8a87] transition hover:bg-[#ef5350]/20 cursor-pointer"
                   >
                     <Square className="h-2.5 w-2.5 fill-current" />
-                    终止任务
+                    终止并退还
                   </button>
                 ) : (
                   <div className="flex w-full items-center justify-between gap-1.5">
@@ -387,7 +547,7 @@ export function JobCard({
                         onClick={() => setConfirmingCancel(false)}
                         className="dm-btn secondary sm !px-2 !py-0.5 text-[11px]"
                       >
-                        取消
+                        返回
                       </button>
                       <button
                         type="button"
@@ -406,14 +566,103 @@ export function JobCard({
           </div>
         )}
 
-        {job.error && !isCancelled && (
-          <div className="err !mt-0 line-clamp-2 !px-2.5 !py-1.5 !text-[11px]" title={job.error}>
-            {job.error}
+        {(isFailed || isCancelled) && (
+          <div className="space-y-2 pt-0.5">
+            <div className="flex flex-wrap items-center justify-between gap-1.5 text-[11px] text-white/50">
+              <span className="mono">match #{job.match_id}</span>
+              <span>{fmtISOTime(job.created_at)}</span>
+            </div>
+
+            {job.error && !isCancelled && (
+              <div className="space-y-1">
+                <div
+                  className={cn(
+                    'err !mt-0 !px-2.5 !py-1.5 !text-[11px] break-words',
+                    !errorExpanded && 'line-clamp-2',
+                  )}
+                  data-testid="job-error-message"
+                  title={job.error}
+                >
+                  {job.error}
+                </div>
+                {job.error.length > 36 && (
+                  <button
+                    type="button"
+                    onClick={() => setErrorExpanded((v) => !v)}
+                    className="border-0 bg-transparent p-0 text-[11px] font-semibold text-[#ff9390] hover:underline cursor-pointer"
+                  >
+                    {errorExpanded ? '收起完整错误' : '查看完整错误'}
+                  </button>
+                )}
+              </div>
+            )}
+
+            <div className="flex items-center gap-1.5 pt-0.5">
+              {inRouter ? (
+                <Link
+                  to={editRetryHref}
+                  data-testid="edit-retry-job-link"
+                  className="btn secondary sm w-full !px-2.5 !py-1.5 text-xs"
+                >
+                  <RotateCcw className="h-3.5 w-3.5 shrink-0" />
+                  编辑并重试
+                </Link>
+              ) : (
+                <a
+                  href={editRetryHref}
+                  data-testid="edit-retry-job-link"
+                  className="btn secondary sm w-full !px-2.5 !py-1.5 text-xs"
+                >
+                  <RotateCcw className="h-3.5 w-3.5 shrink-0" />
+                  编辑并重试
+                </a>
+              )}
+            </div>
           </div>
         )}
 
         {/* 3. 完成态：紧凑操作区 */}
-        {job.status === 'done' && (
+        {job.status === 'done' && isMediaExpired && (
+          <div className="mt-auto space-y-2 pt-0.5" data-testid="expired-job-actions">
+            <div className="rounded-lg border border-[#f0b849]/30 bg-[#f0b849]/8 px-2.5 py-2 text-[11px] text-[#f6d383]">
+              成片文件已超过本地保留期限，无法直接播放或下载，可重新渲染生成新成片。
+            </div>
+            <div className="flex items-center gap-1.5">
+              {onRetryRender ? (
+                <button
+                  type="button"
+                  disabled={retryingRender}
+                  data-testid="expired-rerender-btn"
+                  onClick={() => void handleRetryExpiredRender()}
+                  className="dm-btn sm w-full !px-2.5 !py-1.5 text-xs"
+                >
+                  <RefreshCw className={cn('h-3.5 w-3.5 shrink-0', retryingRender && 'animate-spin')} />
+                  {retryingRender ? '重新提交中…' : '重新渲染'}
+                </button>
+              ) : inRouter ? (
+                <Link
+                  to={editRetryHref}
+                  data-testid="expired-rerender-btn"
+                  className="btn sm w-full !px-2.5 !py-1.5 text-xs"
+                >
+                  <RefreshCw className="h-3.5 w-3.5 shrink-0" />
+                  重新渲染
+                </Link>
+              ) : (
+                <a
+                  href={editRetryHref}
+                  data-testid="expired-rerender-btn"
+                  className="btn sm w-full !px-2.5 !py-1.5 text-xs"
+                >
+                  <RefreshCw className="h-3.5 w-3.5 shrink-0" />
+                  重新渲染
+                </a>
+              )}
+            </div>
+          </div>
+        )}
+
+        {job.status === 'done' && !isMediaExpired && (
           <div className="mt-auto space-y-2 pt-0.5">
             <div className="grid grid-cols-2 gap-1.5">
               {onOpenPublishKit && (

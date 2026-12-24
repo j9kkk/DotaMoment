@@ -1007,3 +1007,204 @@ func TestHandleEstimatePreviewAntiSpoof(t *testing.T) {
 		t.Fatalf("expected nil HasMatchPreview to honor preview cost=10, got %+v", decNil)
 	}
 }
+
+func TestHandleEstimatePreviewDurationBoundaryConsistency(t *testing.T) {
+	db := openBillingTestDB(t)
+	pricing := DefaultPricingConfig()
+	store, err := NewStore(db, pricing)
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	engine := NewPolicyEngine(pricing)
+	_ = store.GrantSignupBonus("u_est_dur")
+	user := &auth.User{ID: "u_est_dur", Role: auth.RoleUser}
+	guest := auth.Identity{IsGuest: true, GuestID: "guest_dur_01"}
+
+	h := NewHandlers(store, engine, HandlerDeps{
+		AuthEnabled: true,
+		GetMatchPreview: func(matchID, steam32ID int64) (MatchPreviewMeta, bool) {
+			if matchID == 9100 && steam32ID == 12345 {
+				return MatchPreviewMeta{Valid: true, MatchDurationSec: 1500.0}, true
+			}
+			return MatchPreviewMeta{}, false
+		},
+		GetGuestQuota: func(r *http.Request, id auth.Identity) (auth.GuestQuotaStatus, error) {
+			return auth.GuestQuotaStatus{Day: "2026-12-24", Used: 0, Limit: 2, Remaining: 2}, nil
+		},
+	})
+	mux := http.NewServeMux()
+	h.Register(mux)
+
+	postEstimate := func(id auth.Identity, body string) PolicyDecision {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodPost, "/api/billing/estimate", strings.NewReader(body))
+		req = req.WithContext(auth.WithIdentity(req.Context(), id))
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("estimate status=%d body=%s", rec.Code, rec.Body.String())
+		}
+		var dec PolicyDecision
+		if err := json.Unmarshal(rec.Body.Bytes(), &dec); err != nil {
+			t.Fatalf("unmarshal decision: %v", err)
+		}
+		return dec
+	}
+
+	// 1. EndSec == MatchDurationSec + 30.0 (1530.0) -> 仍在合法窗口内，保持 preview 豁免 +5
+	decEdgeOK := postEstimate(
+		auth.Identity{Authenticated: true, User: user},
+		`{"match_id":9100,"steam32_id":12345,"template_id":"classic-16x9","custom_clips":[{"start_sec":1500,"end_sec":1530}],"clip_source":"preview"}`,
+	)
+	if !decEdgeOK.Allowed || decEdgeOK.CostCredits != 10 {
+		t.Fatalf("expected boundary end_sec=1530 to stay preview cost=10, got %+v", decEdgeOK)
+	}
+
+	// 2. EndSec == 1530.1 (> MatchDurationSec + 30.0) -> 强制降级 custom (+5 -> cost 15)
+	decExceedUser := postEstimate(
+		auth.Identity{Authenticated: true, User: user},
+		`{"match_id":9100,"steam32_id":12345,"template_id":"classic-16x9","custom_clips":[{"start_sec":1500,"end_sec":1530.1}],"clip_source":"preview"}`,
+	)
+	if !decExceedUser.Allowed || decExceedUser.CostCredits != 15 {
+		t.Fatalf("expected end_sec=1530.1 (> duration+30) to downgrade to custom cost=15, got %+v", decExceedUser)
+	}
+
+	// 3. 访客伪造越界 end_sec -> 降级 custom -> 403 FEATURE_REQUIRES_LOGIN
+	decExceedGuest := postEstimate(
+		guest,
+		`{"match_id":9100,"steam32_id":12345,"template_id":"classic-16x9","custom_clips":[{"start_sec":1500,"end_sec":1600}],"clip_source":"preview"}`,
+	)
+	if decExceedGuest.Allowed || decExceedGuest.DenialCode != DenialFeatureRequiresLogin {
+		t.Fatalf("expected guest out-of-range preview denied FEATURE_REQUIRES_LOGIN, got %+v", decExceedGuest)
+	}
+
+	// 4. 非法时间段（start_sec >= end_sec）-> 降级 custom (+5 -> cost 15)
+	decInvalidRange := postEstimate(
+		auth.Identity{Authenticated: true, User: user},
+		`{"match_id":9100,"steam32_id":12345,"template_id":"classic-16x9","custom_clips":[{"start_sec":100,"end_sec":100}],"clip_source":"preview"}`,
+	)
+	if !decInvalidRange.Allowed || decInvalidRange.CostCredits != 15 {
+		t.Fatalf("expected invalid clip range to downgrade to custom cost=15, got %+v", decInvalidRange)
+	}
+}
+
+func TestClawbackCreditsAndRevokeSubscriptionOnRefund(t *testing.T) {
+	db := openBillingTestDB(t)
+	store, err := NewStore(db, DefaultPricingConfig())
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	t0 := time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC)
+	store.SetClock(func() time.Time { return t0 })
+
+	// 1. 满额扣回：余额 80，扣回 50 -> 剩余 30，写入 admin_refund 负向流水
+	if err := store.Grant("u_ref", 80, LedgerKindTopup, RefTypeOrder, "ORD_1", "topup:ORD_1", "充值"); err != nil {
+		t.Fatalf("Grant: %v", err)
+	}
+	tx1, _ := db.Begin()
+	clawed1, err := store.ClawbackCreditsTx(tx1, "u_ref", 50, "ORD_1", "u_admin", "用户申诉退款")
+	if err != nil {
+		t.Fatalf("ClawbackCreditsTx full: %v", err)
+	}
+	if err := tx1.Commit(); err != nil {
+		t.Fatalf("commit tx1: %v", err)
+	}
+	if clawed1 != 50 {
+		t.Fatalf("clawed1=%d, want 50", clawed1)
+	}
+	acc, _ := store.GetAccount("u_ref")
+	if acc.Balance != 30 {
+		t.Fatalf("balance=%d, want 30", acc.Balance)
+	}
+
+	// 同单号重放幂等：不重复扣回
+	tx1Dup, _ := db.Begin()
+	clawedDup, err := store.ClawbackCreditsTx(tx1Dup, "u_ref", 50, "ORD_1", "u_admin", "重复退款")
+	if err != nil {
+		t.Fatalf("ClawbackCreditsTx replay: %v", err)
+	}
+	_ = tx1Dup.Commit()
+	if clawedDup != 50 {
+		t.Fatalf("clawedDup=%d, want 50", clawedDup)
+	}
+	acc, _ = store.GetAccount("u_ref")
+	if acc.Balance != 30 {
+		t.Fatalf("balance after replay=%d, want 30", acc.Balance)
+	}
+
+	// 2. 部分扣回（防负余额）：余额 30，申请扣回 150 -> 仅扣回 30，余额清零不为负
+	tx2, _ := db.Begin()
+	clawed2, err := store.ClawbackCreditsTx(tx2, "u_ref", 150, "ORD_2", "u_admin", "超额退款保护")
+	if err != nil {
+		t.Fatalf("ClawbackCreditsTx partial: %v", err)
+	}
+	if err := tx2.Commit(); err != nil {
+		t.Fatalf("commit tx2: %v", err)
+	}
+	if clawed2 != 30 {
+		t.Fatalf("clawed2=%d, want 30", clawed2)
+	}
+	acc, _ = store.GetAccount("u_ref")
+	if acc.Balance != 0 {
+		t.Fatalf("balance after partial clawback=%d, want 0", acc.Balance)
+	}
+
+	// 核对 credit_ledger 中记录了 kind="admin_refund" 的负向变动
+	items, _, err := store.ListLedger("u_ref", 10, 0)
+	if err != nil {
+		t.Fatalf("ListLedger: %v", err)
+	}
+	refundEntries := 0
+	for _, it := range items {
+		if it.Kind == LedgerKindAdminRefund {
+			refundEntries++
+			if it.DeltaBalance >= 0 {
+				t.Fatalf("expected negative delta_balance for admin_refund, got %+v", it)
+			}
+		}
+	}
+	if refundEntries != 2 {
+		t.Fatalf("expected 2 admin_refund ledger entries, got %d (%+v)", refundEntries, items)
+	}
+
+	// 3. 订阅退款：叠加 60 天后退 30 天 -> 缩减至 30 天；再退 30 天 -> 置为 cancelled
+	txSub1, _ := db.Begin()
+	if _, err := store.ActivateSubscriptionTx(txSub1, "u_sub_ref", PlanCodeCreatorMonthly, 30, 60, 0, "ORD_SUB_1"); err != nil {
+		t.Fatalf("Activate 1: %v", err)
+	}
+	if _, err := store.ActivateSubscriptionTx(txSub1, "u_sub_ref", PlanCodeCreatorMonthly, 30, 60, 0, "ORD_SUB_2"); err != nil {
+		t.Fatalf("Activate 2: %v", err)
+	}
+	_ = txSub1.Commit()
+
+	txRev1, _ := db.Begin()
+	rev1, err := store.RevokeSubscriptionForOrderTx(txRev1, "u_sub_ref", 30, "ORD_SUB_2")
+	if err != nil || !rev1 {
+		t.Fatalf("Revoke stacked sub 30d: rev=%v err=%v", rev1, err)
+	}
+	_ = txRev1.Commit()
+
+	subMid, err := store.GetActiveSubscription("u_sub_ref")
+	if err != nil || subMid == nil || !subMid.ExpiresAt.Equal(t0.Add(30*24*time.Hour)) {
+		t.Fatalf("expected remaining 30d active sub, got %+v err=%v", subMid, err)
+	}
+
+	txRev2, _ := db.Begin()
+	rev2, err := store.RevokeSubscriptionForOrderTx(txRev2, "u_sub_ref", 30, "ORD_SUB_1")
+	if err != nil || !rev2 {
+		t.Fatalf("Revoke final sub 30d: rev=%v err=%v", rev2, err)
+	}
+	_ = txRev2.Commit()
+
+	subAfter, err := store.GetActiveSubscription("u_sub_ref")
+	if err != nil || subAfter != nil {
+		t.Fatalf("expected nil active sub after cancellation, got %+v err=%v", subAfter, err)
+	}
+	var dbStatus string
+	if err := db.QueryRow(`SELECT status FROM subscriptions WHERE user_id = ?`, "u_sub_ref").Scan(&dbStatus); err != nil {
+		t.Fatalf("query sub status: %v", err)
+	}
+	if dbStatus != SubStatusCancelled {
+		t.Fatalf("subscription db status=%q, want %q", dbStatus, SubStatusCancelled)
+	}
+}

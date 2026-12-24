@@ -40,7 +40,7 @@ import tempfile
 import threading
 import time
 import urllib.parse
-from typing import Dict, Optional
+from typing import Callable, Dict, Optional
 
 import requests
 
@@ -234,10 +234,14 @@ class ControlPlane:
         return resp.json()
 
     def heartbeat(self, job_id: str, stage: str, progress: int,
-                  message: str = "") -> Optional[bool]:
+                  message: str = "",
+                  master_reused: Optional[bool] = None) -> Optional[bool]:
+        payload: Dict = {"stage": stage, "progress": int(progress), "message": message}
+        if master_reused is not None:
+            payload["master_reused"] = bool(master_reused)
         resp = self.session.post(
             self._url("/api/worker/jobs/%s/heartbeat" % job_id),
-            json={"stage": stage, "progress": int(progress), "message": message},
+            json=payload,
             timeout=self.timeout)
         if resp.status_code == 401:
             log.error("%s (heartbeat job=%s)", AUTH_ERROR_MSG, job_id)
@@ -268,7 +272,8 @@ class ControlPlane:
     def post_result(self, job_id: str, status: str, reason: str = "",
                     video_path: Optional[str] = None,
                     poster_path: Optional[str] = None,
-                    cover_path: Optional[str] = None) -> Dict:
+                    cover_path: Optional[str] = None,
+                    master_reused: Optional[bool] = None) -> Dict:
         """Report a job result. Always multipart/form-data.
 
         The control plane reads the body with ``r.MultipartReader()`` (it streams
@@ -280,6 +285,8 @@ class ControlPlane:
         files = {"status": (None, status)}
         if reason:
             files["reason"] = (None, reason[:4000])
+        if master_reused is not None:
+            files["master_reused"] = (None, "1" if master_reused else "0")
         handles = []
         try:
             if video_path:
@@ -317,20 +324,26 @@ class HeartbeatThread(threading.Thread):
     """Repeats the last stage/progress so long clips keep the job fresh."""
 
     def __init__(self, plane: ControlPlane, job_id: str, interval: float,
-                 min_interval: float = 5.0) -> None:
+                 min_interval: float = 5.0,
+                 on_conflict: Optional[Callable[[], None]] = None) -> None:
         super().__init__(name="heartbeat", daemon=True)
         self.plane = plane
         self.job_id = job_id
         self.interval = max(min_interval, interval)
+        self._on_conflict = on_conflict
         self._stage = "claimed"
         self._progress = 0
         self._message = ""
+        self._master_reused: Optional[bool] = None
         self._lock = threading.Lock()
         self._stop = threading.Event()
 
-    def update(self, stage: str, progress: int, message: str = "") -> None:
+    def update(self, stage: str, progress: int, message: str = "",
+               master_reused: Optional[bool] = None) -> None:
         with self._lock:
             self._stage, self._progress, self._message = stage, int(progress), message
+            if master_reused is not None:
+                self._master_reused = bool(master_reused)
 
     def stop(self) -> None:
         self._stop.set()
@@ -342,15 +355,24 @@ class HeartbeatThread(threading.Thread):
     def run(self) -> None:
         while not self._stop.wait(self.interval):
             with self._lock:
-                stage, progress, message = self._stage, self._progress, self._message
+                stage, progress, message, reused = (
+                    self._stage, self._progress, self._message, self._master_reused
+                )
             try:
-                ok = self.plane.heartbeat(self.job_id, stage, progress, message)
+                ok = self.plane.heartbeat(
+                    self.job_id, stage, progress, message, master_reused=reused
+                )
             except Exception as exc:  # noqa: BLE001 - heartbeat must never kill the job
                 log.warning("heartbeat failed: %s", exc)
                 continue
             if ok is False:
                 log.warning("heartbeat thread stopping for job %s after 409 conflict", self.job_id)
                 self.stop()
+                if self._on_conflict is not None:
+                    try:
+                        self._on_conflict()
+                    except Exception as exc:  # noqa: BLE001
+                        log.warning("on_conflict handler failed for job %s: %s", self.job_id, exc)
                 break
 
 
@@ -451,18 +473,36 @@ class RenderWorker:
         render_options = dict(raw_opts) if isinstance(raw_opts, dict) else None
         log.info("job %s: match=%s steam32=%s template=%s options=%s", job_id, job.get("match_id"),
                  job.get("steam32_id"), template_id, render_options or {})
-        beat = HeartbeatThread(self.plane, job_id, self.heartbeat_interval)
+        cancelled_by_plane = threading.Event()
+
+        def abort_active_render() -> None:
+            if cancelled_by_plane.is_set():
+                return
+            cancelled_by_plane.set()
+            log.warning("job %s cancelled/reclaimed on control plane (409), aborting active render immediately", job_id)
+            active_r = self._renderer
+            if active_r is not None:
+                try:
+                    active_r.stop()
+                except Exception as exc:  # noqa: BLE001
+                    log.warning("abort renderer failed for job %s: %s", job_id, exc)
+
+        beat = HeartbeatThread(
+            self.plane, job_id, self.heartbeat_interval, on_conflict=abort_active_render
+        )
 
         def progress(stage: str, pct: int, message: str) -> None:
-            beat.update(stage, pct, message)
+            reused = getattr(self._renderer, "master_reused", None) if self._renderer is not None else None
+            beat.update(stage, pct, message, master_reused=reused)
             log.info("[%s %d%%] %s", stage, pct, message)
             try:
-                ok = self.plane.heartbeat(job_id, stage, pct, message)
+                ok = self.plane.heartbeat(job_id, stage, pct, message, master_reused=reused)
             except Exception as exc:  # noqa: BLE001 - progress must not abort a job
                 log.warning("heartbeat failed: %s", exc)
             else:
                 if ok is False:
                     beat.stop()
+                    abort_active_render()
 
         beat.start()
         work = tempfile.mkdtemp(prefix="job-%s-" % job_id, dir=self.work_dir)
@@ -473,7 +513,13 @@ class RenderWorker:
             # the job with a clear reason without waiting for the GPU lock.
             template = templates.load_template(template_id, self.templates_dir)
             lock.acquire(stop=self._stop)
+            if cancelled_by_plane.is_set():
+                log.info("job %s aborted before replay resolution", job_id)
+                return
             dem = self._resolve_replay(job, work, progress)
+            if cancelled_by_plane.is_set():
+                log.info("job %s aborted before render start", job_id)
+                return
             renderer = self.renderer_factory(progress, template)
             self._renderer = renderer
             if render_options:
@@ -481,6 +527,9 @@ class RenderWorker:
                                         render_options=render_options)
             else:
                 video = renderer.render(job.get("highlights") or {}, dem, job_id)
+            if cancelled_by_plane.is_set():
+                log.info("job %s aborted after render; skipping poster/upload", job_id)
+                return
             poster = extract_poster(video, os.path.join(work, "%s.jpg" % job_id),
                                     template=template)
             try:
@@ -495,18 +544,26 @@ class RenderWorker:
             except Exception as exc:  # noqa: BLE001 - best-effort, never fail the job
                 log.warning("生成电竞封面失败（忽略，不影响成片上传）: %s", exc)
                 cover_file = None
+            if cancelled_by_plane.is_set():
+                log.info("job %s aborted before upload", job_id)
+                return
             progress("uploading", 95, "上传成片 %s（%.1f MB）"
                      % (os.path.basename(video), os.path.getsize(video) / 1e6))
+            reused_flag = getattr(renderer, "master_reused", None)
             result = self.plane.post_result(job_id, "done", video_path=video,
-                                            poster_path=poster, cover_path=cover_file)
+                                            poster_path=poster, cover_path=cover_file,
+                                            master_reused=reused_flag)
             log.info("job %s done: %s", job_id, result)
         except WorkerStopped:
             self._fail(job_id, "worker 收到退出信号，渲染中断")
         except WorkerAuthError:
             log.error("job %s aborted due to 401 auth error", job_id)
         except Exception as exc:  # noqa: BLE001 - report any failure to the plane
-            log.exception("job %s failed", job_id)
-            self._fail(job_id, "%s: %s" % (type(exc).__name__, exc))
+            if cancelled_by_plane.is_set():
+                log.info("job %s stopped after control-plane 409 cancellation: %s", job_id, exc)
+            else:
+                log.exception("job %s failed", job_id)
+                self._fail(job_id, "%s: %s" % (type(exc).__name__, exc))
         finally:
             beat.stop()
             self._renderer = None
@@ -551,8 +608,8 @@ def main(argv=None) -> int:
         force_rerecord=os.environ.get("FORCE_RERECORD", "0") == "1",
         gpu_lock_path=os.environ.get("GPU_LOCK_PATH") or None,
         templates_dir=os.environ.get("TEMPLATES_DIR") or None,
-        poll_interval=float(os.environ.get("POLL_INTERVAL_SEC", "5")),
-        heartbeat_interval=float(os.environ.get("HEARTBEAT_INTERVAL_SEC", "30")),
+        poll_interval=float(os.environ.get("POLL_INTERVAL_SEC", "3")),
+        heartbeat_interval=float(os.environ.get("HEARTBEAT_INTERVAL_SEC", "15")),
         once=os.environ.get("WORKER_ONCE", "0") == "1",
         worker_token=os.environ.get("WORKER_TOKEN", ""),
         worker_id=os.environ.get("WORKER_ID") or None,

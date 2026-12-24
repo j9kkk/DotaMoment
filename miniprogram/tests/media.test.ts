@@ -3,6 +3,7 @@ import { STORAGE_KEYS } from '../miniprogram/services/config';
 import {
   appendShareTokenToMediaURL,
   resolveMediaURL,
+  saveImageToAlbum,
   saveVideoToAlbum,
 } from '../miniprogram/services/media';
 import type { WxAdapter } from '../miniprogram/services/wx_adapter';
@@ -18,6 +19,7 @@ function createMediaMockAdapter(overrides: Partial<WxAdapter> = {}) {
     login: vi.fn(async () => ({ code: '' })),
     downloadFile: vi.fn(async () => ({ tempFilePath: '/tmp/highlight.mp4', statusCode: 200 })),
     saveVideoToPhotosAlbum: vi.fn(async () => undefined),
+    saveImageToPhotosAlbum: vi.fn(async () => undefined),
     requestPayment: vi.fn(async () => undefined),
     requestSubscribeMessage: vi.fn(async () => ({})),
     showModal: vi.fn(async () => ({ confirm: true, cancel: false })),
@@ -157,5 +159,123 @@ describe('services/media', () => {
     expect(res.cancelled).toBe(true);
     expect(res.permissionDenied).toBe(true);
     expect(openSettingSpy).not.toHaveBeenCalled();
+    expect(adapter.hideLoading).toHaveBeenCalledTimes(1);
+  });
+
+  it('pre-checks getSetting before downloading and aborts without download if previously denied and user cancels', async () => {
+    const callOrder: string[] = [];
+    const downloadSpy = vi.fn(async () => {
+      callOrder.push('downloadFile');
+      return { tempFilePath: '/tmp/v.mp4', statusCode: 200 };
+    });
+    const hideLoadingSpy = vi.fn(() => {
+      callOrder.push('hideLoading');
+    });
+    const showModalSpy = vi.fn(async () => {
+      callOrder.push('showModal');
+      return { confirm: false, cancel: true };
+    });
+
+    const adapter = createMediaMockAdapter({
+      getSetting: vi.fn(async () => {
+        callOrder.push('getSetting');
+        return { authSetting: { 'scope.writePhotosAlbum': false } };
+      }),
+      hideLoading: hideLoadingSpy,
+      showModal: showModalSpy,
+      downloadFile: downloadSpy,
+    });
+
+    const res = await saveVideoToAlbum({ videoUrl: '/api/jobs/j4/video' }, adapter);
+    expect(res.saved).toBe(false);
+    expect(res.cancelled).toBe(true);
+    expect(res.permissionDenied).toBe(true);
+    expect(downloadSpy).not.toHaveBeenCalled();
+    expect(callOrder).toEqual(['getSetting', 'hideLoading', 'showModal']);
+  });
+
+  it('pre-check opens settings -> downloads with onProgress -> saves when user re-enables album permission', async () => {
+    const callOrder: string[] = [];
+    const progressValues: number[] = [];
+
+    const adapter = createMediaMockAdapter({
+      getSetting: vi.fn(async () => {
+        callOrder.push('getSetting');
+        return { authSetting: { 'scope.writePhotosAlbum': false } };
+      }),
+      hideLoading: vi.fn(() => {
+        callOrder.push('hideLoading');
+      }),
+      showModal: vi.fn(async () => {
+        callOrder.push('showModal');
+        return { confirm: true, cancel: false };
+      }),
+      openSetting: vi.fn(async () => {
+        callOrder.push('openSetting');
+        return { authSetting: { 'scope.writePhotosAlbum': true } };
+      }),
+      downloadFile: vi.fn(async (opts) => {
+        callOrder.push('downloadFile');
+        opts.onProgress?.(50);
+        opts.onProgress?.(100);
+        return { tempFilePath: '/tmp/recovered.mp4', statusCode: 200 };
+      }),
+      saveVideoToPhotosAlbum: vi.fn(async () => {
+        callOrder.push('saveVideoToPhotosAlbum');
+      }),
+    });
+
+    const res = await saveVideoToAlbum(
+      {
+        videoUrl: '/api/jobs/j5/video',
+        onProgress: (p) => progressValues.push(p),
+      },
+      adapter,
+    );
+
+    expect(res.saved).toBe(true);
+    expect(res.retriedAfterSetting).toBe(true);
+    expect(progressValues).toEqual([50, 100]);
+    expect(callOrder).toEqual([
+      'getSetting',
+      'hideLoading',
+      'showModal',
+      'openSetting',
+      'downloadFile',
+      'saveVideoToPhotosAlbum',
+    ]);
+  });
+
+  it('saveImageToAlbum downloads cover image with auth guard and recovers from album permission denial', async () => {
+    let attempts = 0;
+    const saveImgSpy = vi.fn(async () => {
+      attempts += 1;
+      if (attempts === 1) {
+        throw new Error('saveImageToPhotosAlbum:fail auth deny');
+      }
+    });
+    const adapter = createMediaMockAdapter({
+      downloadFile: vi.fn(async () => ({ tempFilePath: '/tmp/cover.jpg', statusCode: 200 })),
+      saveImageToPhotosAlbum: saveImgSpy,
+    });
+
+    const res = await saveImageToAlbum(
+      { imageUrl: '/api/jobs/j9/cover', shareToken: 'st_cover' },
+      adapter,
+    );
+
+    expect(res.saved).toBe(true);
+    expect(res.retriedAfterSetting).toBe(true);
+    expect(res.downloadUrl).toBe('https://api.dotamoment.test/api/jobs/j9/cover?share_token=st_cover');
+    expect(adapter.downloadFile).toHaveBeenCalledWith({
+      url: 'https://api.dotamoment.test/api/jobs/j9/cover?share_token=st_cover',
+      header: {
+        'X-DM-Source': 'miniprogram',
+        Authorization: 'Bearer tok_secret_1',
+      },
+      timeout: 30000,
+    });
+    expect(saveImgSpy).toHaveBeenCalledTimes(2);
+    expect(saveImgSpy).toHaveBeenCalledWith('/tmp/cover.jpg');
   });
 });

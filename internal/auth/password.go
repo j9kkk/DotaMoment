@@ -35,6 +35,7 @@ var (
 	ErrEmailAlreadyExists    = errors.New("email already registered")
 	ErrPhoneAlreadyBound     = errors.New("phone already bound to another user")
 	ErrWeChatAlreadyBound    = errors.New("wechat account already bound to another user")
+	ErrAccountWeChatBound    = errors.New("current user already bound to another wechat account")
 	ErrInvalidCredentials    = errors.New("invalid email or password")
 	ErrCannotUnbindLastLogin = errors.New("cannot unbind last login method")
 )

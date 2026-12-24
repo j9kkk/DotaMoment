@@ -2,10 +2,17 @@ import { AlertTriangle, Check, Crown, Layers, Sparkles, X } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { estimateJobCost } from '../api/billing';
+import { ApiError } from '../api/client';
 import { useAuth } from '../context/AuthContext';
 import type { Job, PolicyDecision, Template } from '../types/api';
 import { cn } from '../utils/cn';
-import { heroDisplay, isSafeURL } from '../utils/format';
+import {
+  BGM_TEXT,
+  QUALITY_TEXT,
+  buildBillingHref,
+  heroDisplay,
+  isSafeURL,
+} from '../utils/format';
 
 interface ReRenderModalProps {
   open: boolean;
@@ -35,6 +42,11 @@ export function ReRenderModal({
   const [estLoading, setEstLoading] = useState(false);
   const [estError, setEstError] = useState('');
   const [submitting, setSubmitting] = useState(false);
+  const [submitError, setSubmitError] = useState<{
+    message: string;
+    code?: string;
+    needCredits?: number;
+  } | null>(null);
 
   const premiumSet = useMemo(() => new Set(premiumTemplateIds), [premiumTemplateIds]);
 
@@ -44,13 +56,20 @@ export function ReRenderModal({
     setEstimate(null);
     setEstError('');
     setSubmitting(false);
+    setSubmitError(null);
   }, [open, job, otherTemplates]);
 
   useEffect(() => {
     if (!open || !job || !selectedId) return;
+    setEstimate(null);
+    setEstError('');
+    if (!auth.auth_enabled) {
+      setEstLoading(false);
+      return;
+    }
+
     const controller = new AbortController();
     setEstLoading(true);
-    setEstError('');
     const ro = job.render_options;
 
     estimateJobCost(
@@ -64,6 +83,7 @@ export function ReRenderModal({
         custom_tag: ro?.custom_tag || undefined,
         custom_clips:
           ro?.custom_clips && ro.custom_clips.length > 0 ? ro.custom_clips : undefined,
+        clip_source: ro?.clip_source || undefined,
       },
       controller.signal,
     )
@@ -77,7 +97,18 @@ export function ReRenderModal({
       });
 
     return () => controller.abort();
-  }, [open, job, selectedId]);
+  }, [open, job, selectedId, auth.auth_enabled]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !submitting) {
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [open, submitting, onClose]);
 
   if (!open || !job) return null;
 
@@ -85,13 +116,51 @@ export function ReRenderModal({
   const targetTpl = otherTemplates.find((t) => t.id === selectedId);
   const hero = heroDisplay(job.highlights) || `比赛 #${job.match_id}`;
   const blocked = Boolean(auth.auth_enabled && estimate && !estimate.allowed);
+  const ro = job.render_options;
+  const inheritedQualityLabel = QUALITY_TEXT[ro?.quality || 'social'] || ro?.quality || '社交版';
+  const inheritedBgmKey = typeof ro?.bgm === 'string' ? ro.bgm : '';
+  const inheritedBgmLabel = BGM_TEXT[inheritedBgmKey] || inheritedBgmKey || '跟随模板';
+  const inheritedWatermarkLabel =
+    ro?.watermark === false ? '无水印' : ro?.watermark === true ? '带品牌水印' : '默认';
+  const inheritedCustomTagLabel = ro?.custom_tag?.trim() ? ro.custom_tag.trim() : '无';
+  const inheritedClipModeLabel =
+    ro?.custom_clips && ro.custom_clips.length > 0
+      ? ro.clip_source === 'preview'
+        ? `预览选片（${ro.custom_clips.length} 段）`
+        : `自定义片段（${ro.custom_clips.length} 段）`
+      : '自动高光识别';
 
   const handleConfirm = async () => {
-    if (!selectedId || submitting || blocked) return;
+    if (!selectedId || submitting || blocked || estLoading || Boolean(estError)) return;
     setSubmitting(true);
+    setSubmitError(null);
     try {
       await onConfirm(job, selectedId);
       onClose();
+    } catch (e) {
+      if (e instanceof ApiError) {
+        const needCredits =
+          e.code === 'INSUFFICIENT_CREDITS' &&
+          e.requiredCredits != null &&
+          e.availableCredits != null
+            ? Math.max(1, e.requiredCredits - e.availableCredits)
+            : undefined;
+        const detail =
+          e.code === 'INSUFFICIENT_CREDITS' &&
+          e.requiredCredits != null &&
+          e.availableCredits != null
+            ? `（需 ${e.requiredCredits} 积分，当前可用 ${e.availableCredits} 积分）`
+            : '';
+        setSubmitError({
+          message: `换模板重剪失败：${e.message}${detail}`,
+          code: e.code,
+          needCredits,
+        });
+      } else {
+        setSubmitError({
+          message: `换模板重剪失败：${e instanceof Error ? e.message : '未知错误'}`,
+        });
+      }
     } finally {
       setSubmitting(false);
     }
@@ -138,12 +207,19 @@ export function ReRenderModal({
             <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
               {otherTemplates.map((tpl) => {
                 const active = tpl.id === selectedId;
-                const isPro = premiumSet.has(tpl.id);
+                const isPro = Boolean(tpl.is_premium) || premiumSet.has(tpl.id);
                 return (
                   <button
                     key={tpl.id}
                     type="button"
-                    onClick={() => setSelectedId(tpl.id)}
+                    onClick={() => {
+                      if (tpl.id !== selectedId) {
+                        setEstimate(null);
+                        setEstError('');
+                        setSubmitError(null);
+                        setSelectedId(tpl.id);
+                      }
+                    }}
                     className={cn(
                       'flex flex-col overflow-hidden rounded-xl border bg-[#08090e] p-0 text-left transition cursor-pointer',
                       active
@@ -189,6 +265,23 @@ export function ReRenderModal({
                   </button>
                 );
               })}
+            </div>
+
+            {/* 原任务继承参数摘要 */}
+            <div
+              className="mt-4 rounded-xl border border-white/10 bg-[#08090e] p-3"
+              data-testid="rerender-inherited-params"
+            >
+              <div className="mb-2 text-[11px] font-semibold text-white/65">
+                本次重剪将严格继承原任务参数
+              </div>
+              <div className="flex flex-wrap gap-1.5 text-[11px]">
+                <span className="pill neutral">画质：{inheritedQualityLabel}</span>
+                <span className="pill neutral">BGM：{inheritedBgmLabel}</span>
+                <span className="pill neutral">水印：{inheritedWatermarkLabel}</span>
+                <span className="pill neutral">角标：{inheritedCustomTagLabel}</span>
+                <span className="pill info">片段：{inheritedClipModeLabel}</span>
+              </div>
             </div>
 
             {/* 费用实时核对条 */}
@@ -239,6 +332,22 @@ export function ReRenderModal({
                     </div>
                   )}
 
+                  {Array.isArray(estimate.breakdown) && estimate.breakdown.length > 0 && (
+                    <div
+                      className="mt-1.5 flex flex-wrap gap-1.5"
+                      data-testid="rerender-cost-breakdown"
+                    >
+                      {estimate.breakdown.map((item) => (
+                        <span
+                          key={`${item.code}-${item.label}`}
+                          className="rounded-md border border-white/8 bg-black/35 px-2 py-0.5 text-[11px] text-white/65 dm-tnum"
+                        >
+                          {item.label}: {item.credits >= 0 ? `+${item.credits}` : item.credits} 积分
+                        </span>
+                      ))}
+                    </div>
+                  )}
+
                   {blocked && (
                     <div className="mt-2 flex flex-wrap items-center justify-between gap-2 border-t border-white/10 pt-2 text-xs text-[#ff9390]">
                       <span className="inline-flex items-center gap-1.5">
@@ -246,7 +355,17 @@ export function ReRenderModal({
                         {estimate.denial_message || '当前余额或权益不足'}
                       </span>
                       {estimate.denial_code === 'INSUFFICIENT_CREDITS' ? (
-                        <Link to="/billing" className="btn gold sm" onClick={onClose}>
+                        <Link
+                          to={buildBillingHref({
+                            from: 'studio',
+                            need:
+                              estimate.cost_credits > estimate.available_credits
+                                ? estimate.cost_credits - estimate.available_credits
+                                : undefined,
+                          })}
+                          className="btn gold sm"
+                          onClick={onClose}
+                        >
                           去充值 / 开月卡
                         </Link>
                       ) : (
@@ -267,6 +386,42 @@ export function ReRenderModal({
               ) : null}
             </div>
 
+            {submitError && (
+              <div
+                className="mt-3 flex flex-wrap items-center justify-between gap-2.5 rounded-xl border border-[#ef5350]/45 bg-[#2a1216]/90 px-3.5 py-2.5 text-xs text-[#ffb3b1]"
+                role="alert"
+                data-testid="rerender-submit-error"
+              >
+                <span className="inline-flex items-center gap-1.5">
+                  <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-[#ff8a87]" />
+                  <span>{submitError.message}</span>
+                </span>
+                {(submitError.code === 'INSUFFICIENT_CREDITS' ||
+                  submitError.code === 'SUBSCRIPTION_REQUIRED') && (
+                  <Link
+                    to={buildBillingHref({ from: 'studio', need: submitError.needCredits })}
+                    className="btn gold sm"
+                    onClick={onClose}
+                  >
+                    去充值 / 开通会员
+                  </Link>
+                )}
+                {(submitError.code === 'FEATURE_REQUIRES_LOGIN' ||
+                  submitError.code === 'GUEST_QUOTA_EXCEEDED') && (
+                  <button
+                    type="button"
+                    className="dm-btn sm"
+                    onClick={() => {
+                      onClose();
+                      openAuthModal('login');
+                    }}
+                  >
+                    立即登录
+                  </button>
+                )}
+              </div>
+            )}
+
             <div className="modal-foot">
               <span className="hint">确认后将新建一条重剪任务，不影响原成片</span>
               <div className="flex gap-2">
@@ -281,7 +436,7 @@ export function ReRenderModal({
                 <button
                   type="button"
                   className="dm-btn sm"
-                  disabled={!selectedId || submitting || blocked || estLoading}
+                  disabled={!selectedId || submitting || blocked || estLoading || Boolean(estError)}
                   onClick={() => void handleConfirm()}
                 >
                   {submitting ? '提交重剪中…' : '确认换模板重剪'}

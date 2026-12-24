@@ -134,15 +134,21 @@ describe('Jobs page', () => {
       expect(document.querySelector('[data-job-id="job_done_1"]')).toBeInTheDocument();
     });
 
-    // 验证成片库网格支持自适应多列布局（14 寸屏 4 列、大屏自动扩展更多列）
+    // 验证成片库容器与其他页面保持统一宽度（.page-main，不再覆盖 max-w-none）且网格自适应多列
+    const mainEl = document.querySelector('main');
+    expect(mainEl).toHaveClass('page-main');
+    expect(mainEl?.className).not.toContain('max-w-none');
     const jobsGrid = screen.getByTestId('jobs-grid');
     expect(jobsGrid.className).toContain('repeat(auto-fill,minmax(min(100%,290px),1fr))');
 
-    // 复制分享链接 -> 产生持久 notice 且链接带 ?t=tok_secret_xyz
+    // 复制分享链接 -> 产生持久 notice 且链接同时携带 ?t=tok_secret_xyz 与 &ref=ABCD2345
+    const sharePageLink = screen.getByRole('link', { name: '分享页' });
+    expect(sharePageLink).toHaveAttribute('href', '/share/job_done_1?t=tok_secret_xyz&ref=ABCD2345');
+
     await user.click(screen.getByRole('button', { name: '复制分享链接' }));
     await waitFor(() => {
       expect(writeTextMock).toHaveBeenCalledWith(
-        expect.stringContaining('/share/job_done_1?t=tok_secret_xyz'),
+        expect.stringContaining('/share/job_done_1?t=tok_secret_xyz&ref=ABCD2345'),
       );
       expect(screen.getByTestId('notice-bar')).toHaveTextContent('已复制分享链接');
     });

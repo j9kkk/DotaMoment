@@ -2,6 +2,7 @@ package payment
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -27,8 +28,10 @@ type Service struct {
 	syncMu   sync.Mutex
 	lastSync map[string]time.Time
 
-	hookMu      sync.RWMutex
-	onOrderPaid func(order *Order)
+	hookMu           sync.RWMutex
+	onOrderPaid      func(order *Order)
+	refunder         Refunder
+	onOrderRefundTx  func(tx *sql.Tx, order *Order, outcome RefundOutcome, operatorID, reason string) error
 }
 
 // NewService 构造支付编排服务。
@@ -76,6 +79,40 @@ func (s *Service) SetOnOrderPaid(fn func(order *Order)) {
 	s.hookMu.Lock()
 	s.onOrderPaid = fn
 	s.hookMu.Unlock()
+}
+
+// SetRefunder 注入管理员订单退款时的逆向履约执行器（未显式设置时自动尝试从 fulfiller 断言 Refunder）。
+func (s *Service) SetRefunder(r Refunder) {
+	s.hookMu.Lock()
+	s.refunder = r
+	s.hookMu.Unlock()
+}
+
+// SetOnOrderRefundedTx 注入管理员退款事务内的审计日志回调（与订单状态更新和权益扣回同一事务提交/回滚）。
+func (s *Service) SetOnOrderRefundedTx(fn func(tx *sql.Tx, order *Order, outcome RefundOutcome, operatorID, reason string) error) {
+	s.hookMu.Lock()
+	s.onOrderRefundTx = fn
+	s.hookMu.Unlock()
+}
+
+func (s *Service) getRefunder() Refunder {
+	s.hookMu.RLock()
+	r := s.refunder
+	s.hookMu.RUnlock()
+	if r != nil {
+		return r
+	}
+	if rf, ok := s.fulfiller.(Refunder); ok {
+		return rf
+	}
+	return nil
+}
+
+func (s *Service) getOnOrderRefundedTx() func(tx *sql.Tx, order *Order, outcome RefundOutcome, operatorID, reason string) error {
+	s.hookMu.RLock()
+	fn := s.onOrderRefundTx
+	s.hookMu.RUnlock()
+	return fn
 }
 
 func (s *Service) getOnOrderPaid() func(order *Order) {
@@ -225,6 +262,168 @@ func (s *Service) ListUserOrders(caller CallerInfo, limit, offset int) ([]*Order
 		return nil, 0, ErrUnauthorized
 	}
 	return s.store.ListByUser(caller.UserID, limit, offset)
+}
+
+// CancelOrder 允许订单归属者或管理员取消待支付（pending）订单：
+//   - pending -> 更新为 closed 并返回最新订单；
+//   - closed -> 幂等返回最新订单；
+//   - paid -> 返回 ErrOrderAlreadyPaid；
+//   - refunded -> 返回 ErrOrderAlreadyRefunded。
+func (s *Service) CancelOrder(_ context.Context, caller CallerInfo, orderNo string) (*Order, error) {
+	if !caller.Authenticated || strings.TrimSpace(caller.UserID) == "" {
+		return nil, ErrUnauthorized
+	}
+	no := strings.TrimSpace(orderNo)
+	if no == "" {
+		return nil, fmt.Errorf("%w: empty order_no", ErrInvalidArgument)
+	}
+	order, err := s.store.Get(no)
+	if err != nil {
+		return nil, err
+	}
+	if order.UserID != caller.UserID && caller.Role != RoleAdmin {
+		return nil, ErrForbidden
+	}
+
+	switch order.Status {
+	case StatusClosed:
+		return order, nil
+	case StatusPaid:
+		return nil, ErrOrderAlreadyPaid
+	case StatusRefunded:
+		return nil, ErrOrderAlreadyRefunded
+	case StatusPending:
+		closed, err := s.store.CloseOrder(order.OrderNo, s.now().UTC())
+		if err != nil {
+			return nil, err
+		}
+		latest, err := s.store.Get(order.OrderNo)
+		if err != nil {
+			return nil, err
+		}
+		if closed || latest.Status == StatusClosed {
+			return latest, nil
+		}
+		switch latest.Status {
+		case StatusPaid:
+			return nil, ErrOrderAlreadyPaid
+		case StatusRefunded:
+			return nil, ErrOrderAlreadyRefunded
+		default:
+			return nil, fmt.Errorf("%w: status=%s", ErrOrderNotPending, latest.Status)
+		}
+	default:
+		return nil, fmt.Errorf("%w: status=%s", ErrOrderNotPending, order.Status)
+	}
+}
+
+// AdminRefundResult 描述管理员对已支付订单执行退款的逆向状态机结果。
+type AdminRefundResult struct {
+	OK                    bool   `json:"ok"`
+	Order                 *Order `json:"order"`
+	ClawedBackCredits     int    `json:"clawed_back_credits"`
+	SubscriptionCancelled bool   `json:"subscription_cancelled"`
+	AlreadyRefunded       bool   `json:"already_refunded,omitempty"`
+}
+
+// RefundOrder 由管理员对已支付（paid）订单执行单事务逆向退款：
+//   - reason 去空格为空返回 ErrInvalidReason；
+//   - refunded 幂等返回 200（不重复扣回、不重复写审计）；
+//   - pending/closed 返回 ErrOrderNotPaid；
+//   - paid 在同一 SQLite 事务内更新订单为 refunded、扣回积分或缩减/取消订阅并写入审计日志。
+func (s *Service) RefundOrder(ctx context.Context, orderNo, operatorID, reason string) (*AdminRefundResult, error) {
+	trimmedReason := strings.TrimSpace(reason)
+	if trimmedReason == "" {
+		return nil, ErrInvalidReason
+	}
+	no := strings.TrimSpace(orderNo)
+	if no == "" {
+		return nil, fmt.Errorf("%w: empty order_no", ErrInvalidArgument)
+	}
+	op := strings.TrimSpace(operatorID)
+	if op == "" {
+		op = "dev_admin"
+	}
+
+	tx, err := s.store.BeginTx(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("begin refund order tx: %w", err)
+	}
+	defer tx.Rollback()
+
+	order, err := s.store.GetTx(tx, no)
+	if err != nil {
+		return nil, err
+	}
+	if order.Status == StatusRefunded {
+		return &AdminRefundResult{
+			OK:              true,
+			Order:           order,
+			AlreadyRefunded: true,
+		}, nil
+	}
+	if order.Status != StatusPaid {
+		return nil, fmt.Errorf("%w: status=%s", ErrOrderNotPaid, order.Status)
+	}
+
+	var sku SKUInfo
+	if s.catalog != nil {
+		if info, ok := s.catalog.GetSKU(order.SKU); ok {
+			sku = info
+		}
+	}
+
+	now := s.now().UTC()
+	updated, err := s.store.MarkRefundedTx(tx, order.OrderNo, now)
+	if err != nil {
+		return nil, err
+	}
+	if !updated {
+		latest, gerr := s.store.GetTx(tx, order.OrderNo)
+		if gerr != nil {
+			return nil, gerr
+		}
+		if latest.Status == StatusRefunded {
+			return &AdminRefundResult{
+				OK:              true,
+				Order:           latest,
+				AlreadyRefunded: true,
+			}, nil
+		}
+		return nil, fmt.Errorf("%w: status=%s", ErrOrderNotPaid, latest.Status)
+	}
+
+	order.Status = StatusRefunded
+	order.UpdatedAt = now
+
+	var outcome RefundOutcome
+	if rf := s.getRefunder(); rf != nil {
+		outcome, err = rf.RefundOrderTx(tx, order, sku, op, trimmedReason)
+		if err != nil {
+			return nil, fmt.Errorf("reverse fulfill order %s: %w", order.OrderNo, err)
+		}
+	}
+
+	if auditFn := s.getOnOrderRefundedTx(); auditFn != nil {
+		if err := auditFn(tx, order, outcome, op, trimmedReason); err != nil {
+			return nil, fmt.Errorf("record order refund audit %s: %w", order.OrderNo, err)
+		}
+	}
+
+	if err := tx.Commit(); err != nil {
+		return nil, fmt.Errorf("commit refund order tx: %w", err)
+	}
+
+	refundedOrder, err := s.store.Get(order.OrderNo)
+	if err != nil {
+		return nil, err
+	}
+	return &AdminRefundResult{
+		OK:                    true,
+		Order:                 refundedOrder,
+		ClawedBackCredits:     outcome.ClawedBackCredits,
+		SubscriptionCancelled: outcome.SubscriptionCancelled,
+	}, nil
 }
 
 // SandboxPay 在 PAYMENT_PROVIDER=sandbox 模式下模拟完成支付并调用与微信回调完全一致的原子履约路径。

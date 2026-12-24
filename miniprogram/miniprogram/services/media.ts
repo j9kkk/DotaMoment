@@ -1,5 +1,5 @@
 import { DM_SOURCE_HEADER, DM_SOURCE_VALUE, STORAGE_KEYS, getApiBaseUrl, normalizeBaseUrl } from './config';
-import { getDefaultAdapter, type WxAdapter } from './wx_adapter';
+import { getDefaultAdapter, type WxAdapter, type WxDownloadOptions } from './wx_adapter';
 
 const SHARE_TOKEN_QUERY_RE = /[?&](share_token|t)=/;
 
@@ -64,6 +64,15 @@ export interface SaveVideoOptions {
   shareToken?: string;
   apiBaseUrl?: string;
   timeout?: number;
+  onProgress?: (progress: number) => void;
+}
+
+export interface SaveImageOptions {
+  imageUrl: string;
+  shareToken?: string;
+  apiBaseUrl?: string;
+  timeout?: number;
+  onProgress?: (progress: number) => void;
 }
 
 export interface SaveVideoResult {
@@ -75,16 +84,72 @@ export interface SaveVideoResult {
   downloadUrl: string;
 }
 
-export async function saveVideoToAlbum(
-  options: SaveVideoOptions,
-  adapter: WxAdapter = getDefaultAdapter(),
-): Promise<SaveVideoResult> {
-  const rawUrl = (options.videoUrl || '').trim();
-  if (!rawUrl) {
-    throw new Error('视频地址为空，暂无法保存');
+async function promptOpenAlbumSetting(
+  adapter: WxAdapter,
+  mediaLabel = 'Dota 2 高光视频',
+): Promise<{ granted: boolean; cancelled: boolean }> {
+  adapter.hideLoading();
+  const modal = await adapter.showModal({
+    title: '需要相册权限',
+    content: `请开启「保存到相册」权限，以便将${mediaLabel}保存到手机相册。`,
+    confirmText: '去开启',
+    cancelText: '暂不保存',
+    showCancel: true,
+  });
+
+  if (!modal.confirm) {
+    return { granted: false, cancelled: true };
   }
 
-  const downloadUrl = resolveMediaURL(rawUrl, options.shareToken, options.apiBaseUrl, adapter);
+  const setting = await adapter.openSetting();
+  return {
+    granted: setting.authSetting['scope.writePhotosAlbum'] === true,
+    cancelled: false,
+  };
+}
+
+async function saveMediaToAlbum(
+  params: {
+    rawUrl: string;
+    emptyUrlMessage: string;
+    downloadErrorLabel: string;
+    mediaLabel: string;
+    shareToken?: string;
+    apiBaseUrl?: string;
+    timeout?: number;
+    onProgress?: (progress: number) => void;
+    saveFile: (tempFilePath: string) => Promise<void>;
+  },
+  adapter: WxAdapter,
+): Promise<SaveVideoResult> {
+  const rawUrl = (params.rawUrl || '').trim();
+  if (!rawUrl) {
+    throw new Error(params.emptyUrlMessage);
+  }
+
+  const downloadUrl = resolveMediaURL(rawUrl, params.shareToken, params.apiBaseUrl, adapter);
+
+  // Step 1: Pre-check photo album permission before downloading media files.
+  let preRecovered = false;
+  try {
+    const currentSetting = await adapter.getSetting();
+    if (currentSetting?.authSetting?.['scope.writePhotosAlbum'] === false) {
+      const prompt = await promptOpenAlbumSetting(adapter, params.mediaLabel);
+      if (!prompt.granted) {
+        return {
+          saved: false,
+          cancelled: prompt.cancelled,
+          permissionDenied: true,
+          downloadUrl,
+        };
+      }
+      preRecovered = true;
+    }
+  } catch {
+    // Ignore getSetting error and fall back to save-time permission check
+  }
+
+  // Step 2: Download media (with optional progress callback).
   const header: Record<string, string> = {};
 
   // Only send Bearer token & X-DM-Source to our control-plane API, never leak token to external CDN.
@@ -96,20 +161,27 @@ export async function saveVideoToAlbum(
     }
   }
 
-  const downloaded = await adapter.downloadFile({
+  const downloadOpts: WxDownloadOptions = {
     url: downloadUrl,
     header: Object.keys(header).length > 0 ? header : undefined,
-    timeout: options.timeout ?? 60000,
-  });
-
-  if (downloaded.statusCode < 200 || downloaded.statusCode >= 300 || !downloaded.tempFilePath) {
-    throw new Error(`视频下载失败（HTTP ${downloaded.statusCode}）`);
+    timeout: params.timeout ?? 60000,
+  };
+  if (params.onProgress) {
+    downloadOpts.onProgress = params.onProgress;
   }
 
+  const downloaded = await adapter.downloadFile(downloadOpts);
+
+  if (downloaded.statusCode < 200 || downloaded.statusCode >= 300 || !downloaded.tempFilePath) {
+    throw new Error(`${params.downloadErrorLabel}（HTTP ${downloaded.statusCode}）`);
+  }
+
+  // Step 3: Save to system photo album (with recovery if user rejects first-time prompt).
   try {
-    await adapter.saveVideoToPhotosAlbum(downloaded.tempFilePath);
+    await params.saveFile(downloaded.tempFilePath);
     return {
       saved: true,
+      ...(preRecovered ? { retriedAfterSetting: true } : {}),
       filePath: downloaded.tempFilePath,
       downloadUrl,
     };
@@ -118,39 +190,67 @@ export async function saveVideoToAlbum(
       throw err;
     }
 
-    const modal = await adapter.showModal({
-      title: '需要相册权限',
-      content: '请开启「保存到相册」权限，以便将 Dota 2 高光视频保存到手机相册。',
-      confirmText: '去开启',
-      cancelText: '暂不保存',
-      showCancel: true,
-    });
-
-    if (!modal.confirm) {
+    const prompt = await promptOpenAlbumSetting(adapter, params.mediaLabel);
+    if (!prompt.granted) {
       return {
         saved: false,
-        cancelled: true,
+        cancelled: prompt.cancelled,
         permissionDenied: true,
         downloadUrl,
       };
     }
 
-    const setting = await adapter.openSetting();
-    if (setting.authSetting['scope.writePhotosAlbum'] === true) {
-      await adapter.saveVideoToPhotosAlbum(downloaded.tempFilePath);
-      return {
-        saved: true,
-        retriedAfterSetting: true,
-        filePath: downloaded.tempFilePath,
-        downloadUrl,
-      };
-    }
-
+    await params.saveFile(downloaded.tempFilePath);
     return {
-      saved: false,
-      cancelled: false,
-      permissionDenied: true,
+      saved: true,
+      retriedAfterSetting: true,
+      filePath: downloaded.tempFilePath,
       downloadUrl,
     };
   }
+}
+
+export function saveVideoToAlbum(
+  options: SaveVideoOptions,
+  adapter: WxAdapter = getDefaultAdapter(),
+): Promise<SaveVideoResult> {
+  return saveMediaToAlbum(
+    {
+      rawUrl: options.videoUrl,
+      emptyUrlMessage: '视频地址为空，暂无法保存',
+      downloadErrorLabel: '视频下载失败',
+      mediaLabel: ' Dota 2 高光视频',
+      shareToken: options.shareToken,
+      apiBaseUrl: options.apiBaseUrl,
+      timeout: options.timeout,
+      onProgress: options.onProgress,
+      saveFile: (tempFilePath) => adapter.saveVideoToPhotosAlbum(tempFilePath),
+    },
+    adapter,
+  );
+}
+
+export function saveImageToAlbum(
+  options: SaveImageOptions,
+  adapter: WxAdapter = getDefaultAdapter(),
+): Promise<SaveVideoResult> {
+  return saveMediaToAlbum(
+    {
+      rawUrl: options.imageUrl,
+      emptyUrlMessage: '封面地址为空，暂无法保存',
+      downloadErrorLabel: '封面下载失败',
+      mediaLabel: '高光封面图',
+      shareToken: options.shareToken,
+      apiBaseUrl: options.apiBaseUrl,
+      timeout: options.timeout ?? 30000,
+      onProgress: options.onProgress,
+      saveFile: (tempFilePath) => {
+        if (typeof adapter.saveImageToPhotosAlbum !== 'function') {
+          return Promise.reject(new Error('当前运行环境暂不支持保存图片到相册'));
+        }
+        return adapter.saveImageToPhotosAlbum(tempFilePath);
+      },
+    },
+    adapter,
+  );
 }

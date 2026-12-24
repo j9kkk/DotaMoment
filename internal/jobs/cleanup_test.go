@@ -3,12 +3,15 @@ package jobs
 import (
 	"bytes"
 	"context"
+	"encoding/json"
+	"net/http"
 	"os"
 	"path/filepath"
 	"testing"
 	"time"
 
 	"github.com/j9kkk/dotamoment/internal/analyzer"
+	"github.com/j9kkk/dotamoment/internal/storage"
 )
 
 func TestCleanupConfigFromEnv(t *testing.T) {
@@ -372,5 +375,134 @@ func TestCleanerLowDiskCallbackTriggeredOnlyWhenStillBelowMinFree(t *testing.T) 
 	}
 	if called != 0 {
 		t.Fatalf("清理达到水位后不应触发 onLowDisk，实际 %d", called)
+	}
+}
+
+func TestCleanerMarksMediaExpiredAndVideoReturns410Gone(t *testing.T) {
+	srv, ts, s := newTestServer(t)
+	srv.OutputsTTLDays = 14
+	now := time.Date(2026, 6, 15, 12, 0, 0, 0, time.UTC)
+
+	// 验证 CleanupConfig 天数换算
+	cfg := DefaultCleanupConfig()
+	if cfg.OutputsTTLDays() != 14 || cfg.ClipsTTLDays() != 7 {
+		t.Fatalf("CleanupConfig TTL days mismatch: outputs=%d clips=%d", cfg.OutputsTTLDays(), cfg.ClipsTTLDays())
+	}
+
+	// 创建两个已完成任务：job_old（本地文件已过期）与 job_fresh（未过期）
+	seedDone := func(id string, matchID int64, fileAge time.Duration) {
+		t.Helper()
+		if _, err := s.Create(id, matchID, 777, DefaultTemplateID); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.SetReadyToRender(id, &analyzer.Highlights{MatchID: matchID}, s.DemPath(matchID)); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.ClaimNext(); err != nil {
+			t.Fatal(err)
+		}
+		videoPath := s.VideoPath(id)
+		writeDatedFile(t, videoPath, 2048, now.Add(-fileAge))
+		if err := s.Finish(id, StatusDone, "", videoPath); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	seedDone("job_old", 81001, 20*24*time.Hour)
+	seedDone("job_fresh", 81002, 2*24*time.Hour)
+
+	// 清理前：未过期任务 JSON 应包含 media_expires_at 且无 media_expired
+	respPre, bodyPre := doJSON(t, ts, http.MethodGet, "/api/jobs/job_fresh", nil)
+	if respPre.StatusCode != http.StatusOK {
+		t.Fatalf("GET /api/jobs/job_fresh status=%d", respPre.StatusCode)
+	}
+	expiresAtStr, _ := bodyPre["media_expires_at"].(string)
+	if expiresAtStr == "" {
+		t.Fatalf("expected media_expires_at on local non-expired done job, got %+v", bodyPre)
+	}
+	if _, err := time.Parse(time.RFC3339, expiresAtStr); err != nil {
+		t.Fatalf("media_expires_at should be RFC3339, got %q: %v", expiresAtStr, err)
+	}
+	if _, hasExp := bodyPre["media_expired"]; hasExp {
+		t.Fatalf("non-expired job should omit media_expired, got %+v", bodyPre)
+	}
+
+	// 执行 Cleaner：删除 job_old.mp4 并同步标记 media_expired_at
+	cleaner := NewCleaner(s, cfg)
+	cleaner.nowFunc = func() time.Time { return now }
+	cleaner.freeSpaceFunc = func(string) (uint64, error) { return 100 << 30, nil }
+	rep, err := cleaner.RunOnce(context.Background())
+	if err != nil {
+		t.Fatalf("RunOnce failed: %v", err)
+	}
+	if rep.OutputsRemoved != 1 {
+		t.Fatalf("expected 1 expired output removed, got %+v", rep)
+	}
+
+	// 验证数据库与 GET /api/jobs/{id} 反映 media_expired=true & media_expired_at 且无 media_expires_at
+	gotOld, err := s.Get("job_old")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantExpAt := now.UTC().Format(time.RFC3339)
+	if !gotOld.MediaExpired || gotOld.MediaExpiredAt != wantExpAt {
+		t.Fatalf("expected job_old marked expired at %s, got %+v", wantExpAt, gotOld)
+	}
+
+	respOld, bodyOld := doJSON(t, ts, http.MethodGet, "/api/jobs/job_old", nil)
+	if respOld.StatusCode != http.StatusOK {
+		t.Fatalf("GET /api/jobs/job_old status=%d", respOld.StatusCode)
+	}
+	if bodyOld["media_expired"] != true || bodyOld["media_expired_at"] != wantExpAt {
+		t.Fatalf("expected media_expired=true & media_expired_at=%s in API JSON, got %+v", wantExpAt, bodyOld)
+	}
+	if _, hasExpires := bodyOld["media_expires_at"]; hasExpires {
+		t.Fatalf("expired job should not expose media_expires_at, got %+v", bodyOld)
+	}
+
+	// 已过期任务不再参与三元组去重，确保用户点击「重新渲染」会新建任务
+	reusable, err := s.FindReusable(81001, 777, DefaultTemplateID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reusable != nil {
+		t.Fatalf("expired job should not be reused, got %+v", reusable)
+	}
+
+	// GET /api/jobs/job_old/video 必须返回 410 Gone JSON（MEDIA_EXPIRED）
+	vidResp, err := ts.Client().Get(ts.URL + "/api/jobs/job_old/video")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer vidResp.Body.Close()
+	if vidResp.StatusCode != http.StatusGone {
+		t.Fatalf("expected 410 Gone for expired video, got %d", vidResp.StatusCode)
+	}
+	var vidErr map[string]string
+	if err := json.NewDecoder(vidResp.Body).Decode(&vidErr); err != nil {
+		t.Fatalf("decode 410 json: %v", err)
+	}
+	if vidErr["code"] != "MEDIA_EXPIRED" || vidErr["error"] != "成片文件已超过本地保留期限，可点击重新渲染" {
+		t.Fatalf("unexpected 410 payload: %+v", vidErr)
+	}
+
+	// 未过期视频仍正常 200
+	freshVidResp, err := ts.Client().Get(ts.URL + "/api/jobs/job_fresh/video")
+	if err != nil {
+		t.Fatal(err)
+	}
+	freshVidResp.Body.Close()
+	if freshVidResp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 for fresh video, got %d", freshVidResp.StatusCode)
+	}
+
+	// S3 模式下不填充 local media_expires_at
+	srv.Storage = &storage.S3Provider{}
+	respS3, bodyS3 := doJSON(t, ts, http.MethodGet, "/api/jobs/job_fresh", nil)
+	if respS3.StatusCode != http.StatusOK {
+		t.Fatalf("GET /api/jobs/job_fresh in s3 mode status=%d", respS3.StatusCode)
+	}
+	if _, hasExpires := bodyS3["media_expires_at"]; hasExpires {
+		t.Fatalf("s3 mode should not compute local media_expires_at, got %+v", bodyS3)
 	}
 }

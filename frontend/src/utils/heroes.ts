@@ -182,12 +182,25 @@ export function resolveHeroSlug(params: {
   heroCn?: string;
   heroSlug?: string;
 }): string {
-  if (params.heroSlug && /^[a-z0-9_]+$/i.test(params.heroSlug)) {
-    return params.heroSlug.toLowerCase();
+  if (params.heroSlug) {
+    const cleaned = params.heroSlug
+      .trim()
+      .toLowerCase()
+      .replace(/^npc_dota_hero_/, '')
+      .replace(/[\s-]+/g, '_');
+    const mapped = HERO_SLUG_ALIASES[cleaned] || cleaned;
+    if (/^[a-z0-9_]+$/.test(mapped)) {
+      return mapped;
+    }
   }
   if (params.heroName) {
-    const cleaned = params.heroName.trim().toLowerCase().replace(/^npc_dota_hero_/, '');
-    if (/^[a-z0-9_]+$/.test(cleaned)) return cleaned;
+    const cleaned = params.heroName
+      .trim()
+      .toLowerCase()
+      .replace(/^npc_dota_hero_/, '')
+      .replace(/[\s-]+/g, '_');
+    const mapped = HERO_SLUG_ALIASES[cleaned] || cleaned;
+    if (/^[a-z0-9_]+$/.test(mapped)) return mapped;
   }
   if (typeof params.heroId === 'number' && SLUG_BY_ID.has(params.heroId)) {
     return SLUG_BY_ID.get(params.heroId)!;

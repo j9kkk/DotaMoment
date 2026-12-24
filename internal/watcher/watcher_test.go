@@ -461,7 +461,7 @@ func TestWatchHandlersAuthSubscriptionCooldownAndLocalDefault(t *testing.T) {
 	hOpen := NewHandlers(HandlerDeps{
 		Store:   store,
 		Watcher: w,
-		Config:  Config{AuthEnabled: false, Enabled: false, ManualCheckCooldown: 0},
+		Config:  Config{AuthEnabled: false, Enabled: true, ManualCheckCooldown: 0},
 	})
 	muxOpen := http.NewServeMux()
 	hOpen.Register(muxOpen)
@@ -573,5 +573,122 @@ func TestWatcherRunTickStaggerRateLimitCircuitBreakerExpiredSkipAndGracefulExit(
 	case <-doneRun:
 	case <-time.After(time.Second):
 		t.Fatal("Watcher.Run did not exit promptly after context cancellation")
+	}
+}
+
+func TestWatcherDisabledGuardAndStatusFields(t *testing.T) {
+	db := openWatcherTestDB(t)
+	store, err := NewStore(db)
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	now := time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC)
+	store.SetClock(func() time.Time { return now })
+
+	fetcher := &stubFetcher{
+		bySteam: map[int64][]RecentMatch{
+			222333: {
+				{MatchID: 8801, HeroCN: "影魔", Kills: 15, Deaths: 2, Assists: 8, Win: true, StartTime: now.Add(-10 * time.Minute).Unix()},
+			},
+		},
+	}
+	ent := &stubEntitlement{subs: map[string]bool{"u_pro": true}}
+	caller := CallerInfo{UserID: "u_pro", Role: "user", Steam32ID: 222333, Authenticated: true}
+
+	// 1. WATCHER_ENABLED=0 时：PUT enabled=true -> 503 WATCHER_DISABLED；PUT enabled=false -> 200 OK
+	cfgOff := Config{Enabled: false, AuthEnabled: true, NowFunc: func() time.Time { return now }}
+	wOff := New(store, fetcher, ent, cfgOff)
+	hOff := NewHandlers(HandlerDeps{
+		Store:       store,
+		Watcher:     wOff,
+		Identity:    identityFunc(func(*http.Request) CallerInfo { return caller }),
+		Entitlement: ent,
+		Config:      cfgOff,
+	})
+	muxOff := http.NewServeMux()
+	hOff.Register(muxOff)
+
+	recEnable := httptest.NewRecorder()
+	muxOff.ServeHTTP(recEnable, httptest.NewRequest(
+		http.MethodPut,
+		"/api/me/watch",
+		strings.NewReader(`{"steam32_id":222333,"enabled":true,"min_kills":10}`),
+	))
+	if recEnable.Code != http.StatusServiceUnavailable {
+		t.Fatalf("expected 503 WATCHER_DISABLED when enabling under WATCHER_ENABLED=0, got %d body=%s", recEnable.Code, recEnable.Body.String())
+	}
+	var errResp apiError
+	_ = json.Unmarshal(recEnable.Body.Bytes(), &errResp)
+	if errResp.Code != CodeWatcherDisabled || errResp.Error != "当前服务未开启赛后自动监测，请联系管理员开启" {
+		t.Fatalf("unexpected 503 body: %+v", errResp)
+	}
+
+	// 允许关闭（enabled: false）
+	recDisable := httptest.NewRecorder()
+	muxOff.ServeHTTP(recDisable, httptest.NewRequest(
+		http.MethodPut,
+		"/api/me/watch",
+		strings.NewReader(`{"steam32_id":222333,"enabled":false,"min_kills":10}`),
+	))
+	if recDisable.Code != http.StatusOK {
+		t.Fatalf("expected 200 disabling watch under WATCHER_ENABLED=0, got %d body=%s", recDisable.Code, recDisable.Body.String())
+	}
+
+	// GET /api/me/watch 暴露 watcher_enabled / last_checked_at / bound_steam32_id
+	recGetOff := httptest.NewRecorder()
+	muxOff.ServeHTTP(recGetOff, httptest.NewRequest(http.MethodGet, "/api/me/watch", nil))
+	if recGetOff.Code != http.StatusOK {
+		t.Fatalf("GET /api/me/watch status=%d", recGetOff.Code)
+	}
+	var rawOff map[string]any
+	_ = json.Unmarshal(recGetOff.Body.Bytes(), &rawOff)
+	if rawOff["watcher_enabled"] != false {
+		t.Fatalf("expected watcher_enabled=false, got %v", rawOff["watcher_enabled"])
+	}
+	if _, hasLastChecked := rawOff["last_checked_at"]; !hasLastChecked {
+		t.Fatalf("expected last_checked_at field in GET /api/me/watch: %+v", rawOff)
+	}
+	if int64(rawOff["bound_steam32_id"].(float64)) != 222333 {
+		t.Fatalf("expected bound_steam32_id=222333, got %v", rawOff["bound_steam32_id"])
+	}
+
+	// 2. WATCHER_ENABLED=1 且完成一次检测后，GET /api/me/watch 返回非空 last_checked_at
+	cfgOn := Config{Enabled: true, AuthEnabled: true, ManualCheckCooldown: 0, NowFunc: func() time.Time { return now }}
+	wOn := New(store, fetcher, ent, cfgOn)
+	hOn := NewHandlers(HandlerDeps{
+		Store:       store,
+		Watcher:     wOn,
+		Identity:    identityFunc(func(*http.Request) CallerInfo { return caller }),
+		Entitlement: ent,
+		Config:      cfgOn,
+	})
+	muxOn := http.NewServeMux()
+	hOn.Register(muxOn)
+
+	recEnableOn := httptest.NewRecorder()
+	muxOn.ServeHTTP(recEnableOn, httptest.NewRequest(
+		http.MethodPut,
+		"/api/me/watch",
+		strings.NewReader(`{"steam32_id":222333,"enabled":true,"min_kills":10}`),
+	))
+	if recEnableOn.Code != http.StatusOK {
+		t.Fatalf("expected 200 enabling watch under WATCHER_ENABLED=1, got %d body=%s", recEnableOn.Code, recEnableOn.Body.String())
+	}
+	recCheck := httptest.NewRecorder()
+	muxOn.ServeHTTP(recCheck, httptest.NewRequest(http.MethodPost, "/api/me/watch/check-now", nil))
+	if recCheck.Code != http.StatusOK {
+		t.Fatalf("check-now failed: %d body=%s", recCheck.Code, recCheck.Body.String())
+	}
+
+	recGetOn := httptest.NewRecorder()
+	muxOn.ServeHTTP(recGetOn, httptest.NewRequest(http.MethodGet, "/api/me/watch", nil))
+	var getOn struct {
+		WatcherEnabled bool       `json:"watcher_enabled"`
+		LastCheckedAt  *time.Time `json:"last_checked_at"`
+		BoundSteam32ID int64      `json:"bound_steam32_id"`
+	}
+	_ = json.Unmarshal(recGetOn.Body.Bytes(), &getOn)
+	if !getOn.WatcherEnabled || getOn.LastCheckedAt == nil || getOn.BoundSteam32ID != 222333 {
+		t.Fatalf("unexpected GET /api/me/watch after check: %+v", getOn)
 	}
 }

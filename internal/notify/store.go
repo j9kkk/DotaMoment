@@ -201,6 +201,23 @@ func (s *Store) MarkFailed(id int64, errMsg string) error {
 	return nil
 }
 
+// DeletePendingByJob 清理指定任务尚未发送（status = 'pending'）的订阅记录，返回删除行数。
+func (s *Store) DeletePendingByJob(jobID string) (int64, error) {
+	jobID = strings.TrimSpace(jobID)
+	if jobID == "" {
+		return 0, nil
+	}
+	res, err := s.db.Exec(
+		`DELETE FROM job_subscriptions WHERE job_id = ? AND status = ?`,
+		jobID, SubStatusPending,
+	)
+	if err != nil {
+		return 0, fmt.Errorf("notify: delete pending subscriptions for job %s failed: %w", jobID, err)
+	}
+	n, _ := res.RowsAffected()
+	return n, nil
+}
+
 type rowScanner interface {
 	Scan(dest ...any) error
 }

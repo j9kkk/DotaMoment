@@ -449,6 +449,7 @@ class ReplayRenderer:
         self._stopped = False
         self._panel_attempted = False
         self._panel_collapsed = False
+        self.master_reused = False
 
     # -- lifecycle ---------------------------------------------------------- #
     def stop(self) -> None:
@@ -860,10 +861,18 @@ class ReplayRenderer:
             name = CLIP_FILE_PATTERN % i
             dst = os.path.join(master_dir, name)
             tmp = dst + ".tmp"
-            with open(src, "rb") as fin, open(tmp, "wb") as fout:
-                shutil.copyfileobj(fin, fout, length=1 << 20)
-                fout.flush()
-                os.fsync(fout.fileno())
+            try:
+                if os.path.exists(tmp):
+                    os.unlink(tmp)
+                # Fast path: zero-copy hardlink when work_dir and clips_dir
+                # share the same mount (e.g. /data). Falls back to copy+fsync
+                # across devices/filesystems.
+                os.link(src, tmp)
+            except OSError:
+                with open(src, "rb") as fin, open(tmp, "wb") as fout:
+                    shutil.copyfileobj(fin, fout, length=1 << 20)
+                    fout.flush()
+                    os.fsync(fout.fileno())
             os.replace(tmp, dst)
             published.append(dst)
             entry: Dict = {
@@ -938,6 +947,7 @@ class ReplayRenderer:
             if not self.force_rerecord:
                 master_clips = self.load_master(master_dir, clips)
             if master_clips:
+                self.master_reused = True
                 self.progress("loading_replay", 5,
                               "命中干净母带 %s（hud_mode=%s，%d 段），跳过 Dota 2 录制"
                               % (master_dir, self.hud_mode, len(master_clips)))
@@ -947,6 +957,7 @@ class ReplayRenderer:
                 self.progress("compositing", 99, "成片 %.2fs（复用母带 %d 段，tick_rate=%d）"
                               % (total, len(clips), tick_rate))
                 return final
+            self.master_reused = False
             self.progress("loading_replay", 5, "启动 Dota 2 回放 %s" % os.path.basename(dem_path))
             self._launch_dota(dem_path)
             self.prepare_replay(spectator_index)
@@ -954,6 +965,13 @@ class ReplayRenderer:
                 if self._stopped:
                     raise RuntimeError("收到停止信号，终止渲染")
                 recorded.append(self.record_clip(clip, spectator_index, i, len(clips)))
+            # Release Dota 2 immediately after recording finishes so FFmpeg
+            # compositing gets full CPU/RAM/GPU headroom instead of competing
+            # with a live Source 2 client until finally().
+            if self._vc is not None:
+                self._vc.close()
+                self._vc = None
+            self._stop_dota()
             master_clips = self.persist_master(master_dir, clips, recorded, meta, tick_rate)
             _run_compose(master_clips)
             total = probe_duration(final)

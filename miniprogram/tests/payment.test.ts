@@ -105,7 +105,7 @@ describe('services/payment', () => {
 
     expect(res.paid).toBe(true);
     expect(res.channel).toBe('jsapi');
-    expect(res.order.status).toBe('paid');
+    expect(res.order?.status).toBe('paid');
     expect(adapter.requestPayment).toHaveBeenCalledWith(PREPAY);
     expect(pollCount).toBe(2);
     expect(requestSpy).toHaveBeenCalledTimes(3);
@@ -140,45 +140,56 @@ describe('services/payment', () => {
     expect(requestSpy).toHaveBeenCalledTimes(1);
   });
 
-  it('sandbox mode creates sandbox order, confirms via modal, and completes via sandboxPayOrder', async () => {
-    const { adapter, requestSpy } = createPaymentMockAdapter((opts) => {
-      if (opts.url.endsWith('/api/billing/orders') && opts.method === 'POST') {
-        expect(opts.data).toEqual({ sku: 'creator_monthly', channel: 'sandbox' });
-        return {
-          statusCode: 200,
-          data: {
-            order: makeOrder({
-              order_no: 'ORD_SB_1',
-              sku: 'creator_monthly',
-              title: '创作者月卡',
-              amount_fen: 2900,
-              channel: 'sandbox',
-              provider: 'sandbox',
-            }),
-            pay_url: '',
-            prepay_params: null,
-          },
-          header: {},
-        };
-      }
-      if (opts.url.endsWith('/api/billing/sandbox/pay/ORD_SB_1') && opts.method === 'POST') {
-        return {
-          statusCode: 200,
-          data: {
-            ok: true,
-            order: makeOrder({
-              order_no: 'ORD_SB_1',
-              sku: 'creator_monthly',
-              channel: 'sandbox',
-              provider: 'sandbox',
-              status: 'paid',
-            }),
-          },
-          header: {},
-        };
-      }
-      throw new Error(`unexpected: ${opts.url}`);
-    });
+  it('sandbox mode confirms via modal BEFORE creating sandbox order and completes via sandboxPayOrder', async () => {
+    const callOrder: string[] = [];
+    const { adapter, requestSpy } = createPaymentMockAdapter(
+      (opts) => {
+        if (opts.url.endsWith('/api/billing/orders') && opts.method === 'POST') {
+          callOrder.push('createOrder');
+          expect(opts.data).toEqual({ sku: 'creator_monthly', channel: 'sandbox' });
+          return {
+            statusCode: 200,
+            data: {
+              order: makeOrder({
+                order_no: 'ORD_SB_1',
+                sku: 'creator_monthly',
+                title: '创作者月卡',
+                amount_fen: 2900,
+                channel: 'sandbox',
+                provider: 'sandbox',
+              }),
+              pay_url: '',
+              prepay_params: null,
+            },
+            header: {},
+          };
+        }
+        if (opts.url.endsWith('/api/billing/sandbox/pay/ORD_SB_1') && opts.method === 'POST') {
+          callOrder.push('sandboxPayOrder');
+          return {
+            statusCode: 200,
+            data: {
+              ok: true,
+              order: makeOrder({
+                order_no: 'ORD_SB_1',
+                sku: 'creator_monthly',
+                channel: 'sandbox',
+                provider: 'sandbox',
+                status: 'paid',
+              }),
+            },
+            header: {},
+          };
+        }
+        throw new Error(`unexpected: ${opts.url}`);
+      },
+      {
+        showModal: vi.fn(async () => {
+          callOrder.push('showModal');
+          return { confirm: true, cancel: false };
+        }),
+      },
+    );
 
     const res = await payForSKU(
       {
@@ -192,30 +203,30 @@ describe('services/payment', () => {
 
     expect(res.paid).toBe(true);
     expect(res.channel).toBe('sandbox');
-    expect(res.order.status).toBe('paid');
+    expect(res.order?.status).toBe('paid');
+    expect(callOrder).toEqual(['showModal', 'createOrder', 'sandboxPayOrder']);
     expect(adapter.showModal).toHaveBeenCalledTimes(1);
     expect(requestSpy).toHaveBeenCalledTimes(2);
   });
 
-  it('sandbox mode aborts without calling sandboxPayOrder if user cancels modal', async () => {
+  it('sandbox mode aborts BEFORE createOrder if user cancels modal (no dirty pending order)', async () => {
     const { adapter, requestSpy } = createPaymentMockAdapter(
-      () => ({
-        statusCode: 200,
-        data: {
-          order: makeOrder({ order_no: 'ORD_SB_2', channel: 'sandbox', provider: 'sandbox' }),
-          pay_url: '',
-          prepay_params: null,
-        },
-        header: {},
-      }),
+      () => {
+        throw new Error('createOrder must not be called when user cancels sandbox modal');
+      },
       {
         showModal: vi.fn(async () => ({ confirm: false, cancel: true })),
       },
     );
 
-    const res = await payForSKU({ sku: 'credits_100', paymentProvider: 'sandbox' }, adapter);
+    const res = await payForSKU(
+      { sku: 'credits_100', skuName: '100 积分包', amountFen: 1990, paymentProvider: 'sandbox' },
+      adapter,
+    );
     expect(res.paid).toBe(false);
     expect(res.cancelled).toBe(true);
-    expect(requestSpy).toHaveBeenCalledTimes(1);
+    expect(res.order).toBeNull();
+    expect(adapter.showModal).toHaveBeenCalledTimes(1);
+    expect(requestSpy).not.toHaveBeenCalled();
   });
 });

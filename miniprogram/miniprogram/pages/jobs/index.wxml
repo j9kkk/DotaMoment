@@ -4,7 +4,7 @@
       <view class="brand-title">我的成片库</view>
       <view class="brand-sub">实时跟踪渲染进度 · 一键保存相册与爆款文案复制</view>
     </view>
-    <button class="btn btn-secondary btn-sm" bindtap="loadJobs" loading="{{loading}}">刷新</button>
+    <button class="btn btn-secondary btn-sm" bindtap="handleManualRefresh" loading="{{loading}}">刷新</button>
   </view>
 
   <view wx:if="{{errorMessage}}" class="notice-banner notice-bad">{{errorMessage}}</view>
@@ -22,28 +22,37 @@
         <text wx:if="{{item.kdaText}}" class="job-kda">{{item.kdaText}}</text>
         <text wx:if="{{item.batchLabel}}" class="badge badge-accent">{{item.batchLabel}}</text>
       </view>
-      <text class="badge badge-{{item.statusTone}}">{{item.statusLabel}}</text>
+      <view class="row gap-12">
+        <text wx:if="{{item.isMediaExpired}}" class="badge badge-muted">已过期</text>
+        <text class="badge badge-{{item.statusTone}}">{{item.statusLabel}}</text>
+      </view>
     </view>
 
     <view class="job-meta mt-12">
       <text>对局 #{{item.match_id}}</text>
       <text class="dot">·</text>
-      <text>{{item.template_id}}</text>
+      <text>{{item.templateName}}</text>
       <text wx:if="{{item.billingLabel}}" class="dot">·</text>
       <text wx:if="{{item.billingLabel}}">{{item.billingLabel}}</text>
     </view>
 
-    <!-- 进行中进度条 -->
-    <view wx:if="{{item.isActive}}" class="mt-16">
+    <!-- 进行中：4步微管线 + 进度条 + 排队与预估时间 -->
+    <view wx:if="{{item.isActive}}" class="mt-16 active-progress-box">
+      <view class="pipeline-steps mb-12">
+        <text class="pipeline-step {{item.pipelineStep > 1 ? 'step-done' : (item.pipelineStep === 1 ? 'step-active' : '')}}">{{item.pipelineStep > 1 ? '✓ ' : ''}}1.解析</text>
+        <text class="pipeline-step {{item.pipelineStep > 2 ? 'step-done' : (item.pipelineStep === 2 ? 'step-active' : '')}}">{{item.pipelineStep > 2 ? '✓ ' : ''}}2.排队</text>
+        <text class="pipeline-step {{item.pipelineStep > 3 ? 'step-done' : (item.pipelineStep === 3 ? 'step-active' : '')}}">{{item.pipelineStep > 3 ? '✓ ' : ''}}3.实录</text>
+        <text class="pipeline-step {{item.pipelineStep >= 4 ? 'step-active' : ''}}">4.出片</text>
+      </view>
       <view class="row-between mb-8">
         <text class="text-accent stage-text">{{item.stageLabel}}</text>
-        <text class="text-muted stage-text">
-          {{item.progress}}%{{item.queue_position > 0 ? ' · 排队 #' + item.queue_position : ''}}
-        </text>
+        <text class="{{item.workerOffline ? 'text-warn' : 'text-gold'}} stage-text">{{item.progressLabel}}</text>
       </view>
       <view class="progress-track">
-        <view class="progress-fill" style="width: {{item.progress}}%"></view>
+        <view class="progress-fill" style="width: {{item.progressBarPct}}%"></view>
       </view>
+      <view wx:if="{{item.etaText}}" class="eta-line mt-8">{{item.etaText}}</view>
+      <view wx:if="{{item.stageHintText}}" class="stage-hint-line mt-4">{{item.stageHintText}}</view>
     </view>
 
     <!-- 失败原因 -->
@@ -51,8 +60,13 @@
       {{item.error}}
     </view>
 
+    <!-- 成片媒体已过期提示 -->
+    <view wx:if="{{item.status === 'done' && item.isMediaExpired}}" class="notice-banner notice-warn mt-16">
+      该成片文件已超过保存期限并自动清理{{item.mediaExpiredLabel ? '（' + item.mediaExpiredLabel + '）' : ''}}，如需观看请前往工作台重新生成。
+    </view>
+
     <!-- 成片封面预览 -->
-    <view wx:if="{{item.status === 'done' && item.posterFullUrl}}" class="poster-wrap mt-16" data-job-id="{{item.job_id}}" data-token="{{item.share_token}}" bindtap="openSharePage">
+    <view wx:if="{{item.status === 'done' && !item.isMediaExpired && item.posterFullUrl}}" class="poster-wrap mt-16" data-job-id="{{item.job_id}}" data-token="{{item.share_token}}" bindtap="openSharePage">
       <image class="poster-img" src="{{item.posterFullUrl}}" mode="aspectFill" />
       <view class="play-badge">▶ 播放成片</view>
     </view>
@@ -61,7 +75,7 @@
       <text class="text-muted time-text">{{item.createdLabel}}</text>
       <view class="job-actions">
         <button
-          wx:if="{{item.status === 'done'}}"
+          wx:if="{{item.status === 'done' && !item.isMediaExpired}}"
           class="btn btn-primary btn-sm"
           data-job-id="{{item.job_id}}"
           data-token="{{item.share_token}}"
@@ -76,9 +90,11 @@
         >发布文案/封面</button>
 
         <button
-          wx:if="{{item.status === 'done' && item.video_url}}"
+          wx:if="{{item.status === 'done' && !item.isMediaExpired && item.video_url}}"
           class="btn btn-secondary btn-sm"
           data-job-id="{{item.job_id}}"
+          loading="{{savingJobId === item.job_id}}"
+          disabled="{{savingJobId !== ''}}"
           bindtap="handleSaveAlbum"
         >保存相册</button>
 
@@ -90,6 +106,14 @@
         >开启完成提醒</button>
 
         <button
+          wx:if="{{item.isActive}}"
+          class="btn btn-danger btn-sm"
+          data-job-id="{{item.job_id}}"
+          bindtap="handleCancelJob"
+        >终止并退还</button>
+
+        <button
+          wx:if="{{item.isTerminal}}"
           class="btn btn-danger btn-sm"
           data-job-id="{{item.job_id}}"
           bindtap="handleDeleteJob"
@@ -99,56 +123,76 @@
   </view>
 
   <!-- Phase 4: 发布套件底部抽屉 -->
-  <view wx:if="{{kitVisible}}" class="kit-drawer-mask" bindtap="closePublishKit">
+  <view wx:if="{{kitVisible}}" class="kit-drawer-mask" bindtap="closePublishKit" catchtouchmove="noop">
     <view class="kit-drawer-sheet" catchtap="noop">
-      <view class="row-between mb-16">
+      <view class="row-between mb-16 kit-drawer-header">
         <view class="card-title">三端发布文案与封面</view>
         <text class="kit-drawer-close" bindtap="closePublishKit">关闭</text>
       </view>
 
-      <view wx:if="{{kitLoading}}" class="text-muted kit-status">
-        正在生成抖音 / B站 / 微信文案与封面…
-      </view>
-
-      <view wx:elif="{{kitError}}" class="notice-banner notice-bad">
-        {{kitError}}
-      </view>
-
-      <block wx:elif="{{kitData}}">
-        <view wx:if="{{kitCoverFullUrl}}" class="kit-cover-wrap">
-          <image class="kit-cover-img" src="{{kitCoverFullUrl}}" mode="aspectFit" />
+      <scroll-view scroll-y class="kit-drawer-scroll">
+        <view wx:if="{{kitLoading}}" class="text-muted kit-status">
+          正在生成抖音 / B站 / 微信文案与封面…
         </view>
 
-        <view class="kit-tab-row mt-16">
-          <view
-            class="kit-tab {{kitActivePlatform === 'douyin' ? 'kit-tab-active' : ''}}"
-            data-platform="douyin"
-            bindtap="onSwitchKitPlatform"
-          >抖音</view>
-          <view
-            class="kit-tab {{kitActivePlatform === 'bilibili' ? 'kit-tab-active' : ''}}"
-            data-platform="bilibili"
-            bindtap="onSwitchKitPlatform"
-          >B站</view>
-          <view
-            class="kit-tab {{kitActivePlatform === 'wechat' ? 'kit-tab-active' : ''}}"
-            data-platform="wechat"
-            bindtap="onSwitchKitPlatform"
-          >微信</view>
+        <view wx:elif="{{kitError}}" class="notice-banner notice-bad row-between">
+          <text>{{kitError}}</text>
+          <button class="btn btn-secondary btn-sm" bindtap="handleRetryPublishKit">重试</button>
         </view>
 
-        <view class="kit-copy-card mt-16">
-          <view class="kit-copy-title">{{kitActiveTitle}}</view>
-          <text class="kit-copy-desc">{{kitActiveDesc}}</text>
-          <view wx:if="{{kitActiveHashtags.length > 0}}" class="kit-tags mt-12">
-            <text wx:for="{{kitActiveHashtags}}" wx:key="*this" class="badge badge-accent">{{item}}</text>
+        <block wx:elif="{{kitData}}">
+          <view wx:if="{{kitCoverFullUrl}}" class="kit-cover-section">
+            <view class="kit-cover-wrap">
+              <image class="kit-cover-img" src="{{kitCoverFullUrl}}" mode="aspectFit" />
+            </view>
+            <button
+              class="btn btn-secondary btn-sm kit-save-cover-btn mt-12"
+              loading="{{savingKitCover}}"
+              disabled="{{savingKitCover}}"
+              bindtap="handleSaveKitCover"
+            >保存封面到相册</button>
           </view>
-        </view>
 
-        <button class="btn btn-primary kit-copy-btn mt-20" bindtap="handleCopyPublishKit">
-          一键复制当前平台文案
-        </button>
-      </block>
+          <view class="kit-tab-row mt-16">
+            <view
+              class="kit-tab {{kitActivePlatform === 'douyin' ? 'kit-tab-active' : ''}}"
+              data-platform="douyin"
+              bindtap="onSwitchKitPlatform"
+            >抖音</view>
+            <view
+              class="kit-tab {{kitActivePlatform === 'bilibili' ? 'kit-tab-active' : ''}}"
+              data-platform="bilibili"
+              bindtap="onSwitchKitPlatform"
+            >B站</view>
+            <view
+              class="kit-tab {{kitActivePlatform === 'wechat' ? 'kit-tab-active' : ''}}"
+              data-platform="wechat"
+              bindtap="onSwitchKitPlatform"
+            >微信</view>
+          </view>
+
+          <view class="kit-copy-card mt-16">
+            <text user-select="true" class="kit-copy-title">{{kitActiveTitle}}</text>
+            <text user-select="true" class="kit-copy-desc">{{kitActiveDesc}}</text>
+            <view wx:if="{{kitActiveHashtags.length > 0}}" class="kit-tags mt-12">
+              <text wx:for="{{kitActiveHashtags}}" wx:key="*this" user-select="true" class="badge badge-accent">{{item}}</text>
+            </view>
+          </view>
+
+          <view class="kit-jianying-tip mt-16">
+            <text wx:if="{{kitData.jianying_eligible}}">创作者会员权益：可前往 DotaMoment Web 端成片库一键导出剪映草稿 (.zip) 进行二次精剪。</text>
+            <text wx:else>提示：开通创作者会员后，可前往 Web 端导出剪映草稿 (.zip) 进行二次精剪。</text>
+          </view>
+        </block>
+      </scroll-view>
+
+      <button
+        wx:if="{{kitData && !kitLoading && !kitError}}"
+        class="btn btn-primary kit-copy-btn mt-20 kit-drawer-footer"
+        bindtap="handleCopyPublishKit"
+      >
+        一键复制当前平台文案
+      </button>
     </view>
   </view>
 </view>

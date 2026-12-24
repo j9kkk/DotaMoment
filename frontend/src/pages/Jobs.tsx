@@ -1,5 +1,5 @@
 import { Film, Plus, RefreshCw } from 'lucide-react';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { getBillingPlans } from '../api/billing';
 import { cancelJob, createJob, deleteJob, listJobs, listTemplates } from '../api/jobs';
@@ -9,6 +9,8 @@ import { ReRenderModal } from '../components/ReRenderModal';
 import { useAuth } from '../context/AuthContext';
 import type { Job, Template } from '../types/api';
 import { ACTIVE_JOB_STATUSES, FALLBACK_TEMPLATE, statusText } from '../utils/format';
+
+const TERMINAL_JOB_STATUSES = new Set(['done', 'failed', 'cancelled']);
 
 type StatusFilter = 'all' | 'active' | 'done' | 'failed' | 'cancelled';
 
@@ -26,6 +28,7 @@ export function Jobs() {
   const [notice, setNotice] = useState('');
   const [noticeKind, setNoticeKind] = useState<'' | 'ok' | 'error'>('');
   const [pollError, setPollError] = useState('');
+  const prevJobStatusesRef = useRef<Map<string, string>>(new Map());
 
   const showNotice = useCallback((msg: string, kind: '' | 'ok' | 'error' = '') => {
     setNotice(msg);
@@ -60,14 +63,32 @@ export function Jobs() {
   const refreshJobs = useCallback(async () => {
     try {
       const data = await listJobs(50);
-      setJobs(Array.isArray(data) ? data : []);
+      const list = Array.isArray(data) ? data : [];
+      let anyEnteredTerminal = false;
+      const nextMap = new Map<string, string>();
+      for (const item of list) {
+        nextMap.set(item.job_id, item.status);
+        const prevStatus = prevJobStatusesRef.current.get(item.job_id);
+        if (
+          prevStatus &&
+          ACTIVE_JOB_STATUSES.has(prevStatus) &&
+          TERMINAL_JOB_STATUSES.has(item.status)
+        ) {
+          anyEnteredTerminal = true;
+        }
+      }
+      prevJobStatusesRef.current = nextMap;
+      setJobs(list);
       setPollError('');
+      if (anyEnteredTerminal) {
+        void refreshAuth();
+      }
     } catch (e) {
       setPollError(`读取任务列表失败：${e instanceof Error ? e.message : '网络异常'}`);
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [refreshAuth]);
 
   useEffect(() => {
     void refreshJobs();
@@ -103,6 +124,13 @@ export function Jobs() {
     [jobs],
   );
 
+  // 若当前位于「已终止」筛选 Tab，且最后一条已终止任务被删除导致 Tab 消失，自动回退至「全部」
+  useEffect(() => {
+    if (filter === 'cancelled' && counts.cancelled === 0) {
+      setFilter('all');
+    }
+  }, [filter, counts.cancelled]);
+
   const handleDelete = async (job: Job) => {
     try {
       await deleteJob(job.job_id);
@@ -131,33 +159,52 @@ export function Jobs() {
   };
 
   const handleReRender = async (job: Job, targetTemplateId: string) => {
+    const ro = job.render_options;
+    const res = await createJob({
+      match_id: job.match_id,
+      steam32_id: job.steam32_id,
+      template_id: targetTemplateId,
+      quality: ro?.quality || 'social',
+      bgm: typeof ro?.bgm === 'string' ? ro.bgm : '',
+      watermark: typeof ro?.watermark === 'boolean' ? ro.watermark : undefined,
+      custom_tag: ro?.custom_tag || undefined,
+      custom_clips: ro?.custom_clips && ro.custom_clips.length > 0 ? ro.custom_clips : undefined,
+      clip_source: ro?.clip_source || undefined,
+    });
+    const targetName = templates.find((t) => t.id === targetTemplateId)?.name || targetTemplateId;
+    if (res.reused) {
+      showNotice(`已复用该模板任务 ${res.job_id}（${statusText(res.status)}）`, '');
+    } else {
+      showNotice(`已提交换模板重剪：${targetName}`, 'ok');
+    }
+    await Promise.all([refreshJobs(), refreshAuth()]);
+  };
+
+  const handleRetryRender = async (job: Job) => {
     try {
       const ro = job.render_options;
       const res = await createJob({
         match_id: job.match_id,
         steam32_id: job.steam32_id,
-        template_id: targetTemplateId,
+        template_id: job.template_id,
+        force: true,
         quality: ro?.quality || 'social',
-        bgm: ro?.bgm || '',
+        bgm: typeof ro?.bgm === 'string' ? ro.bgm : '',
         watermark: typeof ro?.watermark === 'boolean' ? ro.watermark : undefined,
         custom_tag: ro?.custom_tag || undefined,
         custom_clips: ro?.custom_clips && ro.custom_clips.length > 0 ? ro.custom_clips : undefined,
+        clip_source: ro?.clip_source || undefined,
       });
-      const targetName = templates.find((t) => t.id === targetTemplateId)?.name || targetTemplateId;
-      if (res.reused) {
-        showNotice(`已复用该模板任务 ${res.job_id}（${statusText(res.status)}）`, '');
-      } else {
-        showNotice(`已提交换模板重剪：${targetName}`, 'ok');
-      }
+      showNotice(`已提交重新渲染任务 ${res.job_id}`, 'ok');
       await Promise.all([refreshJobs(), refreshAuth()]);
     } catch (e) {
-      showNotice(`换模板重剪失败：${e instanceof Error ? e.message : '未知错误'}`, 'error');
+      showNotice(`重新渲染提交失败：${e instanceof Error ? e.message : '未知错误'}`, 'error');
     }
   };
 
   return (
     <div className="dm-shell-bg">
-      <main className="page-main !max-w-none !px-4 sm:!px-6 lg:!px-8">
+      <main className="page-main">
         <div className="page-header">
           <div>
             <div className="mb-1.5 inline-flex items-center gap-2 text-[11px] font-bold uppercase tracking-[0.16em] text-[#f0b849]">
@@ -249,6 +296,7 @@ export function Jobs() {
                 onDelete={handleDelete}
                 onCancel={handleCancel}
                 onOpenReRender={(item) => setReRenderJob(item)}
+                onRetryRender={handleRetryRender}
                 onOpenPublishKit={(item) => setPublishKitJob(item)}
                 onNotify={showNotice}
               />

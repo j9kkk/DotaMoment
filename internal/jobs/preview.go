@@ -4,12 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"math"
 	"net/http"
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/j9kkk/dotamoment/internal/analyzer"
@@ -79,10 +81,50 @@ type PreviewResponse struct {
 	Clips            []PreviewClip `json:"clips"`
 }
 
+// PreviewStatusResponse 是 GET /api/matches/{match_id}/preview/status 的实时解析进度响应。
+type PreviewStatusResponse struct {
+	MatchID              int64  `json:"match_id"`
+	Steam32ID            int64  `json:"steam32_id"`
+	State                string `json:"state"` // "cached" | "running" | "idle"
+	Stage                string `json:"stage"`
+	Progress             int    `json:"progress"`
+	Detail               string `json:"detail,omitempty"`
+	AnalyzeQueuePosition int    `json:"analyze_queue_position,omitempty"`
+	ElapsedSec           int    `json:"elapsed_sec"`
+}
+
 type previewCall struct {
-	done chan struct{}
-	h    *analyzer.Highlights
-	err  error
+	done      chan struct{}
+	h         *analyzer.Highlights
+	err       error
+	mu        sync.Mutex
+	stage     string
+	progress  int
+	detail    string
+	startedAt time.Time
+}
+
+func (c *previewCall) setProgress(stage string, progress int, detail string) {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	c.stage = stage
+	c.progress = clampPct(progress)
+	if detail != "" {
+		c.detail = detail
+	}
+	c.mu.Unlock()
+}
+
+func (c *previewCall) snapshot(now time.Time) (stage string, progress int, detail string, elapsedSec int) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	elapsed := int(now.Sub(c.startedAt).Seconds())
+	if elapsed < 0 {
+		elapsed = 0
+	}
+	return c.stage, c.progress, c.detail, elapsed
 }
 
 type previewMatchReq struct {
@@ -139,7 +181,13 @@ func (s *Server) handleMatchPreview(w http.ResponseWriter, r *http.Request) {
 	}
 	call, ok := s.previewFlights[key]
 	if !ok {
-		call = &previewCall{done: make(chan struct{})}
+		call = &previewCall{
+			done:      make(chan struct{}),
+			stage:     "fetching_replay",
+			progress:  3,
+			detail:    "准备拉取本局回放",
+			startedAt: time.Now(),
+		}
 		s.previewFlights[key] = call
 		go func() {
 			defer func() {
@@ -150,7 +198,7 @@ func (s *Server) handleMatchPreview(w http.ResponseWriter, r *http.Request) {
 				s.previewMu.Unlock()
 				close(call.done)
 			}()
-			call.h, call.err = s.runPreviewAnalyze(matchID, req.Steam32ID)
+			call.h, call.err = s.runPreviewAnalyze(matchID, req.Steam32ID, call)
 		}()
 	}
 	s.previewMu.Unlock()
@@ -180,7 +228,87 @@ func (s *Server) handleMatchPreview(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (s *Server) runPreviewAnalyze(matchID, steam32ID int64) (*analyzer.Highlights, error) {
+func (s *Server) handleMatchPreviewStatus(w http.ResponseWriter, r *http.Request) {
+	rawMatchID := strings.TrimSpace(r.PathValue("match_id"))
+	matchID, err := strconv.ParseInt(rawMatchID, 10, 64)
+	if err != nil || matchID <= 0 {
+		writeErr(w, http.StatusBadRequest, "match_id 必须为有效的正整数")
+		return
+	}
+	rawSteam := strings.TrimSpace(r.URL.Query().Get("steam32_id"))
+	steam32ID, err := strconv.ParseInt(rawSteam, 10, 64)
+	if err != nil || steam32ID <= 0 || steam32ID > math.MaxUint32 {
+		writeErr(w, http.StatusBadRequest, "steam32_id 必须为有效的正整数")
+		return
+	}
+
+	key := [2]int64{matchID, steam32ID}
+	s.previewMu.Lock()
+	call := s.previewFlights[key]
+	s.previewMu.Unlock()
+
+	if call != nil {
+		stage, prog, detail, elapsed := call.snapshot(time.Now())
+		qPos := 0
+		if stage == "analyze_queued" && s.Store != nil {
+			if active, aerr := s.Store.ListActiveQueueSnapshots(); aerr == nil {
+				for _, a := range active {
+					if a.Status == StatusAnalyzing {
+						qPos++
+					}
+				}
+			}
+			if qPos == 0 {
+				qPos = 1
+			}
+		}
+		writeJSON(w, http.StatusOK, PreviewStatusResponse{
+			MatchID:              matchID,
+			Steam32ID:            steam32ID,
+			State:                "running",
+			Stage:                stage,
+			Progress:             prog,
+			Detail:               detail,
+			AnalyzeQueuePosition: qPos,
+			ElapsedSec:           elapsed,
+		})
+		return
+	}
+
+	if s.Store != nil && s.Store.HasValidPreview(matchID, steam32ID) {
+		writeJSON(w, http.StatusOK, PreviewStatusResponse{
+			MatchID:   matchID,
+			Steam32ID: steam32ID,
+			State:     "cached",
+			Stage:     "highlights_ready",
+			Progress:  100,
+			Detail:    "高光预览已缓存就绪",
+		})
+		return
+	}
+
+	writeJSON(w, http.StatusOK, PreviewStatusResponse{
+		MatchID:   matchID,
+		Steam32ID: steam32ID,
+		State:     "idle",
+		Stage:     "",
+		Progress:  0,
+	})
+}
+
+func (s *Server) runPreviewAnalyze(matchID, steam32ID int64, call *previewCall) (*analyzer.Highlights, error) {
+	// 1. 回放下载与解压走独立 downloadSlots + 同局去重，不阻塞内存密集型的 analyzeSlots。
+	replayURL, demPath, _, err := s.fetchReplayDedup(matchID, func(stage string, subPct int, detail string) {
+		call.setProgress(stage, mapFetchProgressToAnalyzePct(stage, subPct), detail)
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	// 2. 仅回放解析占用 analyzeSlots。
+	if len(s.analyzeSlots) >= cap(s.analyzeSlots) {
+		call.setProgress("analyze_queued", 43, "回放已就绪，排队等待解析战斗日志")
+	}
 	slotCtx, slotCancel := context.WithTimeout(context.Background(), s.previewTimeout())
 	defer slotCancel()
 
@@ -191,11 +319,7 @@ func (s *Server) runPreviewAnalyze(matchID, steam32ID int64) (*analyzer.Highligh
 		return nil, ErrPreviewTimeout
 	}
 
-	replayURL, demPath, _, err := replay.FetchReplay(s.OpenDota, matchID, s.Store.ReplayDir())
-	if err != nil {
-		return nil, err
-	}
-
+	call.setProgress(analyzer.StageParsing, 45, "正在解析整场战斗日志")
 	parseFn := s.parseFile
 	if parseFn == nil {
 		parseFn = analyzer.ParseFile
@@ -204,6 +328,18 @@ func (s *Server) runPreviewAnalyze(matchID, steam32ID int64) (*analyzer.Highligh
 		MatchID:   matchID,
 		Steam32ID: steam32ID,
 		ReplayURL: replayURL,
+		Progress: func(stage string, pct int) {
+			detail := ""
+			switch stage {
+			case analyzer.StageOpening:
+				detail = "正在打开回放文件"
+			case analyzer.StageParsing:
+				detail = fmt.Sprintf("正在逐帧解析战斗日志（%d%%）", pct)
+			case analyzer.StageDetecting:
+				detail = "正在筛选高光时刻并生成镜头计划"
+			}
+			call.setProgress(stage, 45+pct*50/100, detail)
+		},
 	})
 	if err != nil {
 		return nil, err
@@ -212,6 +348,7 @@ func (s *Server) runPreviewAnalyze(matchID, steam32ID int64) (*analyzer.Highligh
 		return nil, errors.New("解析结果为空")
 	}
 
+	call.setProgress("highlights_ready", 100, "高光识别完成")
 	now := time.Now()
 	if err := s.Store.UpsertPreview(matchID, steam32ID, h, demPath, now, now.Add(s.previewCacheTTL())); err != nil {
 		s.logger().Warn("save match preview cache failed", "match_id", matchID, "steam32_id", steam32ID, "error", err)
@@ -269,31 +406,23 @@ func previewClipLabelCN(c analyzer.Clip) string {
 }
 
 // resolveEffectiveClipSource 服务端防伪造校验：
-// 仅当 clip_source == "preview"、存在自定义片段、命中有效 match_previews 缓存，
-// 且全部所选片段的时间边界均在合理范围内时返回 "preview"；否则降级为 "custom"（或原非预览值）。
+// 委托给 billing.ResolveEffectiveClipSource 共享内核，确保与 /api/billing/estimate 100% 一致。
 func (s *Server) resolveEffectiveClipSource(matchID, steam32ID int64, opts *RenderOptions) string {
 	if opts == nil || len(opts.CustomClips) == 0 {
 		return ""
 	}
-	cs := strings.TrimSpace(opts.ClipSource)
-	if cs != billing.ClipSourcePreview {
-		return cs
-	}
-	if s.Store == nil || matchID <= 0 || steam32ID <= 0 {
-		return billing.ClipSourceCustom
-	}
-	prev, err := s.Store.GetValidPreview(matchID, steam32ID, time.Now())
-	if err != nil || prev == nil || prev.Highlights == nil {
-		return billing.ClipSourceCustom
-	}
-	maxDur := prev.Highlights.MatchDurationSec
-	for _, c := range opts.CustomClips {
-		if c.StartSec < 0 || c.StartSec >= c.EndSec {
-			return billing.ClipSourceCustom
-		}
-		if maxDur > 0 && c.EndSec > maxDur+30.0 {
-			return billing.ClipSourceCustom
+	ranges := make([]billing.ClipTimeRange, len(opts.CustomClips))
+	for i, c := range opts.CustomClips {
+		ranges[i] = billing.ClipTimeRange{
+			StartSec: c.StartSec,
+			EndSec:   c.EndSec,
 		}
 	}
-	return billing.ClipSourcePreview
+	lookup := func(int64, int64) (billing.MatchPreviewMeta, bool) {
+		return billing.MatchPreviewMeta{}, false
+	}
+	if s.Store != nil {
+		lookup = s.Store.LookupPreviewMeta
+	}
+	return billing.ResolveEffectiveClipSource(matchID, steam32ID, opts.ClipSource, ranges, lookup, nil)
 }

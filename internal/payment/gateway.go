@@ -41,6 +41,17 @@ type Fulfiller interface {
 	FulfillOrderTx(tx *sql.Tx, order *Order, sku SKUInfo) error
 }
 
+// RefundOutcome 描述管理员订单退款在同一事务内扣回积分与取消/缩减订阅的统计结果。
+type RefundOutcome struct {
+	ClawedBackCredits     int  `json:"clawed_back_credits"`
+	SubscriptionCancelled bool `json:"subscription_cancelled"`
+}
+
+// Refunder 在管理员退款同一 SQLite 事务内执行积分安全扣回或订阅缩减/取消（可由 Fulfiller 同步实现）。
+type Refunder interface {
+	RefundOrderTx(tx *sql.Tx, order *Order, sku SKUInfo, operatorID, reason string) (RefundOutcome, error)
+}
+
 // CallerInfo 表示从请求解析出的调用方身份。
 type CallerInfo struct {
 	UserID        string
@@ -114,7 +125,10 @@ type Config struct {
 	Provider                 string // PAYMENT_PROVIDER: "sandbox" (默认) | "wechat_v3"
 	PublicBaseURL            string // PUBLIC_BASE_URL
 	WeChatMchID              string // WECHAT_PAY_MCH_ID
-	WeChatAppID              string // WECHAT_PAY_APP_ID
+	WeChatAppID              string // WECHAT_PAY_APP_ID（通用回落 AppID）
+	WeChatNativeAppID        string // WECHAT_PAY_NATIVE_APP_ID（空则回落 WECHAT_PAY_APP_ID）
+	WeChatJSAPIAppID         string // WECHAT_PAY_JSAPI_APP_ID（空则回落 WECHAT_MP_APP_ID，再回落 WECHAT_PAY_APP_ID）
+	WeChatMPAppID            string // WECHAT_MP_APP_ID（微信小程序 AppID，作为 JSAPI AppID 次级回落）
 	WeChatMchSerialNo        string // WECHAT_PAY_MCH_SERIAL_NO
 	WeChatPrivateKeyPEM      string // WECHAT_PAY_PRIVATE_KEY_PEM
 	WeChatPrivateKeyPath     string // WECHAT_PAY_PRIVATE_KEY_PATH
@@ -148,12 +162,28 @@ func ConfigFromEnv() Config {
 	if baseURL == "" {
 		baseURL = defaultWeChatBaseURL
 	}
+	appID := strings.TrimSpace(os.Getenv("WECHAT_PAY_APP_ID"))
+	mpAppID := strings.TrimSpace(os.Getenv("WECHAT_MP_APP_ID"))
+	nativeAppID := strings.TrimSpace(os.Getenv("WECHAT_PAY_NATIVE_APP_ID"))
+	if nativeAppID == "" {
+		nativeAppID = appID
+	}
+	jsapiAppID := strings.TrimSpace(os.Getenv("WECHAT_PAY_JSAPI_APP_ID"))
+	if jsapiAppID == "" {
+		jsapiAppID = mpAppID
+	}
+	if jsapiAppID == "" {
+		jsapiAppID = appID
+	}
 
 	return Config{
 		Provider:                 provider,
 		PublicBaseURL:            publicBase,
 		WeChatMchID:              strings.TrimSpace(os.Getenv("WECHAT_PAY_MCH_ID")),
-		WeChatAppID:              strings.TrimSpace(os.Getenv("WECHAT_PAY_APP_ID")),
+		WeChatAppID:              appID,
+		WeChatNativeAppID:        nativeAppID,
+		WeChatJSAPIAppID:         jsapiAppID,
+		WeChatMPAppID:            mpAppID,
 		WeChatMchSerialNo:        strings.TrimSpace(os.Getenv("WECHAT_PAY_MCH_SERIAL_NO")),
 		WeChatPrivateKeyPEM:      os.Getenv("WECHAT_PAY_PRIVATE_KEY_PEM"),
 		WeChatPrivateKeyPath:     strings.TrimSpace(os.Getenv("WECHAT_PAY_PRIVATE_KEY_PATH")),

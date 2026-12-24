@@ -1,5 +1,5 @@
 import { Check, Crown, Play, Sparkles, X } from 'lucide-react';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type { Template } from '../types/api';
 import { cn } from '../utils/cn';
 import { isSafeURL } from '../utils/format';
@@ -10,6 +10,9 @@ interface TemplatePickerProps {
   selectedId: string;
   premiumTemplateIds: string[];
   initialPreviewId?: string;
+  preferredAspect?: string;
+  defaultPremiumCredits?: number;
+  title?: string;
   onSelect: (templateId: string) => void;
   onClose: () => void;
 }
@@ -22,11 +25,15 @@ export function TemplatePicker({
   selectedId,
   premiumTemplateIds,
   initialPreviewId,
+  preferredAspect,
+  defaultPremiumCredits = 0,
+  title,
   onSelect,
   onClose,
 }: TemplatePickerProps) {
   const [previewTemplateId, setPreviewTemplateId] = useState<string | null>(null);
   const [aspectFilter, setAspectFilter] = useState<AspectFilter>('all');
+  const videoRef = useRef<HTMLVideoElement | null>(null);
   const premiumSet = useMemo(() => new Set(premiumTemplateIds), [premiumTemplateIds]);
 
   useEffect(() => {
@@ -36,7 +43,45 @@ export function TemplatePicker({
       return;
     }
     setPreviewTemplateId(initialPreviewId || null);
-  }, [open, initialPreviewId]);
+    if (
+      (preferredAspect === '16:9' || preferredAspect === '9:16') &&
+      templates.some((t) => t.aspect === preferredAspect)
+    ) {
+      setAspectFilter(preferredAspect);
+    } else {
+      setAspectFilter('all');
+    }
+  }, [open, initialPreviewId, preferredAspect]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [open, onClose]);
+
+  useEffect(() => {
+    if (!previewTemplateId) return;
+    window.dispatchEvent(
+      new CustomEvent('dm:media-play', { detail: { source: 'template-sample' } }),
+    );
+  }, [previewTemplateId]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onMediaPlay = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ source?: string }>).detail;
+      if (detail?.source && detail.source !== 'template-sample' && videoRef.current) {
+        videoRef.current.pause();
+      }
+    };
+    window.addEventListener('dm:media-play', onMediaPlay);
+    return () => window.removeEventListener('dm:media-play', onMediaPlay);
+  }, [open]);
 
   const previewTemplate = useMemo(() => {
     if (!previewTemplateId) return null;
@@ -77,7 +122,7 @@ export function TemplatePicker({
           <div>
             <div className="flex items-center gap-2">
               <Sparkles className="h-4 w-4 text-[#f0b849]" />
-              <h2>选择视频包装模板</h2>
+              <h2>{title || '选择视频包装模板'}</h2>
             </div>
             <p className="mt-0.5 mb-0 text-xs text-white/55">
               点击任意模板即可预览真实成片样片；选定后自动关闭，保持工作台清爽专注
@@ -145,6 +190,7 @@ export function TemplatePicker({
               </div>
             </div>
             <video
+              ref={videoRef}
               key={previewTemplate.sample_url}
               src={previewTemplate.sample_url}
               poster={
@@ -156,6 +202,11 @@ export function TemplatePicker({
               autoPlay
               playsInline
               preload="metadata"
+              onPlay={() =>
+                window.dispatchEvent(
+                  new CustomEvent('dm:media-play', { detail: { source: 'template-sample' } }),
+                )
+              }
               className="mx-auto block max-h-[48vh] w-full rounded-lg bg-black object-contain"
             />
           </div>
@@ -166,7 +217,13 @@ export function TemplatePicker({
           {filtered.map((tpl) => {
             const isSelected = tpl.id === selectedId;
             const isPreviewing = previewTemplate?.id === tpl.id;
-            const isPremium = premiumSet.has(tpl.id);
+            const isPremium = Boolean(tpl.is_premium) || premiumSet.has(tpl.id);
+            const extraCredits =
+              typeof tpl.extra_credits === 'number'
+                ? tpl.extra_credits
+                : isPremium
+                  ? defaultPremiumCredits
+                  : 0;
             const canPlay = Boolean(tpl.has_sample && isSafeURL(tpl.sample_url));
 
             return (
@@ -216,6 +273,7 @@ export function TemplatePicker({
                   {isPremium && (
                     <span className="absolute right-2 top-2 inline-flex items-center gap-1 rounded-md bg-[#f0b849] px-1.5 py-0.5 text-[10px] font-extrabold text-[#090b10]">
                       <Crown className="h-2.5 w-2.5" /> PRO
+                      {extraCredits > 0 ? ` +${extraCredits}积分` : ''}
                     </span>
                   )}
                   {isPreviewing ? (

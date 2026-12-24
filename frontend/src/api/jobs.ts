@@ -2,11 +2,17 @@ import type {
   CreateJobRequest,
   CreateJobResponse,
   Job,
+  QueueEstimate,
   RecentMatch,
   RecentMatchesResult,
   TemplatesResponse,
 } from '../types/api';
 import { apiRequest, apiRequestWithResponse } from './client';
+
+export function getQueueStatus(templateId?: string): Promise<QueueEstimate> {
+  const query = templateId ? `?template_id=${encodeURIComponent(templateId)}` : '';
+  return apiRequest<QueueEstimate>(`/api/queue/status${query}`);
+}
 
 export function listTemplates(): Promise<TemplatesResponse> {
   return apiRequest<TemplatesResponse>('/api/templates');

@@ -23,6 +23,7 @@ const (
 	CodeSubscriptionRequired = "SUBSCRIPTION_REQUIRED"
 	CodeWatchNotConfigured   = "WATCH_NOT_CONFIGURED"
 	CodeSteamBindRequired    = "STEAM_BIND_REQUIRED"
+	CodeWatcherDisabled      = "WATCHER_DISABLED"
 	CodeRateLimited          = "RATE_LIMITED"
 
 	defaultIntervalSec     = 300

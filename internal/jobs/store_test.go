@@ -963,3 +963,39 @@ func TestStoreLifecycleHooksSingleTxAtomicity(t *testing.T) {
 		t.Fatalf("删除 ready_to_render 应触发一次 OnJobFailedTx: %v", failCalls)
 	}
 }
+
+func TestStoreOnJobCancelledHook(t *testing.T) {
+	s, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+
+	var cleaned []string
+	s.SetOnJobCancelled(func(jobID string) error {
+		cleaned = append(cleaned, jobID)
+		return nil
+	})
+
+	if _, err := s.Create("cancel_me", 10, 20, ""); err != nil {
+		t.Fatal(err)
+	}
+	job, err := s.Cancel("cancel_me")
+	if err != nil {
+		t.Fatalf("Cancel failed: %v", err)
+	}
+	if job.Status != StatusCancelled {
+		t.Fatalf("expected status cancelled, got %s", job.Status)
+	}
+	if len(cleaned) != 1 || cleaned[0] != "cancel_me" {
+		t.Fatalf("expected onCancel hook invoked once for cancel_me, got %v", cleaned)
+	}
+
+	// 再次取消终态任务返回 ErrJobNotCancellable，且不得重复触发清理钩子
+	if _, err := s.Cancel("cancel_me"); !errors.Is(err, ErrJobNotCancellable) {
+		t.Fatalf("expected ErrJobNotCancellable on second cancel, got %v", err)
+	}
+	if len(cleaned) != 1 {
+		t.Fatalf("expected onCancel hook not re-invoked on failed cancel, got %v", cleaned)
+	}
+}

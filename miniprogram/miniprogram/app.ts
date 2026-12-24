@@ -1,11 +1,22 @@
 import type { AuthMeResponse } from './types/api';
 import { getOrCreateSessionKey } from './services/analytics';
-import { ensureLogin, getPendingRefCode, savePendingRefCode } from './services/auth';
+import {
+  clearAuthCache,
+  ensureLogin,
+  getPendingRefCode,
+  savePendingRefCode,
+} from './services/auth';
+import { isPlaceholderApiBaseUrl } from './services/config';
+import { parseSceneParams } from './services/format';
+import { onUnauthorized } from './services/request';
 import { getDefaultAdapter } from './services/wx_adapter';
 
 export interface DotaMomentGlobalData extends Record<string, unknown> {
   me: AuthMeResponse | null;
   pendingRefCode: string;
+  pendingRefDirty: boolean;
+  pendingTemplateId: string;
+  pendingSteam32?: string;
   sessionKey: string;
   loginPromise: Promise<AuthMeResponse | null> | null;
 }
@@ -14,13 +25,24 @@ App<DotaMomentGlobalData>({
   globalData: {
     me: null,
     pendingRefCode: '',
+    pendingRefDirty: false,
+    pendingTemplateId: '',
+    pendingSteam32: '',
     sessionKey: '',
     loginPromise: null,
   },
 
   onLaunch(options) {
     const adapter = getDefaultAdapter();
-    const refFromQuery = (options?.query?.ref || '').trim().toUpperCase();
+
+    onUnauthorized(() => {
+      this.globalData.me = null;
+      this.globalData.loginPromise = null;
+      clearAuthCache();
+    });
+
+    const sceneParams = parseSceneParams(options?.query?.scene);
+    const refFromQuery = (options?.query?.ref || sceneParams.ref || '').trim().toUpperCase();
     if (refFromQuery) {
       savePendingRefCode(refFromQuery, adapter);
     }
@@ -29,20 +51,32 @@ App<DotaMomentGlobalData>({
     this.globalData.pendingRefCode = pendingRef;
     this.globalData.sessionKey = getOrCreateSessionKey(adapter);
 
-    this.globalData.loginPromise = ensureLogin(adapter, pendingRef)
+    if (isPlaceholderApiBaseUrl(adapter)) {
+      this.globalData.loginPromise = null;
+      return;
+    }
+
+    this.globalData.loginPromise = ensureLogin({ adapter, pendingRefCode: pendingRef })
       .then((res) => {
-        this.globalData.me = res.me;
+        if (res.me.auth_error !== 'SESSION_EXPIRED') {
+          this.globalData.me = res.me;
+        }
         this.globalData.pendingRefCode = getPendingRefCode(adapter);
-        return res.me;
+        return this.globalData.me;
       })
       .catch(() => null);
   },
 
   onShow(options) {
-    const refFromQuery = (options?.query?.ref || '').trim().toUpperCase();
+    const sceneParams = parseSceneParams(options?.query?.scene);
+    const refFromQuery = (options?.query?.ref || sceneParams.ref || '').trim().toUpperCase();
     if (refFromQuery) {
-      savePendingRefCode(refFromQuery, getDefaultAdapter());
-      this.globalData.pendingRefCode = refFromQuery;
+      const alreadyReferred = Boolean(this.globalData.me?.user?.referred_by);
+      if (!alreadyReferred) {
+        savePendingRefCode(refFromQuery, getDefaultAdapter());
+        this.globalData.pendingRefCode = refFromQuery;
+        this.globalData.pendingRefDirty = true;
+      }
     }
   },
 });

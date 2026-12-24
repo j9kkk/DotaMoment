@@ -1,5 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
+  cancelJob,
+  cancelOrder,
   createJob,
   createOrder,
   deleteJob,
@@ -204,5 +206,56 @@ describe('services/api', () => {
     expect(paid.ok).toBe(true);
 
     expect(requestSpy).toHaveBeenCalledTimes(7);
+  });
+
+  it('calls POST /api/jobs/:id/cancel via cancelJob', async () => {
+    const { adapter, requestSpy } = createApiMockAdapter((opts) => {
+      if (opts.url.endsWith('/api/jobs/job_active_9/cancel') && opts.method === 'POST') {
+        return {
+          statusCode: 200,
+          data: {
+            ok: true,
+            job_id: 'job_active_9',
+            status: 'cancelled',
+            billing_state: 'refunded',
+            refunded: true,
+          },
+          header: {},
+        };
+      }
+      throw new Error(`unhandled: ${opts.method} ${opts.url}`);
+    });
+
+    const res = await cancelJob('job_active_9', adapter);
+    expect(res.ok).toBe(true);
+    expect(res.status).toBe('cancelled');
+    expect(res.refunded).toBe(true);
+    expect(requestSpy).toHaveBeenCalledTimes(1);
+    expect(requestSpy.mock.calls[0][0].method).toBe('POST');
+  });
+
+  it('calls POST /api/billing/orders/:order_no/cancel via cancelOrder', async () => {
+    const { adapter, requestSpy } = createApiMockAdapter((opts) => {
+      if (opts.url.endsWith('/api/billing/orders/ORD_PENDING_1/cancel') && opts.method === 'POST') {
+        return {
+          statusCode: 200,
+          data: {
+            ok: true,
+            order: {
+              order_no: 'ORD_PENDING_1',
+              status: 'closed',
+            },
+          },
+          header: {},
+        };
+      }
+      throw new Error(`unhandled: ${opts.method} ${opts.url}`);
+    });
+
+    const res = await cancelOrder('ORD_PENDING_1', adapter);
+    expect(res.order.order_no).toBe('ORD_PENDING_1');
+    expect(res.order.status).toBe('closed');
+    expect(requestSpy).toHaveBeenCalledTimes(1);
+    expect(requestSpy.mock.calls[0][0].method).toBe('POST');
   });
 });

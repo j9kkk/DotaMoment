@@ -28,12 +28,13 @@ const TEMPLATE_DEFAULT_BGM: Record<string, string> = {
 interface BgmPickerProps {
   value: string;
   selectedTemplateId?: string;
+  defaultBgm?: string;
   onChange: (next: string) => void;
 }
 
-export function BgmPicker({ value, selectedTemplateId, onChange }: BgmPickerProps) {
+export function BgmPicker({ value, selectedTemplateId, defaultBgm, onChange }: BgmPickerProps) {
   const audioRef = useRef<HTMLAudioElement | null>(null);
-  const [playingTrack, setPlayingTrack] = useState<string>('');
+  const [playingRowKey, setPlayingRowKey] = useState<string>('');
   const [progressPct, setProgressPct] = useState<number>(0);
   const [audioErr, setAudioErr] = useState<string>('');
 
@@ -43,12 +44,20 @@ export function BgmPicker({ value, selectedTemplateId, onChange }: BgmPickerProp
       a.pause();
       a.currentTime = 0;
     }
-    setPlayingTrack('');
+    setPlayingRowKey('');
     setProgressPct(0);
   };
 
   useEffect(() => {
+    const onMediaPlay = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ source?: string }>).detail;
+      if (detail?.source && detail.source !== 'bgm') {
+        stopAudio();
+      }
+    };
+    window.addEventListener('dm:media-play', onMediaPlay);
     return () => {
+      window.removeEventListener('dm:media-play', onMediaPlay);
       if (audioRef.current) {
         audioRef.current.pause();
         audioRef.current.src = '';
@@ -57,16 +66,17 @@ export function BgmPicker({ value, selectedTemplateId, onChange }: BgmPickerProp
     };
   }, []);
 
-  const togglePreview = (trackKey: string) => {
+  const togglePreview = (rowKey: string, trackKey: string) => {
     if (!trackKey) return;
     setAudioErr('');
 
-    if (playingTrack === trackKey) {
+    if (playingRowKey === rowKey) {
       stopAudio();
       return;
     }
 
     stopAudio();
+    window.dispatchEvent(new CustomEvent('dm:media-play', { detail: { source: 'bgm' } }));
     const url = `/api/assets/bgm/${encodeURIComponent(trackKey)}.mp3`;
     try {
       const audio = new Audio(url);
@@ -79,31 +89,38 @@ export function BgmPicker({ value, selectedTemplateId, onChange }: BgmPickerProp
         }
       };
       audio.onended = () => {
-        setPlayingTrack('');
+        setPlayingRowKey('');
         setProgressPct(0);
       };
       audio.onerror = () => {
-        setPlayingTrack('');
+        setPlayingRowKey('');
         setProgressPct(0);
         setAudioErr('试听音频加载失败，请确认服务端素材可用');
       };
 
-      setPlayingTrack(trackKey);
+      setPlayingRowKey(rowKey);
       const p = audio.play();
       if (p && typeof p.catch === 'function') {
         p.catch(() => {
-          setPlayingTrack('');
+          setPlayingRowKey('');
           setProgressPct(0);
           setAudioErr('浏览器拦截了自动播放，请再次点击试听');
         });
       }
     } catch {
-      setPlayingTrack('');
+      setPlayingRowKey('');
       setAudioErr('当前环境不支持音频试听');
     }
   };
 
-  const templateTrack = selectedTemplateId ? TEMPLATE_DEFAULT_BGM[selectedTemplateId] || '' : '';
+  const templateTrack =
+    typeof defaultBgm === 'string'
+      ? defaultBgm === 'none'
+        ? ''
+        : defaultBgm
+      : selectedTemplateId
+        ? TEMPLATE_DEFAULT_BGM[selectedTemplateId] || ''
+        : '';
 
   return (
     <div data-testid="bgm-picker" className="relative">
@@ -112,7 +129,7 @@ export function BgmPicker({ value, selectedTemplateId, onChange }: BgmPickerProp
           <Music className="h-3.5 w-3.5 text-[#f0b849]" />
           <span>背景音乐（BGM）</span>
         </label>
-        {playingTrack && (
+        {playingRowKey && (
           <button
             type="button"
             onClick={stopAudio}
@@ -141,14 +158,17 @@ export function BgmPicker({ value, selectedTemplateId, onChange }: BgmPickerProp
 
       <div className="grid grid-cols-1 gap-1.5">
         {BGM_OPTIONS.map((opt) => {
+          const rowKey = opt.value || '__auto__';
           const isSelected = value === opt.value;
           const previewKey = opt.value === '' ? templateTrack : opt.track || '';
-          const isPlaying = Boolean(previewKey) && playingTrack === previewKey;
+          const isPlaying = Boolean(previewKey) && playingRowKey === rowKey;
           const isMute = opt.value === 'none';
 
           return (
             <div
               key={opt.value || 'auto'}
+              data-bgm-row={opt.value || 'auto'}
+              data-playing={isPlaying ? 'true' : 'false'}
               className={cn(
                 'relative flex items-center justify-between gap-2 overflow-hidden rounded-lg border px-2.5 py-2 transition',
                 isSelected
@@ -191,7 +211,7 @@ export function BgmPicker({ value, selectedTemplateId, onChange }: BgmPickerProp
               {previewKey ? (
                 <button
                   type="button"
-                  onClick={() => togglePreview(previewKey)}
+                  onClick={() => togglePreview(rowKey, previewKey)}
                   aria-label={isPlaying ? `暂停试听 ${opt.label}` : `试听 ${opt.label}`}
                   title={isPlaying ? '暂停试听' : `试听 ${opt.label}`}
                   className={cn(

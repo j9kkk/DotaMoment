@@ -21,6 +21,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from functools import lru_cache
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
@@ -1647,14 +1648,22 @@ def _phase_video_chain(template: Template, v_input: int, phase: montage.SubPhase
             parts.append("[%s]%s[%s]" % (cur, ",".join(steps), mid))
             cur = mid
 
-        # Cinema spell bloom (must run in RGB gbrp — screen blend on YUV shifts U/V to magenta!)
+        # Cinema spell bloom (must run in RGB gbrp — screen blend on YUV shifts U/V to magenta!).
+        # Downscale the bloom branch to 1/4 resolution before gblur (sigma/4) and
+        # upscale back with bilinear: visually indistinguishable glow, 5-10x faster CPU!
         bloom = float(ed.spell_bloom)
         if bloom > 0:
             if phase.impact_hit:
                 bloom = min(0.72, bloom + 0.14)
+            bl_w = max(2, (fg_w // 4) // 2 * 2)
+            bl_h = max(2, (fg_h // 4) // 2 * 2)
             b_base, b_hi, b_gl, b_out = "%s_bb" % tag, "%s_bh" % tag, "%s_bg" % tag, "%s_bo" % tag
             parts.append("[%s]format=gbrp,split=2[%s][%s]" % (cur, b_base, b_hi))
-            parts.append("[%s]eq=brightness=-0.42:contrast=2.15,gblur=sigma=12[%s]" % (b_hi, b_gl))
+            parts.append(
+                "[%s]scale=%d:%d:flags=bilinear,eq=brightness=-0.42:contrast=2.15,"
+                "gblur=sigma=3.0,scale=%d:%d:flags=bilinear[%s]"
+                % (b_hi, bl_w, bl_h, fg_w, fg_h, b_gl)
+            )
             parts.append("[%s][%s]blend=all_mode=screen:all_opacity=%.2f,format=yuv420p[%s]"
                          % (b_base, b_gl, bloom, b_out))
             cur = b_out
@@ -2135,10 +2144,17 @@ def compose_template(template: Template, clip_paths: Sequence[str], labels: Sequ
         if template.editing.mode != "none":
             beat_map = audio_beats.load_beat_map(bgm) if bgm else None
             grid = beat_map or montage.default_beat_grid(template.editing.mode)
-            peaks: List[float] = []
-            for i, (p, d) in enumerate(zip(clip_paths, durations)):
+            def _detect_one(args: Tuple[int, str, float]) -> float:
+                i, p, d = args
                 explicit = clip_events[i] if (clip_events is not None and i < len(clip_events)) else None
-                peaks.append(montage.detect_clip_peak(p, d, explicit_peaks=explicit))
+                return montage.detect_clip_peak(p, d, explicit_peaks=explicit)
+
+            clip_args = [(i, p, d) for i, (p, d) in enumerate(zip(clip_paths, durations))]
+            if len(clip_args) > 1:
+                with ThreadPoolExecutor(max_workers=min(4, len(clip_args))) as pool:
+                    peaks = list(pool.map(_detect_one, clip_args))
+            else:
+                peaks = [_detect_one(a) for a in clip_args]
             sfx_wav = os.path.join(adir, "montage-sfx.wav") if template.editing.impact_sfx else None
             plan = build_montage_plan(
                 template, list(clip_paths), durations, list(labels), peaks, out_path,

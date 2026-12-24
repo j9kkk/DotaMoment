@@ -993,5 +993,102 @@ class ControlPlaneUnitTests(unittest.TestCase):
             shutil.rmtree(tmp, ignore_errors=True)
 
 
+class WorkerOptimizationTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="worker-opt-test-")
+        self.planes = []
+
+    def tearDown(self):
+        for p in self.planes:
+            p.close()
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_heartbeat_409_aborts_active_renderer_without_reporting_failure(self):
+        job = make_job("cancel-409")
+        job["template_id"] = "cinema-combat-16x9"
+        plane = MockPlane([job], heartbeat_status=200)
+        self.planes.append(plane)
+
+        stopped = threading.Event()
+
+        class BlockingRenderer:
+            master_reused = False
+
+            def __init__(self, progress, template):
+                self.progress = progress
+
+            def render(self, highlights, dem_path, job_id, render_options=None):
+                plane.heartbeat_status = 409
+                self.progress("recording_clip", 30, "录制中")
+                stopped.wait(timeout=3.0)
+                raise RuntimeError("aborted by stop()")
+
+            def stop(self):
+                stopped.set()
+
+            def close(self):
+                pass
+
+        w = RenderWorker(
+            server_url=plane.url,
+            work_dir=os.path.join(self.tmp, "work"),
+            outputs_dir=os.path.join(self.tmp, "out"),
+            poll_interval=0.05,
+            heartbeat_interval=0.05,
+            renderer_factory=lambda p, t: BlockingRenderer(p, t),
+            once=True,
+        )
+        os.makedirs(w.work_dir, exist_ok=True)
+        os.makedirs(w.outputs_dir, exist_ok=True)
+        self.assertEqual(w.run(), 0)
+        self.assertTrue(stopped.is_set(), "收到心跳 409 必须立即调用 renderer.stop() 中止渲染")
+        self.assertEqual(plane.results, [], "被控制面 409 取消的任务不得再上报 failed/done")
+
+    def test_master_reused_propagated_in_heartbeat_and_result(self):
+        job = make_job("reuse-meta")
+        job["template_id"] = "cinema-combat-16x9"
+        plane = MockPlane([job])
+        self.planes.append(plane)
+
+        class ReuseRenderer:
+            def __init__(self, outputs_dir, progress, template):
+                self.outputs_dir = outputs_dir
+                self.progress = progress
+                self.master_reused = False
+
+            def render(self, highlights, dem_path, job_id, render_options=None):
+                self.master_reused = True
+                self.progress("compositing", 90, "复用母带合成中")
+                out = os.path.join(self.outputs_dir, job_id + ".mp4")
+                with open(out, "wb") as fh:
+                    fh.write(b"\x00\x00\x00\x18ftypmp42" + b"0" * 1024)
+                return out
+
+            def stop(self):
+                pass
+
+            def close(self):
+                pass
+
+        out_dir = os.path.join(self.tmp, "out")
+        w = RenderWorker(
+            server_url=plane.url,
+            work_dir=os.path.join(self.tmp, "work"),
+            outputs_dir=out_dir,
+            poll_interval=0.05,
+            heartbeat_interval=30.0,
+            renderer_factory=lambda p, t: ReuseRenderer(out_dir, p, t),
+            once=True,
+        )
+        os.makedirs(w.work_dir, exist_ok=True)
+        os.makedirs(out_dir, exist_ok=True)
+        with mock.patch.object(worker_mod, "extract_poster", return_value=None):
+            with mock.patch.object(worker_mod.cover, "generate_cover", return_value=None):
+                self.assertEqual(w.run(), 0)
+        self.assertTrue(any(h.get("master_reused") is True for h in plane.heartbeats))
+        self.assertEqual(len(plane.results), 1)
+        self.assertEqual(plane.results[0]["status"], "done")
+
+
 if __name__ == "__main__":
     unittest.main()

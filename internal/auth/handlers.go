@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -41,6 +42,11 @@ type HandlerDeps struct {
 	PaymentProvider     string // "sandbox" | "wechat_v3"，默认 "sandbox"
 	NotifyProvider      string // "sandbox" | "wechat" | "noop"（Phase 3 可选）
 	SubscribeTemplateID string // 默认微信订阅消息模板 ID（Phase 3 可选）
+	AdminDevOpen        bool   // ADMIN_DEV_OPEN（开放模式是否暴露管理后台）
+	WatcherEnabled      bool   // WATCHER_ENABLED（赛后高光自动监测是否启用）
+	StorageBackend      string // 存储后端："local" | "s3"，默认 "local"
+	OutputsTTLDays      int    // 本地成片保留天数（0 表示关闭按天过期）
+	ClipsTTLDays        int    // 本地母带保留天数（0 表示关闭按天过期）
 	RewardInviter       int    // 默认 20
 	RewardInvitee       int    // 默认 10
 	WeChat            *WeChatClient
@@ -106,6 +112,25 @@ func (h *Handlers) SetClock(fn func() time.Time) {
 	h.now = fn
 }
 
+// SetRuntimeFeatures 注入运行时能力开关（供 GET /api/auth/me 同步至前端）。
+func (h *Handlers) SetRuntimeFeatures(adminDevOpen, watcherEnabled bool) {
+	h.deps.AdminDevOpen = adminDevOpen
+	h.deps.WatcherEnabled = watcherEnabled
+}
+
+// SetStorageFeatures 注入存储后端与本地清理保留天数配置（供 GET /api/auth/me 同步至前端）。
+func (h *Handlers) SetStorageFeatures(storageBackend string, outputsTTLDays, clipsTTLDays int) {
+	h.deps.StorageBackend = strings.TrimSpace(storageBackend)
+	if outputsTTLDays < 0 {
+		outputsTTLDays = 0
+	}
+	if clipsTTLDays < 0 {
+		clipsTTLDays = 0
+	}
+	h.deps.OutputsTTLDays = outputsTTLDays
+	h.deps.ClipsTTLDays = clipsTTLDays
+}
+
 // Register 在 ServeMux 上注册 /api/auth/* 与 /api/me/* 路由。
 func (h *Handlers) Register(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/auth/me", h.handleMe)
@@ -142,12 +167,18 @@ type authFeaturesResp struct {
 	PaymentProvider     string `json:"payment_provider"`
 	NotifyProvider      string `json:"notify_provider,omitempty"`
 	SubscribeTemplateID string `json:"subscribe_template_id,omitempty"`
+	AdminDevOpen        bool   `json:"admin_dev_open"`
+	WatcherEnabled      bool   `json:"watcher_enabled"`
+	StorageBackend      string `json:"storage_backend"`
+	OutputsTTLDays      int    `json:"outputs_ttl_days"`
+	ClipsTTLDays        int    `json:"clips_ttl_days"`
 }
 
 type authMeResp struct {
 	AuthEnabled      bool             `json:"auth_enabled"`
 	Authenticated    bool             `json:"authenticated"`
 	IsGuest          bool             `json:"is_guest"`
+	AuthError        string           `json:"auth_error,omitempty"`
 	GuestID          string           `json:"guest_id"`
 	User             *User            `json:"user"`
 	Balance          int              `json:"balance"`
@@ -160,7 +191,8 @@ type authMeResp struct {
 
 func (h *Handlers) handleMe(w http.ResponseWriter, r *http.Request) {
 	id := IdentityFromContext(r.Context())
-	if !id.Authenticated && !id.IsGuest {
+	authErr := AuthErrorFromContext(r.Context())
+	if !id.Authenticated && !id.IsGuest && authErr != AuthErrorUserBanned {
 		id.IsGuest = true
 	}
 
@@ -172,11 +204,24 @@ func (h *Handlers) handleMe(w http.ResponseWriter, r *http.Request) {
 	if h.mailer != nil && strings.TrimSpace(h.mailer.Provider()) != "" {
 		emailProvider = strings.TrimSpace(h.mailer.Provider())
 	}
+	storageBackend := strings.TrimSpace(h.deps.StorageBackend)
+	if storageBackend == "" {
+		storageBackend = "local"
+	}
+	outputsTTLDays := h.deps.OutputsTTLDays
+	if outputsTTLDays < 0 {
+		outputsTTLDays = 0
+	}
+	clipsTTLDays := h.deps.ClipsTTLDays
+	if clipsTTLDays < 0 {
+		clipsTTLDays = 0
+	}
 
 	resp := authMeResp{
 		AuthEnabled:      h.cfg.Enabled,
 		Authenticated:    id.Authenticated,
 		IsGuest:          id.IsGuest,
+		AuthError:        authErr,
 		GuestID:          id.GuestID,
 		User:             id.User,
 		UnlimitedCredits: id.IsAdmin(),
@@ -190,6 +235,11 @@ func (h *Handlers) handleMe(w http.ResponseWriter, r *http.Request) {
 			PaymentProvider:     provider,
 			NotifyProvider:      strings.TrimSpace(h.deps.NotifyProvider),
 			SubscribeTemplateID: strings.TrimSpace(h.deps.SubscribeTemplateID),
+			AdminDevOpen:        h.deps.AdminDevOpen,
+			WatcherEnabled:      h.deps.WatcherEnabled,
+			StorageBackend:      storageBackend,
+			OutputsTTLDays:      outputsTTLDays,
+			ClipsTTLDays:        clipsTTLDays,
 		},
 	}
 
@@ -201,7 +251,7 @@ func (h *Handlers) handleMe(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	if h.store != nil {
+	if h.store != nil && authErr != AuthErrorUserBanned {
 		clientIP := extractClientIP(r, h.cfg.TrustProxyHeaders)
 		if q, err := h.store.GetGuestQuota(id.GuestID, clientIP, h.now()); err == nil {
 			resp.GuestQuota = q
@@ -673,16 +723,18 @@ func (h *Handlers) handleWeChatCallback(w http.ResponseWriter, r *http.Request) 
 	state := strings.TrimSpace(r.URL.Query().Get("state"))
 	stateData, err := VerifyOAuthStateFull(state, h.secret, h.now())
 	if err != nil {
-		writeAuthError(w, http.StatusBadRequest, "无效或已过期的微信登录 state", "INVALID_STATE")
+		redirectWeChatCallbackError(w, r, "/", "INVALID_STATE", "无效或已过期的微信登录 state")
 		return
 	}
+	returnTo := SanitizeReturnTo(stateData.ReturnTo)
+
 	code := strings.TrimSpace(r.URL.Query().Get("code"))
 	if code == "" {
-		writeAuthError(w, http.StatusBadRequest, "缺少微信授权 code", "BAD_REQUEST")
+		redirectWeChatCallbackError(w, r, returnTo, "BAD_REQUEST", "缺少微信授权 code")
 		return
 	}
 	if !h.wechat.WebEnabled() {
-		writeAuthError(w, http.StatusServiceUnavailable, "尚未配置微信开放平台网页应用（WECHAT_WEB_APP_ID）", "")
+		redirectWeChatCallbackError(w, r, returnTo, "WECHAT_NOT_CONFIGURED", "尚未配置微信开放平台网页应用（WECHAT_WEB_APP_ID）")
 		return
 	}
 
@@ -690,44 +742,44 @@ func (h *Handlers) handleWeChatCallback(w http.ResponseWriter, r *http.Request) 
 	if stateData.Action == "bind" {
 		id := IdentityFromContext(r.Context())
 		if !id.Authenticated || id.User == nil || id.User.ID != stateData.BindUserID {
-			writeAuthError(w, http.StatusUnauthorized, "登录状态已失效，请重新登录后再绑定微信", "UNAUTHORIZED")
+			redirectWeChatCallbackError(w, r, returnTo, "UNAUTHORIZED", "登录状态已失效，请重新登录后再绑定微信")
 			return
 		}
 		info, err := h.wechat.ExchangeWebCode(r.Context(), code)
 		if err != nil {
-			writeAuthError(w, http.StatusBadGateway, "微信授权绑定失败: "+err.Error(), "WECHAT_ERROR")
+			redirectWeChatCallbackError(w, r, returnTo, "WECHAT_ERROR", "微信授权绑定失败: "+err.Error())
 			return
 		}
 		if _, err := h.store.BindWeChatWeb(stateData.BindUserID, info.UnionID, info.OpenID, info.Nickname, info.AvatarURL); err != nil {
 			h.emitAudit(r, stateData.BindUserID, stateData.BindUserID, "bind_wechat", "fail", "channel=web reason="+err.Error())
 			switch {
 			case errors.Is(err, ErrWeChatAlreadyBound):
-				writeAuthError(w, http.StatusConflict, "该微信已绑定其他账号", "WECHAT_ALREADY_BOUND")
+				redirectWeChatCallbackError(w, r, returnTo, "WECHAT_ALREADY_BOUND", "该微信已绑定其他账号")
 			case errors.Is(err, ErrUserNotFound):
-				writeAuthError(w, http.StatusNotFound, "用户不存在", "NOT_FOUND")
+				redirectWeChatCallbackError(w, r, returnTo, "NOT_FOUND", "用户不存在")
 			default:
-				writeAuthError(w, http.StatusInternalServerError, "绑定微信失败", "INTERNAL_ERROR")
+				redirectWeChatCallbackError(w, r, returnTo, "INTERNAL_ERROR", "绑定微信失败")
 			}
 			return
 		}
 		h.emitAudit(r, stateData.BindUserID, stateData.BindUserID, "bind_wechat", "success", "channel=web")
-		http.Redirect(w, r, SanitizeReturnTo(stateData.ReturnTo), http.StatusFound)
+		redirectWeChatCallbackOK(w, r, returnTo, "wechat_bind")
 		return
 	}
 
 	info, err := h.wechat.ExchangeWebCode(r.Context(), code)
 	if err != nil {
-		writeAuthError(w, http.StatusBadGateway, "微信授权登录失败: "+err.Error(), "WECHAT_ERROR")
+		redirectWeChatCallbackError(w, r, returnTo, "WECHAT_ERROR", "微信授权登录失败: "+err.Error())
 		return
 	}
 
 	user, created, err := h.store.UpsertWeChatWebUser(info.UnionID, info.OpenID, info.Nickname, info.AvatarURL)
 	if err != nil {
-		writeAuthError(w, http.StatusInternalServerError, "保存微信用户失败", "INTERNAL_ERROR")
+		redirectWeChatCallbackError(w, r, returnTo, "INTERNAL_ERROR", "保存微信用户失败")
 		return
 	}
 	if user.Status != StatusActive {
-		writeAuthError(w, http.StatusForbidden, "账号已被停用", "FORBIDDEN")
+		redirectWeChatCallbackError(w, r, returnTo, AuthErrorUserBanned, "账号已被封禁，无法登录")
 		return
 	}
 
@@ -750,11 +802,45 @@ func (h *Handlers) handleWeChatCallback(w http.ResponseWriter, r *http.Request) 
 		extractClientIP(r, h.cfg.TrustProxyHeaders),
 	)
 	if err != nil {
-		writeAuthError(w, http.StatusInternalServerError, "创建会话失败", "INTERNAL_ERROR")
+		redirectWeChatCallbackError(w, r, returnTo, "INTERNAL_ERROR", "创建会话失败")
 		return
 	}
 	h.setSessionCookie(w, rawToken, expiresAt)
-	http.Redirect(w, r, SanitizeReturnTo(stateData.ReturnTo), http.StatusFound)
+	redirectWeChatCallbackOK(w, r, returnTo, "wechat_login")
+}
+
+func buildCallbackRedirectURL(returnTo string, extra map[string]string) string {
+	safe := SanitizeReturnTo(returnTo)
+	u, err := url.Parse(safe)
+	if err != nil || u.Scheme != "" || u.Host != "" || !strings.HasPrefix(u.Path, "/") || strings.HasPrefix(u.Path, "//") {
+		u = &url.URL{Path: "/"}
+	}
+	q := u.Query()
+	for k, v := range extra {
+		if strings.TrimSpace(v) != "" {
+			q.Set(k, v)
+		}
+	}
+	u.RawQuery = q.Encode()
+	return u.String()
+}
+
+func redirectWeChatCallbackError(w http.ResponseWriter, r *http.Request, returnTo, code, msg string) {
+	if strings.TrimSpace(code) == "" {
+		code = "WECHAT_ERROR"
+	}
+	target := buildCallbackRedirectURL(returnTo, map[string]string{
+		"auth_error": code,
+		"auth_msg":   msg,
+	})
+	http.Redirect(w, r, target, http.StatusFound)
+}
+
+func redirectWeChatCallbackOK(w http.ResponseWriter, r *http.Request, returnTo, okType string) {
+	target := buildCallbackRedirectURL(returnTo, map[string]string{
+		"auth_ok": okType,
+	})
+	http.Redirect(w, r, target, http.StatusFound)
 }
 
 type wechatMPReq struct {
@@ -1030,13 +1116,17 @@ func (h *Handlers) handleWeChatBindQR(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handlers) handleWeChatBindMiniprogram(w http.ResponseWriter, r *http.Request) {
+	if AuthErrorFromContext(r.Context()) == AuthErrorUserBanned {
+		writeAuthError(w, http.StatusForbidden, "账号已被封禁，无法继续操作", AuthErrorUserBanned)
+		return
+	}
 	id := IdentityFromContext(r.Context())
 	if !id.Authenticated || id.User == nil {
 		writeAuthError(w, http.StatusUnauthorized, "请先登录", "UNAUTHORIZED")
 		return
 	}
 	if !h.wechat.MPEnabled() {
-		writeAuthError(w, http.StatusServiceUnavailable, "尚未配置微信小程序（WECHAT_MP_APP_ID）", "")
+		writeAuthError(w, http.StatusServiceUnavailable, "尚未配置微信小程序（WECHAT_MP_APP_ID）", "WECHAT_NOT_CONFIGURED")
 		return
 	}
 	var req struct {
@@ -1063,7 +1153,9 @@ func (h *Handlers) handleWeChatBindMiniprogram(w http.ResponseWriter, r *http.Re
 		h.emitAudit(r, id.User.ID, id.User.ID, "bind_wechat", "fail", "channel=miniprogram reason="+err.Error())
 		switch {
 		case errors.Is(err, ErrWeChatAlreadyBound):
-			writeAuthError(w, http.StatusConflict, "该微信已绑定其他账号", "WECHAT_ALREADY_BOUND")
+			writeAuthError(w, http.StatusConflict, "该微信已绑定其他账号，请先在原账号解绑或直接用邮箱登录", "WECHAT_ALREADY_BOUND")
+		case errors.Is(err, ErrAccountWeChatBound):
+			writeAuthError(w, http.StatusConflict, "当前账号已绑定其他微信，请先解绑后再试", "WECHAT_ALREADY_BOUND")
 		case errors.Is(err, ErrUserNotFound):
 			writeAuthError(w, http.StatusNotFound, "用户不存在", "NOT_FOUND")
 		default:

@@ -160,3 +160,30 @@ func TestWorkerRegistryConcurrentAccess(t *testing.T) {
 		t.Fatalf("unexpected concurrent final snapshot: %+v", snap)
 	}
 }
+
+func TestWorkerRegistryListWorkersAndClaims(t *testing.T) {
+	reg := NewWorkerRegistry()
+	t0 := time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC)
+	window := 60 * time.Second
+
+	reg.Touch("gpu-old", t0)
+	reg.Touch("gpu-old", t0.Add(10*time.Second))
+	reg.RecordClaim("gpu-active-a", t0.Add(20*time.Second))
+	reg.RecordClaim("gpu-active-a", t0.Add(50*time.Second))
+	reg.RecordClaim("gpu-active-b", t0.Add(60*time.Second))
+
+	// At t0+80s: gpu-old is offline (lastSeen=t0+10s, 70s ago); gpu-active-b (20s ago) & gpu-active-a (30s ago) are online
+	list := reg.ListWorkers(t0.Add(80*time.Second), window)
+	if len(list) != 3 {
+		t.Fatalf("expected 3 workers, got %d: %+v", len(list), list)
+	}
+	if list[0].WorkerID != "gpu-active-b" || !list[0].Online || list[0].JobsClaimed != 1 || list[0].UptimeSec != 20 || list[0].LastSeenSec != 20 {
+		t.Fatalf("unexpected list[0]: %+v", list[0])
+	}
+	if list[1].WorkerID != "gpu-active-a" || !list[1].Online || list[1].JobsClaimed != 2 || list[1].UptimeSec != 60 || list[1].LastSeenSec != 30 {
+		t.Fatalf("unexpected list[1]: %+v", list[1])
+	}
+	if list[2].WorkerID != "gpu-old" || list[2].Online || list[2].JobsClaimed != 0 || list[2].UptimeSec != 10 || list[2].LastSeenSec != 70 {
+		t.Fatalf("unexpected list[2]: %+v", list[2])
+	}
+}

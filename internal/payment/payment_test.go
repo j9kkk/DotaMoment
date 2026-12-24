@@ -424,3 +424,128 @@ func TestConfigFromEnvDefaults(t *testing.T) {
 		t.Fatalf("default base url = %q", cfg.WeChatBaseURL)
 	}
 }
+
+func TestCancelOrderStateMachineAndPermissions(t *testing.T) {
+	db := openTestSQLite(t)
+	store, err := NewStore(db)
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	cfg := Config{Provider: ProviderSandbox}
+	gw, err := NewGateway(cfg)
+	if err != nil {
+		t.Fatalf("NewGateway: %v", err)
+	}
+	fulfiller := newMockFulfiller(t, db)
+	svc := NewService(store, gw, defaultMockCatalog(), fulfiller, cfg)
+	h := NewHandlers(svc, headerIdentityProvider{})
+	mux := http.NewServeMux()
+	h.Register(mux)
+
+	alice := CallerInfo{UserID: "u_alice", Role: RoleUser, Authenticated: true}
+	ordPending, err := svc.CreateOrder(context.Background(), alice, "credits_50", ChannelSandbox)
+	if err != nil {
+		t.Fatalf("CreateOrder pending: %v", err)
+	}
+	ordPaid, err := svc.CreateOrder(context.Background(), alice, "credits_50", ChannelSandbox)
+	if err != nil {
+		t.Fatalf("CreateOrder paid: %v", err)
+	}
+	if _, err := svc.SandboxPay(context.Background(), alice, ordPaid.OrderNo); err != nil {
+		t.Fatalf("SandboxPay: %v", err)
+	}
+	ordRefunded, err := svc.CreateOrder(context.Background(), alice, "credits_50", ChannelSandbox)
+	if err != nil {
+		t.Fatalf("CreateOrder refunded: %v", err)
+	}
+	if _, err := svc.SandboxPay(context.Background(), alice, ordRefunded.OrderNo); err != nil {
+		t.Fatalf("SandboxPay refunded: %v", err)
+	}
+	if _, err := svc.RefundOrder(context.Background(), ordRefunded.OrderNo, "u_admin", "测试退款"); err != nil {
+		t.Fatalf("RefundOrder: %v", err)
+	}
+	ordAdminCancel, err := svc.CreateOrder(context.Background(), alice, "credits_50", ChannelSandbox)
+	if err != nil {
+		t.Fatalf("CreateOrder admin cancel: %v", err)
+	}
+
+	// 1. 未登录 -> 401
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/billing/orders/"+ordPending.OrderNo+"/cancel", nil))
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("unauth cancel status=%d, want 401", rec.Code)
+	}
+
+	// 2. 非归属用户 -> 403
+	req := httptest.NewRequest(http.MethodPost, "/api/billing/orders/"+ordPending.OrderNo+"/cancel", nil)
+	req.Header.Set("X-Test-User", "u_bob")
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("other user cancel status=%d, want 403", rec.Code)
+	}
+
+	// 3. 归属用户取消 pending -> 200 closed
+	req = httptest.NewRequest(http.MethodPost, "/api/billing/orders/"+ordPending.OrderNo+"/cancel", nil)
+	req.Header.Set("X-Test-User", "u_alice")
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("owner cancel status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var cancelResp struct {
+		OK    bool  `json:"ok"`
+		Order Order `json:"order"`
+	}
+	_ = json.Unmarshal(rec.Body.Bytes(), &cancelResp)
+	if !cancelResp.OK || cancelResp.Order.Status != StatusClosed {
+		t.Fatalf("unexpected cancel resp: %+v", cancelResp)
+	}
+
+	// 4. 对已 closed 订单再次取消 -> 200 幂等返回
+	req = httptest.NewRequest(http.MethodPost, "/api/billing/orders/"+ordPending.OrderNo+"/cancel", nil)
+	req.Header.Set("X-Test-User", "u_alice")
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("idempotent closed cancel status=%d, want 200", rec.Code)
+	}
+
+	// 5. 管理员可代取消任意用户 pending 订单 -> 200 closed
+	req = httptest.NewRequest(http.MethodPost, "/api/billing/orders/"+ordAdminCancel.OrderNo+"/cancel", nil)
+	req.Header.Set("X-Test-User", "u_admin")
+	req.Header.Set("X-Test-Role", RoleAdmin)
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("admin cancel status=%d, want 200", rec.Code)
+	}
+
+	// 6. 已 paid 订单取消 -> 409 ORDER_ALREADY_PAID
+	req = httptest.NewRequest(http.MethodPost, "/api/billing/orders/"+ordPaid.OrderNo+"/cancel", nil)
+	req.Header.Set("X-Test-User", "u_alice")
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("paid cancel status=%d, want 409", rec.Code)
+	}
+	var apiErr APIError
+	_ = json.Unmarshal(rec.Body.Bytes(), &apiErr)
+	if apiErr.Code != "ORDER_ALREADY_PAID" {
+		t.Fatalf("paid cancel code=%q, want ORDER_ALREADY_PAID", apiErr.Code)
+	}
+
+	// 7. 已 refunded 订单取消 -> 409 ORDER_ALREADY_REFUNDED
+	req = httptest.NewRequest(http.MethodPost, "/api/billing/orders/"+ordRefunded.OrderNo+"/cancel", nil)
+	req.Header.Set("X-Test-User", "u_alice")
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("refunded cancel status=%d, want 409", rec.Code)
+	}
+	apiErr = APIError{}
+	_ = json.Unmarshal(rec.Body.Bytes(), &apiErr)
+	if apiErr.Code != "ORDER_ALREADY_REFUNDED" {
+		t.Fatalf("refunded cancel code=%q, want ORDER_ALREADY_REFUNDED", apiErr.Code)
+	}
+}

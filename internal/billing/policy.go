@@ -3,6 +3,7 @@ package billing
 
 import (
 	"fmt"
+	"math"
 	"net/http"
 	"os"
 	"strconv"
@@ -46,6 +47,9 @@ const (
 	ClipSourceCustom  = "custom"
 	ClipSourcePreview = "preview"
 
+	// PreviewDurationGraceSec 是预览选片允许超出对局时长的宽限秒数（与高光分析结束缓冲一致）。
+	PreviewDurationGraceSec = 30.0
+
 	defaultBaseRenderCredits      = 10
 	defaultMasterReuseCredits     = 3
 	defaultPremiumTemplateCredits = 2
@@ -60,6 +64,73 @@ const (
 
 	subRollingCycle = 30 * 24 * time.Hour
 )
+
+// ClipTimeRange 描述单段自定义/预览片段的时间边界（游戏内秒数）。
+type ClipTimeRange struct {
+	StartSec float64 `json:"start_sec"`
+	EndSec   float64 `json:"end_sec"`
+}
+
+// MatchPreviewMeta 描述有效对局高光预览缓存的校验元数据（供估价与下单共享）。
+type MatchPreviewMeta struct {
+	Valid            bool
+	MatchDurationSec float64
+}
+
+// ResolveEffectiveClipSource 是 /api/billing/estimate 与 POST /api/jobs、/api/jobs/batch
+// 共享的 clip_source 服务端防伪造与边界校验内核：
+//   - 无自定义片段时返回 ""；
+//   - 非 "preview" 时原样返回；
+//   - clip_source == "preview" 时，要求 matchID/steam32ID 合法、命中有效预览缓存，
+//     且全部片段满足有限数字、0 <= StartSec < EndSec，并在 MatchDurationSec > 0 时满足 EndSec <= MatchDurationSec + 30.0；
+//     任意条件不满足均降级为 "custom"。
+//
+// 当 lookup 与 legacyHasPreview 均为 nil（仅独立单测未注入存储依赖）时，保持兼容直通 "preview"（仍校验片段时间边界）。
+func ResolveEffectiveClipSource(
+	matchID, steam32ID int64,
+	clipSource string,
+	clips []ClipTimeRange,
+	lookup func(matchID, steam32ID int64) (MatchPreviewMeta, bool),
+	legacyHasPreview func(matchID, steam32ID int64) bool,
+) string {
+	if len(clips) == 0 {
+		return ""
+	}
+	cs := strings.TrimSpace(clipSource)
+	if cs != ClipSourcePreview {
+		return cs
+	}
+
+	var maxDur float64
+	if lookup != nil {
+		if matchID <= 0 || steam32ID <= 0 {
+			return ClipSourceCustom
+		}
+		meta, ok := lookup(matchID, steam32ID)
+		if !ok || !meta.Valid {
+			return ClipSourceCustom
+		}
+		maxDur = meta.MatchDurationSec
+	} else if legacyHasPreview != nil {
+		if matchID <= 0 || steam32ID <= 0 || !legacyHasPreview(matchID, steam32ID) {
+			return ClipSourceCustom
+		}
+	}
+
+	for _, c := range clips {
+		if math.IsNaN(c.StartSec) || math.IsInf(c.StartSec, 0) ||
+			math.IsNaN(c.EndSec) || math.IsInf(c.EndSec, 0) {
+			return ClipSourceCustom
+		}
+		if c.StartSec < 0 || c.StartSec >= c.EndSec {
+			return ClipSourceCustom
+		}
+		if maxDur > 0 && c.EndSec > maxDur+PreviewDurationGraceSec {
+			return ClipSourceCustom
+		}
+	}
+	return ClipSourcePreview
+}
 
 // APIError 表示前后端统一的错误响应体（见 phase2-spec §2.5.1）。
 type APIError struct {
@@ -261,6 +332,23 @@ type CostBreakdownItem struct {
 	Credits int    `json:"credits"`
 }
 
+// QueueEstimate 是提交前（/api/billing/estimate、/api/jobs/batch/estimate、/api/queue/status）的实时排队与等待时间预估。
+type QueueEstimate struct {
+	LoadLevel         string `json:"load_level"` // "idle" | "normal" | "busy" | "offline"
+	QueueDepth        int    `json:"queue_depth"`
+	RenderingCount    int    `json:"rendering_count"`
+	AnalyzingCount    int    `json:"analyzing_count"`
+	ActiveWorkers     int    `json:"active_workers"`
+	WorkerOnline      bool   `json:"worker_online"`
+	AheadTotal        int    `json:"ahead_total"`
+	ETAStartSec       int    `json:"eta_start_sec"`
+	ETADoneSec        int    `json:"eta_done_sec"`
+	VIPEtaDoneSec     int    `json:"vip_eta_done_sec,omitempty"`
+	IsMasterReuse     bool   `json:"is_master_reuse"`
+	AvgColdRenderSec  int    `json:"avg_cold_render_sec"`
+	AvgReuseRenderSec int    `json:"avg_reuse_render_sec"`
+}
+
 // PolicyDecision 是服务端权威权益裁决结果（见 phase2-spec §2.2.4）。
 type PolicyDecision struct {
 	Allowed            bool                `json:"allowed"`
@@ -278,6 +366,7 @@ type PolicyDecision struct {
 	Breakdown          []CostBreakdownItem `json:"breakdown"`
 	AvailableCredits   int                 `json:"available_credits"`
 	SubQuotaRemaining  int                 `json:"sub_quota_remaining"`
+	QueueEstimate      *QueueEstimate      `json:"queue_estimate,omitempty"`
 }
 
 // PolicyEngine 负责商品目录查询与服务端权益裁决。

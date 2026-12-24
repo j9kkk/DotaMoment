@@ -8,6 +8,7 @@ import type {
   PresetsListResponse,
   PreviewRequest,
   PreviewResponse,
+  PreviewStatusResponse,
   PublishKitResponse,
   UpdateWatchRequest,
   WatchAlertsResponse,
@@ -29,6 +30,17 @@ export function previewMatch(
       body: JSON.stringify(req),
       signal,
     },
+  );
+}
+
+export function getPreviewStatus(
+  matchId: number,
+  steam32Id: number,
+  signal?: AbortSignal,
+): Promise<PreviewStatusResponse> {
+  return apiRequest<PreviewStatusResponse>(
+    `/api/matches/${encodeURIComponent(String(matchId))}/preview/status?steam32_id=${encodeURIComponent(String(steam32Id))}`,
+    { signal },
   );
 }
 

@@ -83,6 +83,15 @@ export function AuthModal() {
   const [emailInitPassword, setEmailInitPassword] = useState('');
   const [curPassword, setCurPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
+  const [confirmNewPassword, setConfirmNewPassword] = useState('');
+  const [confirmingUnbindWechat, setConfirmingUnbindWechat] = useState(false);
+  const dirtyFieldsRef = useRef({
+    steam: false,
+    phone: false,
+    nickname: false,
+    email: false,
+  });
+  const lastUserIdRef = useRef<string | null>(null);
 
   // 注销账号危险操作状态
   const [deleteExpanded, setDeleteExpanded] = useState(false);
@@ -133,9 +142,13 @@ export function AuthModal() {
       setEmailInitPassword('');
       setCurPassword('');
       setNewPassword('');
+      setConfirmNewPassword('');
+      setConfirmingUnbindWechat(false);
       setDeleteExpanded(false);
       setDeletePassword('');
       setDeleteConfirm('');
+      dirtyFieldsRef.current = { steam: false, phone: false, nickname: false, email: false };
+      lastUserIdRef.current = null;
     } else {
       if (authModalTab === 'register') {
         setGuestMode('register');
@@ -158,11 +171,35 @@ export function AuthModal() {
   }, [authModalOpen, authModalTab, auth.authenticated]);
 
   useEffect(() => {
+    if (!authModalOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !submitting) {
+        closeAuthModal();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [authModalOpen, submitting, closeAuthModal]);
+
+  useEffect(() => {
     if (!authModalOpen || !auth.authenticated || !auth.user) return;
-    setSteamInput(auth.user.steam32_id > 0 ? String(auth.user.steam32_id) : '');
-    setPhoneInput(auth.user.phone || '');
-    setProfileNickname(auth.user.nickname || '');
-    setBindEmailInput(auth.user.email || '');
+    const switchedUser = lastUserIdRef.current !== auth.user.user_id;
+    if (switchedUser) {
+      lastUserIdRef.current = auth.user.user_id;
+      dirtyFieldsRef.current = { steam: false, phone: false, nickname: false, email: false };
+    }
+    if (switchedUser || !dirtyFieldsRef.current.steam) {
+      setSteamInput(auth.user.steam32_id > 0 ? String(auth.user.steam32_id) : '');
+    }
+    if (switchedUser || !dirtyFieldsRef.current.phone) {
+      setPhoneInput(auth.user.phone || '');
+    }
+    if (switchedUser || !dirtyFieldsRef.current.nickname) {
+      setProfileNickname(auth.user.nickname || '');
+    }
+    if (switchedUser || !dirtyFieldsRef.current.email) {
+      setBindEmailInput(auth.user.email || '');
+    }
   }, [authModalOpen, auth.authenticated, auth.user]);
 
   const loadSessions = useCallback(async () => {
@@ -215,7 +252,15 @@ export function AuthModal() {
           : '验证码已发送，请查收邮件（10 分钟内有效）。',
       );
     } catch (e) {
-      setError(e instanceof ApiError ? e.message : '发送验证码失败');
+      if (e instanceof ApiError) {
+        const retryHint =
+          e.retryAfterSec && !e.message.includes(String(e.retryAfterSec))
+            ? `（请在 ${e.retryAfterSec} 秒后重试）`
+            : '';
+        setError(`${e.message}${retryHint}`);
+      } else {
+        setError('发送验证码失败');
+      }
     } finally {
       setSendingCode(false);
     }
@@ -235,7 +280,15 @@ export function AuthModal() {
       await refreshAuth();
       closeAuthModal();
     } catch (e) {
-      setError(e instanceof ApiError ? e.message : '邮箱登录失败');
+      if (e instanceof ApiError) {
+        const retryHint =
+          e.retryAfterSec && !e.message.includes(String(e.retryAfterSec))
+            ? `（请在 ${e.retryAfterSec} 秒后重试）`
+            : '';
+        setError(`${e.message}${retryHint}`);
+      } else {
+        setError('邮箱登录失败');
+      }
     } finally {
       setSubmitting(false);
     }
@@ -368,6 +421,7 @@ export function AuthModal() {
     setSubmitting(true);
     try {
       await unbindWeChat();
+      setConfirmingUnbindWechat(false);
       await refreshAuth();
       setMessage('已解绑微信账号');
     } catch (e) {
@@ -418,7 +472,11 @@ export function AuthModal() {
       await updateSteam32(num);
       if (num > 0) {
         safeLocalStorageSet(STORAGE_STEAM_KEY, String(num));
+      } else {
+        safeLocalStorageRemove(STORAGE_STEAM_KEY);
       }
+      dirtyFieldsRef.current.steam = false;
+      setSteamInput(num > 0 ? String(num) : '');
       await refreshAuth();
       setMessage(num > 0 ? `已绑定 Steam32 #${num}` : '已解绑 Steam32');
     } catch (e) {
@@ -435,8 +493,9 @@ export function AuthModal() {
     setSubmitting(true);
     try {
       const res = await updatePhone(phoneInput.trim());
-      await refreshAuth();
+      dirtyFieldsRef.current.phone = false;
       setPhoneInput(res.phone || '');
+      await refreshAuth();
       setMessage(res.phone ? `已绑定手机号 ${res.phone}` : '已解绑手机号');
     } catch (e) {
       setError(e instanceof ApiError ? e.message : '保存手机号失败');
@@ -457,6 +516,7 @@ export function AuthModal() {
     setSubmitting(true);
     try {
       const res = await updateProfile({ nickname: cleanNick });
+      dirtyFieldsRef.current.nickname = false;
       setProfileNickname(res.user.nickname);
       await refreshAuth();
       setMessage(`昵称已更新为「${res.user.nickname}」`);
@@ -492,6 +552,8 @@ export function AuthModal() {
       setEmailCurPassword('');
       setEmailInitPassword('');
       setSandboxNotice(null);
+      dirtyFieldsRef.current.email = false;
+      setBindEmailInput(res.email || cleanEmail);
       await refreshAuth();
       setMessage(`主邮箱已更新为 ${res.email}`);
     } catch (e) {
@@ -507,6 +569,10 @@ export function AuthModal() {
       setError('新密码至少需要 8 位字符');
       return;
     }
+    if (newPassword !== confirmNewPassword) {
+      setError('两次输入的新密码不一致');
+      return;
+    }
     setError('');
     setMessage('');
     setSubmitting(true);
@@ -517,6 +583,7 @@ export function AuthModal() {
       });
       setCurPassword('');
       setNewPassword('');
+      setConfirmNewPassword('');
       await refreshAuth();
       setMessage(auth.user?.has_password ? '登录密码已修改，其他设备已下线' : '登录密码已设置');
     } catch (e) {
@@ -822,7 +889,7 @@ export function AuthModal() {
                     </button>
                   </div>
                 </div>
-                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+                <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
                   <div>
                     <label htmlFor="auth-reg-password">设置密码（至少 8 位）</label>
                     <input
@@ -848,7 +915,7 @@ export function AuthModal() {
                     />
                   </div>
                 </div>
-                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+                <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
                   <div>
                     <label htmlFor="auth-reg-nickname">昵称（可选）</label>
                     <input
@@ -921,7 +988,7 @@ export function AuthModal() {
                     </button>
                   </div>
                 </div>
-                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+                <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
                   <div>
                     <label htmlFor="auth-reset-password">新密码（至少 8 位）</label>
                     <input
@@ -999,7 +1066,7 @@ export function AuthModal() {
                     placeholder="如 刀塔老哥"
                   />
                 </div>
-                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+                <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
                   <div>
                     <label htmlFor="dev-role">角色</label>
                     <select
@@ -1077,7 +1144,10 @@ export function AuthModal() {
                       id="bind-steam32"
                       inputMode="numeric"
                       value={steamInput}
-                      onChange={(e) => setSteamInput(e.target.value)}
+                      onChange={(e) => {
+                        dirtyFieldsRef.current.steam = true;
+                        setSteamInput(e.target.value);
+                      }}
                       placeholder="例如 170896543（留空或填 0 解绑）"
                     />
                     <button type="submit" className="sm" disabled={submitting}>
@@ -1094,7 +1164,10 @@ export function AuthModal() {
                       id="bind-phone"
                       type="tel"
                       value={phoneInput}
-                      onChange={(e) => setPhoneInput(e.target.value)}
+                      onChange={(e) => {
+                        dirtyFieldsRef.current.phone = true;
+                        setPhoneInput(e.target.value);
+                      }}
                       placeholder="11 位手机号或 +国际区号（留空解绑）"
                     />
                     <button type="submit" className="sm" disabled={submitting}>
@@ -1119,16 +1192,45 @@ export function AuthModal() {
                   <div className="field-help">
                     绑定微信后可使用微信扫码快捷登录，并在小程序与 Web 端互通资产。
                   </div>
-                  <div style={{ display: 'flex', gap: 8 }}>
+                  <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
                     {auth.user?.wechat_bound ? (
-                      <button
-                        type="button"
-                        className="secondary sm"
-                        disabled={submitting}
-                        onClick={() => void handleUnbindWeChat()}
-                      >
-                        解绑微信
-                      </button>
+                      !confirmingUnbindWechat ? (
+                        <button
+                          type="button"
+                          className="secondary sm"
+                          disabled={submitting}
+                          onClick={() => setConfirmingUnbindWechat(true)}
+                        >
+                          解绑微信
+                        </button>
+                      ) : (
+                        <div
+                          className="flex w-full flex-wrap items-center justify-between gap-2 rounded-lg border border-[#ef5350]/35 bg-[#ef5350]/10 px-3 py-2 text-xs text-[#ffb3b1]"
+                          data-testid="confirm-unbind-wechat-box"
+                        >
+                          <span>确认解绑微信账号？解绑后将无法使用微信扫码登录。</span>
+                          <div className="flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              className="secondary sm"
+                              disabled={submitting}
+                              onClick={() => setConfirmingUnbindWechat(false)}
+                            >
+                              返回
+                            </button>
+                            <button
+                              type="button"
+                              className="sm"
+                              style={{ background: 'var(--bad, #dc2626)', color: '#fff' }}
+                              disabled={submitting}
+                              data-testid="confirm-unbind-wechat-btn"
+                              onClick={() => void handleUnbindWeChat()}
+                            >
+                              {submitting ? '解绑中…' : '确认解绑'}
+                            </button>
+                          </div>
+                        </div>
+                      )
                     ) : (
                       <button
                         type="button"
@@ -1157,7 +1259,10 @@ export function AuthModal() {
                         id="me-profile-nickname"
                         maxLength={40}
                         value={profileNickname}
-                        onChange={(e) => setProfileNickname(e.target.value)}
+                        onChange={(e) => {
+                          dirtyFieldsRef.current.nickname = true;
+                          setProfileNickname(e.target.value);
+                        }}
                         placeholder="输入展示昵称（最多 40 字）"
                         required
                       />
@@ -1176,7 +1281,10 @@ export function AuthModal() {
                       id="me-email-input"
                       type="email"
                       value={bindEmailInput}
-                      onChange={(e) => setBindEmailInput(e.target.value)}
+                      onChange={(e) => {
+                        dirtyFieldsRef.current.email = true;
+                        setBindEmailInput(e.target.value);
+                      }}
                       placeholder="you@example.com"
                       required
                     />
@@ -1255,16 +1363,29 @@ export function AuthModal() {
                       />
                     </div>
                   )}
-                  <div>
-                    <label htmlFor="me-new-password">新密码（至少 8 位）</label>
-                    <input
-                      id="me-new-password"
-                      type="password"
-                      value={newPassword}
-                      onChange={(e) => setNewPassword(e.target.value)}
-                      placeholder="至少 8 位字符"
-                      required
-                    />
+                  <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                    <div>
+                      <label htmlFor="me-new-password">新密码（至少 8 位）</label>
+                      <input
+                        id="me-new-password"
+                        type="password"
+                        value={newPassword}
+                        onChange={(e) => setNewPassword(e.target.value)}
+                        placeholder="至少 8 位字符"
+                        required
+                      />
+                    </div>
+                    <div>
+                      <label htmlFor="me-confirm-new-password">确认新密码</label>
+                      <input
+                        id="me-confirm-new-password"
+                        type="password"
+                        value={confirmNewPassword}
+                        onChange={(e) => setConfirmNewPassword(e.target.value)}
+                        placeholder="再次输入新密码"
+                        required
+                      />
+                    </div>
                   </div>
                   <button type="submit" className="sm" disabled={submitting}>
                     {auth.user?.has_password ? '更新密码' : '设置密码'}

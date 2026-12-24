@@ -44,14 +44,15 @@ type BatchEstimateItem struct {
 
 // BatchEstimateResponse 是 POST /api/jobs/batch/estimate 的冻结响应结构。
 type BatchEstimateResponse struct {
-	Allowed           bool                `json:"allowed"`
-	DenialCode        string              `json:"denial_code"`
-	DenialMessage     string              `json:"denial_message"`
-	TotalCostCredits  int                 `json:"total_cost_credits"`
-	AvailableCredits  int                 `json:"available_credits"`
-	SubQuotaUsed      int                 `json:"sub_quota_used"`
-	SubQuotaRemaining int                 `json:"sub_quota_remaining"`
-	Items             []BatchEstimateItem `json:"items"`
+	Allowed           bool                   `json:"allowed"`
+	DenialCode        string                 `json:"denial_code"`
+	DenialMessage     string                 `json:"denial_message"`
+	TotalCostCredits  int                    `json:"total_cost_credits"`
+	AvailableCredits  int                    `json:"available_credits"`
+	SubQuotaUsed      int                    `json:"sub_quota_used"`
+	SubQuotaRemaining int                    `json:"sub_quota_remaining"`
+	Items             []BatchEstimateItem    `json:"items"`
+	QueueEstimate     *billing.QueueEstimate `json:"queue_estimate,omitempty"`
 }
 
 type simulatedBatchItem struct {
@@ -352,6 +353,12 @@ func (s *Server) handleEstimateBatch(w http.ResponseWriter, r *http.Request) {
 	if sim.allowed {
 		totalCost = sim.totalCostCredits
 	}
+	var queueEst *billing.QueueEstimate
+	if calc := s.etaCalc(); calc != nil && len(sim.items) > 0 {
+		prio := sim.items[0].decision.Priority
+		hasMaster := req.MatchID > 0 && req.Steam32ID > 0 && s.Store.HasMasterTape(req.MatchID, req.Steam32ID)
+		queueEst = calc.EstimateBeforeSubmit(prio, req.MatchID, req.Steam32ID, tplIDs, hasMaster, s.Workers, s.workerOfflineWindow(), s.ReadyRequireWorker)
+	}
 	writeJSON(w, http.StatusOK, BatchEstimateResponse{
 		Allowed:           sim.allowed,
 		DenialCode:        sim.denialCode,
@@ -361,10 +368,18 @@ func (s *Server) handleEstimateBatch(w http.ResponseWriter, r *http.Request) {
 		SubQuotaUsed:      sim.subQuotaUsed,
 		SubQuotaRemaining: sim.subQuotaRemaining,
 		Items:             respItems,
+		QueueEstimate:     queueEst,
 	})
 }
 
 func (s *Server) handleCreateBatch(w http.ResponseWriter, r *http.Request) {
+	if auth.AuthErrorFromContext(r.Context()) == auth.AuthErrorUserBanned {
+		writeJSON(w, http.StatusForbidden, map[string]string{
+			"code":  auth.AuthErrorUserBanned,
+			"error": "账号已被封禁，无法继续操作",
+		})
+		return
+	}
 	var req batchCreateJobReq
 	if err := json.NewDecoder(io.LimitReader(r.Body, maxBatchBodyBytes)).Decode(&req); err != nil {
 		writeErr(w, http.StatusBadRequest, "请求体不是合法 JSON")
@@ -655,14 +670,13 @@ func buildBatchJobRespItem(job *Job, reused bool, authEnabled bool) map[string]a
 	return item
 }
 
-// analyzeBatch 占用单次 analyzeSlots，对批量新建任务共享一次 .dem 下载与解析（或复用有效非空预览缓存）。
+// analyzeBatch 对批量新建任务共享一次 .dem 下载与解析（或复用有效非空预览缓存）。
+// 预览缓存命中跳过信号量；下载走 downloadSlots；仅回放解析占用单次 analyzeSlots。
 // 逐个子任务独立容错：某个子任务返回 ErrNotAnalyzing 时不影响兄弟任务继续推进。
 func (s *Server) analyzeBatch(jobIDs []string, matchID, steam32ID int64, opts *RenderOptions, force bool) {
 	if len(jobIDs) == 0 {
 		return
 	}
-	s.analyzeSlots <- struct{}{}
-	defer func() { <-s.analyzeSlots }()
 
 	activeIDs := make([]string, len(jobIDs))
 	copy(activeIDs, jobIDs)
@@ -680,10 +694,10 @@ func (s *Server) analyzeBatch(jobIDs []string, matchID, steam32ID int64, opts *R
 		}
 	}
 
-	setStageAll := func(stage string, progress int) bool {
+	setStageAll := func(stage string, progress int, detail string) bool {
 		next := make([]string, 0, len(activeIDs))
 		for _, jid := range activeIDs {
-			if err := s.Store.SetStage(jid, stage, progress); err != nil {
+			if err := s.Store.SetStageWithDetail(jid, stage, progress, detail); err != nil {
 				if errors.Is(err, ErrNotAnalyzing) {
 					s.logger().Warn("batch job left analyzing state, skipping sibling", "job_id", jid, "stage", stage)
 					continue
@@ -702,7 +716,7 @@ func (s *Server) analyzeBatch(jobIDs []string, matchID, steam32ID int64, opts *R
 		usedPreviewCache bool
 	)
 
-	// 预览缓存直通加速（仅自动检测模式且非 force，且本地 .dem 完整）
+	// 预览缓存直通加速（无需竞争 downloadSlots / analyzeSlots）
 	if !force && (opts == nil || len(opts.CustomClips) == 0) {
 		if prev, perr := s.Store.GetValidPreview(matchID, steam32ID, time.Now()); perr == nil && prev != nil && prev.Highlights != nil {
 			candDem := prev.ReplayPath
@@ -723,10 +737,14 @@ func (s *Server) analyzeBatch(jobIDs []string, matchID, steam32ID int64, opts *R
 	}
 
 	if !usedPreviewCache {
-		if !setStageAll("fetching_replay", 5) {
+		if !setStageAll("fetching_replay", 3, "准备拉取官方回放") {
 			return
 		}
-		replayURL, fetchedPath, size, err := replay.FetchReplay(s.OpenDota, matchID, s.Store.ReplayDir())
+		replayURL, fetchedPath, size, err := s.fetchReplayDedup(matchID, func(stage string, subPct int, detail string) {
+			for _, jid := range activeIDs {
+				_ = s.Store.SetStageWithDetail(jid, stage, mapFetchProgressToAnalyzePct(stage, subPct), detail)
+			}
+		})
 		if err != nil {
 			failAll("拉取回放失败: " + err.Error())
 			return
@@ -734,26 +752,47 @@ func (s *Server) analyzeBatch(jobIDs []string, matchID, steam32ID int64, opts *R
 		demPath = fetchedPath
 		s.logger().Info("batch replay ready", "jobs", len(activeIDs), "dem_path", demPath, "size", replay.HumanSize(size))
 
-		if !setStageAll(analyzer.StageParsing, 40) {
+		if len(s.analyzeSlots) >= cap(s.analyzeSlots) {
+			if !setStageAll("analyze_queued", 43, "回放已下载就绪，排队等待解析战斗日志") {
+				return
+			}
+		}
+		s.analyzeSlots <- struct{}{}
+		parsed, parseErr := func() (*analyzer.Highlights, error) {
+			defer func() { <-s.analyzeSlots }()
+			if !setStageAll(analyzer.StageParsing, 45, "正在解析整场战斗日志") {
+				return nil, ErrNotAnalyzing
+			}
+			parseFn := s.parseFile
+			if parseFn == nil {
+				parseFn = analyzer.ParseFile
+			}
+			return parseFn(demPath, analyzer.Options{
+				MatchID:     matchID,
+				Steam32ID:   steam32ID,
+				ReplayURL:   replayURL,
+				CustomClips: customClips,
+				Progress: func(stage string, pct int) {
+					detail := ""
+					switch stage {
+					case analyzer.StageOpening:
+						detail = "正在打开回放文件"
+					case analyzer.StageParsing:
+						detail = fmt.Sprintf("正在逐帧解析战斗日志（%d%%）", pct)
+					case analyzer.StageDetecting:
+						detail = "正在筛选高光时刻并生成镜头计划"
+					}
+					for _, jid := range activeIDs {
+						_ = s.Store.SetStageWithDetail(jid, stage, 45+pct*50/100, detail)
+					}
+				},
+			})
+		}()
+		if errors.Is(parseErr, ErrNotAnalyzing) {
 			return
 		}
-		parseFn := s.parseFile
-		if parseFn == nil {
-			parseFn = analyzer.ParseFile
-		}
-		parsed, err := parseFn(demPath, analyzer.Options{
-			MatchID:     matchID,
-			Steam32ID:   steam32ID,
-			ReplayURL:   replayURL,
-			CustomClips: customClips,
-			Progress: func(stage string, pct int) {
-				for _, jid := range activeIDs {
-					_ = s.Store.SetStage(jid, stage, 40+pct*55/100)
-				}
-			},
-		})
-		if err != nil {
-			failAll("解析回放失败: " + err.Error())
+		if parseErr != nil {
+			failAll("解析回放失败: " + parseErr.Error())
 			return
 		}
 		h = parsed

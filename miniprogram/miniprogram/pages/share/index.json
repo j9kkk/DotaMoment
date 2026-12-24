@@ -1,4 +1,5 @@
 {
   "navigationBarTitleText": "Dota 2 高光时刻",
+  "enablePullDownRefresh": true,
   "backgroundTextStyle": "light"
 }

@@ -39,6 +39,22 @@ type CleanupConfig struct {
 	Interval time.Duration
 }
 
+// OutputsTTLDays 返回成片本地保留天数（0 表示关闭按天过期清理）。
+func (c CleanupConfig) OutputsTTLDays() int {
+	if c.OutputsTTL <= 0 {
+		return 0
+	}
+	return int(math.Round(c.OutputsTTL.Hours() / 24))
+}
+
+// ClipsTTLDays 返回母带本地保留天数（0 表示关闭按天过期清理）。
+func (c CleanupConfig) ClipsTTLDays() int {
+	if c.ClipsTTL <= 0 {
+		return 0
+	}
+	return int(math.Round(c.ClipsTTL.Hours() / 24))
+}
+
 // DefaultCleanupConfig 返回默认清理配置。
 func DefaultCleanupConfig() CleanupConfig {
 	return CleanupConfig{
@@ -90,16 +106,22 @@ type CleanupReport struct {
 
 // Cleaner 定期清理过期回放、母带与成片，并在磁盘空间不足时按 LRU 淘汰非活跃缓存。
 type Cleaner struct {
-	store         *Store
-	cfg           CleanupConfig
-	nowFunc       func() time.Time
-	freeSpaceFunc func(path string) (uint64, error)
-	onLowDisk     func(freeBytes, minFreeBytes uint64)
+	store                *Store
+	cfg                  CleanupConfig
+	nowFunc              func() time.Time
+	freeSpaceFunc        func(path string) (uint64, error)
+	onLowDisk            func(freeBytes, minFreeBytes uint64)
+	skipMarkMediaExpired bool
 }
 
 // SetLowDiskCallback 注册磁盘在清理后仍低于 MinFreeGiB 水位时的回调（如接入 Webhook 告警）。
 func (c *Cleaner) SetLowDiskCallback(fn func(freeBytes, minFreeBytes uint64)) {
 	c.onLowDisk = fn
+}
+
+// SetSkipMarkMediaExpired 控制删除本地 .mp4 时是否跳过标记 jobs.media_expired_at（S3 模式下本地仅作缓存副本时可跳过）。
+func (c *Cleaner) SetSkipMarkMediaExpired(skip bool) {
+	c.skipMarkMediaExpired = skip
 }
 
 // NewCleaner 构造磁盘清理器。
@@ -203,7 +225,7 @@ func (c *Cleaner) RunOnce(ctx context.Context) (CleanupReport, error) {
 		}
 	}
 	if c.cfg.OutputsTTL > 0 {
-		if err := c.cleanOutputsTTL(ctx, active, now.Add(-c.cfg.OutputsTTL), &rep); err != nil {
+		if err := c.cleanOutputsTTL(ctx, active, now, now.Add(-c.cfg.OutputsTTL), &rep); err != nil {
 			return rep, err
 		}
 	}
@@ -289,7 +311,7 @@ func (c *Cleaner) cleanClipsTTL(ctx context.Context, active *ActiveResources, cu
 	return nil
 }
 
-func (c *Cleaner) cleanOutputsTTL(ctx context.Context, active *ActiveResources, cutoff time.Time, rep *CleanupReport) error {
+func (c *Cleaner) cleanOutputsTTL(ctx context.Context, active *ActiveResources, now, cutoff time.Time, rep *CleanupReport) error {
 	dir := c.store.OutputDir()
 	entries, err := os.ReadDir(dir)
 	if err != nil {
@@ -335,6 +357,12 @@ func (c *Cleaner) cleanOutputsTTL(ctx context.Context, active *ActiveResources, 
 					if remErr := os.Remove(companion); remErr == nil && st.Size() > 0 {
 						freed += uint64(st.Size())
 					}
+				}
+			}
+			if !c.skipMarkMediaExpired && c.store != nil {
+				jobID := strings.TrimSuffix(name, ".mp4")
+				if merr := c.store.MarkMediaExpired(jobID, now); merr != nil {
+					log.Printf("同步标记成片过期态失败 (job_id=%s): %v", jobID, merr)
 				}
 			}
 		}

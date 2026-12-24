@@ -350,6 +350,25 @@ func (s *Store) RecordAudit(actorID, targetUserID, action, result, clientIP, use
 	if s == nil || s.db == nil {
 		return errors.New("auth: store db is nil")
 	}
+	return s.recordAuditExec(s.db, actorID, targetUserID, action, result, clientIP, userAgent, detail)
+}
+
+// RecordAuditTx 在给定事务内原子写入一条安全审计日志。
+func (s *Store) RecordAuditTx(tx *sql.Tx, actorID, targetUserID, action, result, clientIP, userAgent, detail string) error {
+	if s == nil {
+		return errors.New("auth: store is nil")
+	}
+	if tx == nil {
+		return errors.New("auth: tx is nil")
+	}
+	return s.recordAuditExec(tx, actorID, targetUserID, action, result, clientIP, userAgent, detail)
+}
+
+type auditExecer interface {
+	Exec(query string, args ...any) (sql.Result, error)
+}
+
+func (s *Store) recordAuditExec(ex auditExecer, actorID, targetUserID, action, result, clientIP, userAgent, detail string) error {
 	act := strings.TrimSpace(action)
 	if act == "" {
 		return errors.New("auth: audit action is empty")
@@ -362,7 +381,7 @@ func (s *Store) RecordAudit(actorID, targetUserID, action, result, clientIP, use
 	det := truncateLifecycleRunes(strings.TrimSpace(detail), maxAuditDetailLen)
 	nowUnix := s.now().UTC().Unix()
 
-	_, err := s.db.Exec(`
+	_, err := ex.Exec(`
 INSERT INTO auth_audit_logs (
 	actor_id, target_user_id, action, result, client_ip, user_agent, detail, created_at
 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,

@@ -45,6 +45,17 @@ declare namespace WechatMiniprogram {
     statusCode: number;
   }
 
+  interface DownloadProgressUpdateResult {
+    progress: number;
+    totalBytesWritten: number;
+    totalBytesExpectedToWrite: number;
+  }
+
+  interface DownloadTask {
+    onProgressUpdate?(callback: (res: DownloadProgressUpdateResult) => void): void;
+    abort?(): void;
+  }
+
   interface DownloadFileOption {
     url: string;
     header?: Record<string, string>;
@@ -56,6 +67,13 @@ declare namespace WechatMiniprogram {
   }
 
   interface SaveVideoToPhotosAlbumOption {
+    filePath: string;
+    success?: (res: GeneralCallbackResult) => void;
+    fail?: (err: GeneralCallbackResult) => void;
+    complete?: (res: GeneralCallbackResult) => void;
+  }
+
+  interface SaveImageToPhotosAlbumOption {
     filePath: string;
     success?: (res: GeneralCallbackResult) => void;
     fail?: (err: GeneralCallbackResult) => void;
@@ -186,11 +204,21 @@ declare namespace WechatMiniprogram {
     };
   }
 
+  interface AccountInfo {
+    miniProgram?: {
+      appId?: string;
+      envVersion?: 'develop' | 'trial' | 'release' | string;
+      version?: string;
+    };
+  }
+
   interface Wx {
+    getAccountInfoSync?(): AccountInfo;
     request<T = unknown>(option: RequestOption<T>): void;
     login(option: LoginOption): void;
-    downloadFile(option: DownloadFileOption): void;
+    downloadFile(option: DownloadFileOption): DownloadTask | void;
     saveVideoToPhotosAlbum(option: SaveVideoToPhotosAlbumOption): void;
+    saveImageToPhotosAlbum(option: SaveImageToPhotosAlbumOption): void;
     requestPayment(option: RequestPaymentOption): void;
     requestSubscribeMessage(option: RequestSubscribeMessageOption): void;
     showModal(option: ShowModalOption): void;

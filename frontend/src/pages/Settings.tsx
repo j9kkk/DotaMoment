@@ -1,6 +1,7 @@
 import {
   AlertTriangle,
   Bell,
+  Clock,
   KeyRound,
   Laptop,
   Link2,
@@ -9,48 +10,121 @@ import {
   Shield,
   Sparkles,
 } from 'lucide-react';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
+import { updateProfile, updateSteam32 } from '../api/auth';
 import { ApiError } from '../api/client';
 import {
   checkWatchNow,
+  dismissWatchAlert,
   getWatchStatus,
   listWatchAlerts,
   updateWatchConfig,
 } from '../api/creator';
 import { useAuth } from '../context/AuthContext';
 import type { WatchAlert, WatchConfig } from '../types/api';
-import { PLAN_NAME_TEXT } from '../utils/format';
+import {
+  PLAN_NAME_TEXT,
+  STORAGE_STEAM_KEY,
+  fmtExactTime,
+  fmtISOTime,
+  safeLocalStorageGet,
+  safeLocalStorageRemove,
+  safeLocalStorageSet,
+} from '../utils/format';
+
+function formatLastCheckedAt(raw?: string | number | null): string {
+  if (raw === null || raw === undefined || raw === '' || raw === 0 || raw === '0') {
+    return '尚未巡检';
+  }
+  if (typeof raw === 'number') {
+    if (!Number.isFinite(raw) || raw <= 0) return '尚未巡检';
+    const ms = raw > 1e12 ? raw : raw * 1000;
+    return fmtISOTime(new Date(ms).toISOString());
+  }
+  const trimmed = String(raw).trim();
+  if (!trimmed) return '尚未巡检';
+  if (/^\d+$/.test(trimmed)) {
+    const num = Number(trimmed);
+    if (!Number.isFinite(num) || num <= 0) return '尚未巡检';
+    return num > 1e12 ? fmtISOTime(new Date(num).toISOString()) : fmtExactTime(num) || '尚未巡检';
+  }
+  return fmtISOTime(trimmed);
+}
 
 export function Settings() {
-  const { auth, openAuthModal } = useAuth();
+  const { auth, authStatus, openAuthModal, refreshAuth } = useAuth();
   const user = auth.user;
+  const isReady = authStatus === 'ready';
+  const isAdmin = Boolean(isReady && auth.authenticated && (user?.role === 'admin' || auth.unlimited_credits));
   const boundSteam32 = user && user.steam32_id > 0 ? user.steam32_id : 0;
-  const canAccessWatchApi = !auth.auth_enabled || auth.authenticated;
-  const requiresSteamBind = auth.auth_enabled && boundSteam32 <= 0;
+  const canAccessWatchApi = isReady && (!auth.auth_enabled || auth.authenticated);
+  const requiresSteamBind = isReady && auth.auth_enabled && boundSteam32 <= 0;
 
   const [watchConfig, setWatchConfig] = useState<WatchConfig | null>(null);
   const [watchEligible, setWatchEligible] = useState(false);
-  const [watcherEnabledOnServer, setWatcherEnabledOnServer] = useState(false);
+  const [watcherEnabledOnServer, setWatcherEnabledOnServer] = useState(
+    () => auth.features.watcher_enabled !== false,
+  );
+  const [watchLoaded, setWatchLoaded] = useState(false);
+  const [watchLastCheckedAt, setWatchLastCheckedAt] = useState<string | number | null>(null);
   const [watchEnabledDraft, setWatchEnabledDraft] = useState(false);
   const [watchMinKillsDraft, setWatchMinKillsDraft] = useState('10');
-  const [localSteamDraft, setLocalSteamDraft] = useState('');
+  const [localSteamDraft, setLocalSteamDraft] = useState(() => safeLocalStorageGet(STORAGE_STEAM_KEY));
+  const [inlineSteamDraft, setInlineSteamDraft] = useState('');
+  const [inlineSteamSaving, setInlineSteamSaving] = useState(false);
+  const [inlineNickDraft, setInlineNickDraft] = useState('');
+  const [inlineNickSaving, setInlineNickSaving] = useState(false);
+  const dirtyFieldsRef = useRef({ steam: false, nickname: false });
+  const lastUserIdRef = useRef<string | null>(null);
   const [watchLoading, setWatchLoading] = useState(false);
   const [watchSaving, setWatchSaving] = useState(false);
   const [watchChecking, setWatchChecking] = useState(false);
+  const [dismissingAlertId, setDismissingAlertId] = useState<number | null>(null);
   const [unreadAlerts, setUnreadAlerts] = useState<WatchAlert[]>([]);
   const [notice, setNotice] = useState('');
   const [noticeKind, setNoticeKind] = useState<'' | 'ok' | 'error'>('');
+
+  useEffect(() => {
+    if (!isReady) return;
+    if (auth.auth_enabled && user) {
+      const switchedUser = lastUserIdRef.current !== user.user_id;
+      if (switchedUser) {
+        lastUserIdRef.current = user.user_id;
+        dirtyFieldsRef.current = { steam: false, nickname: false };
+      }
+      if (switchedUser || !dirtyFieldsRef.current.steam) {
+        setInlineSteamDraft(user.steam32_id > 0 ? String(user.steam32_id) : '');
+      }
+      if (switchedUser || !dirtyFieldsRef.current.nickname) {
+        setInlineNickDraft(user.nickname || '');
+      }
+    } else if (!auth.auth_enabled) {
+      const switchedMode = lastUserIdRef.current !== '__open__';
+      if (switchedMode) {
+        lastUserIdRef.current = '__open__';
+        dirtyFieldsRef.current = { steam: false, nickname: false };
+      }
+      const saved = safeLocalStorageGet(STORAGE_STEAM_KEY);
+      if (switchedMode || !dirtyFieldsRef.current.steam) {
+        setInlineSteamDraft(saved);
+      }
+      if (saved) setLocalSteamDraft((prev) => prev || saved);
+    }
+  }, [isReady, auth.auth_enabled, user?.user_id, user?.steam32_id, user?.nickname]);
 
   const showNotice = useCallback((msg: string, kind: '' | 'ok' | 'error' = '') => {
     setNotice(msg);
     setNoticeKind(kind);
   }, []);
 
+  // 解耦草稿状态：绝不把 localSteamDraft 放进依赖数组，彻底杜绝击键重拉覆盖表单草稿
   const loadWatchState = useCallback(async () => {
     if (!canAccessWatchApi) {
       setWatchConfig(null);
       setWatchEligible(false);
+      setWatchLastCheckedAt(null);
+      setWatchLoaded(false);
       setUnreadAlerts([]);
       return;
     }
@@ -58,20 +132,22 @@ export function Settings() {
     try {
       const [watchRes, alertsRes] = await Promise.allSettled([
         getWatchStatus(),
-        listWatchAlerts('unread', 10),
+        listWatchAlerts('unread', 20),
       ]);
       if (watchRes.status === 'fulfilled' && watchRes.value) {
         const w = watchRes.value.watch || null;
         setWatchConfig(w);
         setWatchEligible(Boolean(watchRes.value.eligible));
         setWatcherEnabledOnServer(Boolean(watchRes.value.watcher_enabled));
+        setWatchLastCheckedAt(watchRes.value.last_checked_at ?? w?.last_checked_at ?? null);
         setWatchEnabledDraft(Boolean(w?.enabled));
         if (w?.min_kills) {
           setWatchMinKillsDraft(String(w.min_kills));
         }
-        if (w?.steam32_id && !localSteamDraft) {
-          setLocalSteamDraft(String(w.steam32_id));
+        if (w?.steam32_id) {
+          setLocalSteamDraft((prev) => prev || String(w.steam32_id));
         }
+        setWatchLoaded(true);
       }
       if (alertsRes.status === 'fulfilled' && alertsRes.value) {
         setUnreadAlerts(Array.isArray(alertsRes.value.items) ? alertsRes.value.items : []);
@@ -79,11 +155,40 @@ export function Settings() {
     } finally {
       setWatchLoading(false);
     }
-  }, [canAccessWatchApi, localSteamDraft]);
+  }, [canAccessWatchApi]);
 
   useEffect(() => {
     void loadWatchState();
   }, [loadWatchState, boundSteam32, auth.subscription?.status]);
+
+  if (authStatus === 'loading') {
+    return (
+      <div className="dm-shell-bg">
+        <main className="page-main">
+          <div className="card py-12 text-center text-sm text-white/65">
+            正在同步账号状态与创作者设置…
+          </div>
+        </main>
+      </div>
+    );
+  }
+
+  if (authStatus === 'error') {
+    return (
+      <div className="dm-shell-bg">
+        <main className="page-main">
+          <div className="card py-12 text-center">
+            <SettingsIcon className="mx-auto h-8 w-8 text-[#ef5350]" />
+            <h1 className="mt-3 mb-2 text-xl font-extrabold text-white">账号服务暂不可用</h1>
+            <p className="page-sub mb-5">请检查网络后重试加载账号设置。</p>
+            <button type="button" className="dm-btn" onClick={() => void refreshAuth()}>
+              重试连接
+            </button>
+          </div>
+        </main>
+      </div>
+    );
+  }
 
   if (auth.auth_enabled && !auth.authenticated) {
     return (
@@ -104,8 +209,87 @@ export function Settings() {
     );
   }
 
-  const handleSaveWatch = async (nextEnabled?: boolean) => {
-    const enabledVal = typeof nextEnabled === 'boolean' ? nextEnabled : watchEnabledDraft;
+  const serverWatcherDisabled =
+    (watchLoaded && !watcherEnabledOnServer) || auth.features.watcher_enabled === false;
+  const membershipWatchDisabled = watchLoaded && auth.auth_enabled && !watchEligible;
+  const watchFeatureBlocked = serverWatcherDisabled || membershipWatchDisabled;
+
+  const handleSaveInlineSteam = async (ev: React.FormEvent) => {
+    ev.preventDefault();
+    const trimmed = inlineSteamDraft.trim();
+    const num = trimmed === '' ? 0 : Number(trimmed);
+    if (!Number.isInteger(num) || num < 0 || num > 4294967295) {
+      showNotice('请输入有效的 Steam32 好友代码（正整数），留空或填 0 表示解绑', 'error');
+      return;
+    }
+    if (!auth.auth_enabled) {
+      dirtyFieldsRef.current.steam = false;
+      if (num > 0) {
+        safeLocalStorageSet(STORAGE_STEAM_KEY, String(num));
+        setLocalSteamDraft(String(num));
+        setInlineSteamDraft(String(num));
+        showNotice(`已保存默认 Steam32 #${num}`, 'ok');
+      } else {
+        safeLocalStorageRemove(STORAGE_STEAM_KEY);
+        setLocalSteamDraft('');
+        setInlineSteamDraft('');
+        showNotice('已清除默认 Steam32', 'ok');
+      }
+      return;
+    }
+    setInlineSteamSaving(true);
+    try {
+      await updateSteam32(num);
+      if (num > 0) {
+        safeLocalStorageSet(STORAGE_STEAM_KEY, String(num));
+      } else {
+        safeLocalStorageRemove(STORAGE_STEAM_KEY);
+      }
+      dirtyFieldsRef.current.steam = false;
+      setInlineSteamDraft(num > 0 ? String(num) : '');
+      await refreshAuth();
+      showNotice(num > 0 ? `已绑定 Steam32 #${num}` : '已解绑 Steam32', 'ok');
+    } catch (e) {
+      showNotice(`保存 Steam32 失败：${e instanceof Error ? e.message : '未知错误'}`, 'error');
+    } finally {
+      setInlineSteamSaving(false);
+    }
+  };
+
+  const handleSaveInlineNickname = async (ev: React.FormEvent) => {
+    ev.preventDefault();
+    if (!auth.auth_enabled) return;
+    const clean = inlineNickDraft.trim();
+    if (!clean) {
+      showNotice('昵称不能为空', 'error');
+      return;
+    }
+    setInlineNickSaving(true);
+    try {
+      const res = await updateProfile({ nickname: clean });
+      dirtyFieldsRef.current.nickname = false;
+      setInlineNickDraft(res.user.nickname);
+      await refreshAuth();
+      showNotice(`昵称已更新为「${res.user.nickname}」`, 'ok');
+    } catch (e) {
+      showNotice(`更新昵称失败：${e instanceof Error ? e.message : '未知错误'}`, 'error');
+    } finally {
+      setInlineNickSaving(false);
+    }
+  };
+
+  const handleSaveWatch = async (ev?: React.FormEvent) => {
+    ev?.preventDefault();
+    const enabledVal = watchEnabledDraft;
+    if (serverWatcherDisabled && enabledVal) {
+      showNotice('当前服务端未开启赛后自动监测，请联系管理员开启后再启用', 'error');
+      setWatchEnabledDraft(false);
+      return;
+    }
+    if (membershipWatchDisabled) {
+      showNotice('赛后高光自动监测为创作者月卡/季卡专属权益，请先开通会员', 'error');
+      return;
+    }
     if (auth.auth_enabled && enabledVal && boundSteam32 <= 0) {
       showNotice('请先绑定 Dota 2 好友代码（Steam32 ID）后再开启赛后自动监测', 'error');
       setWatchEnabledDraft(false);
@@ -138,14 +322,23 @@ export function Settings() {
       setWatchEligible(Boolean(res.eligible));
       setWatchEnabledDraft(Boolean(res.watch.enabled));
       setWatchMinKillsDraft(String(res.watch.min_kills));
+      if (res.watch.last_checked_at) {
+        setWatchLastCheckedAt(res.watch.last_checked_at);
+      }
       showNotice(
         res.watch.enabled
-          ? `已开启赛后自动监测（Steam32 #${res.watch.steam32_id}，阈值 ≥ ${res.watch.min_kills} 杀）`
-          : '已关闭赛后自动监测',
+          ? `已保存并开启赛后自动监测（Steam32 #${res.watch.steam32_id}，阈值 ≥ ${res.watch.min_kills} 杀）`
+          : '已保存监测设置（当前处于关闭状态）',
         'ok',
       );
     } catch (e) {
       if (e instanceof ApiError) {
+        if (e.code === 'WATCHER_DISABLED') {
+          setWatchEnabledDraft(false);
+          setWatcherEnabledOnServer(false);
+          showNotice(e.message || '当前服务未开启赛后自动监测，请联系管理员开启', 'error');
+          return;
+        }
         if (e.code === 'STEAM_BIND_REQUIRED') {
           setWatchEnabledDraft(false);
           showNotice(e.message || '请先绑定 Steam32 ID 后再开启赛后自动监测', 'error');
@@ -164,6 +357,7 @@ export function Settings() {
   };
 
   const handleCheckWatchNow = async () => {
+    if (watchFeatureBlocked) return;
     if (requiresSteamBind) {
       showNotice('请先绑定 Dota 2 好友代码（Steam32 ID）后再执行检测', 'error');
       return;
@@ -171,13 +365,14 @@ export function Settings() {
     setWatchChecking(true);
     try {
       const res = await checkWatchNow();
+      setWatchLastCheckedAt(new Date().toISOString());
       if (Array.isArray(res.new_alerts) && res.new_alerts.length > 0) {
         setUnreadAlerts((prev) => {
           const existing = new Set(prev.map((a) => a.alert_id));
           return [...res.new_alerts.filter((a) => !existing.has(a.alert_id)), ...prev];
         });
         showNotice(
-          `扫描完成（共检查 ${res.checked_matches} 场），发现 ${res.new_alerts.length} 条新高光对局提醒！可前往创作台一键出片`,
+          `扫描完成（共检查 ${res.checked_matches} 场），发现 ${res.new_alerts.length} 条新高光对局提醒！可直接在下方前往创作台制作`,
           'ok',
         );
       } else {
@@ -185,6 +380,11 @@ export function Settings() {
       }
     } catch (e) {
       if (e instanceof ApiError) {
+        if (e.code === 'WATCHER_DISABLED') {
+          setWatcherEnabledOnServer(false);
+          showNotice(e.message || '当前服务未开启赛后自动监测，请联系管理员开启', 'error');
+          return;
+        }
         if (e.code === 'STEAM_BIND_REQUIRED') {
           showNotice(e.message || '请先绑定 Steam32 ID 后再执行检测', 'error');
           return;
@@ -205,6 +405,20 @@ export function Settings() {
       showNotice(`立即检测失败：${e instanceof Error ? e.message : '未知错误'}`, 'error');
     } finally {
       setWatchChecking(false);
+    }
+  };
+
+  const handleDismissAlert = async (alertId: number) => {
+    if (dismissingAlertId !== null) return;
+    setDismissingAlertId(alertId);
+    try {
+      await dismissWatchAlert(alertId);
+      setUnreadAlerts((prev) => prev.filter((a) => a.alert_id !== alertId));
+      showNotice('已忽略该条赛后高光提醒', '');
+    } catch (e) {
+      showNotice(`忽略提醒失败：${e instanceof Error ? e.message : '未知错误'}`, 'error');
+    } finally {
+      setDismissingAlertId(null);
     }
   };
 
@@ -248,36 +462,92 @@ export function Settings() {
                 <Link2 className="h-4 w-4 text-[#38bdf8]" />
                 账号与身份绑定
               </div>
-              <div className="mt-3 space-y-2 text-xs text-white/70">
+              <div className="mt-3 space-y-2.5 text-xs text-white/70">
                 <div className="flex items-center justify-between border-b border-white/6 pb-2">
                   <span>主邮箱</span>
-                  <span className="mono text-white">{user?.email || '未绑定'}</span>
-                </div>
-                <div className="flex items-center justify-between border-b border-white/6 pb-2">
-                  <span>Dota 2 好友代码 (Steam32)</span>
-                  <span className={boundSteam32 > 0 ? 'mono font-bold text-[#30d18d]' : 'pill warn'}>
-                    {boundSteam32 > 0 ? `#${boundSteam32}` : '未绑定'}
+                  <span className="mono text-white">
+                    {!auth.auth_enabled ? '本地开放模式' : user?.email || '未绑定'}
                   </span>
                 </div>
-                <div className="flex items-center justify-between border-b border-white/6 pb-2">
-                  <span>手机号</span>
-                  <span className="mono text-white">{user?.phone || '未绑定'}</span>
-                </div>
-                <div className="flex items-center justify-between">
-                  <span>微信账号</span>
-                  <span className={user?.wechat_bound ? 'pill ok' : 'pill neutral'}>
-                    {user?.wechat_bound ? '已绑定' : '未绑定'}
-                  </span>
-                </div>
+                <form
+                  className="space-y-1.5 border-b border-white/6 pb-2.5"
+                  onSubmit={(e) => void handleSaveInlineSteam(e)}
+                >
+                  <div className="flex items-center justify-between">
+                    <label htmlFor="settings-steam32" className="!mb-0 text-xs text-white/70">
+                      Dota 2 好友代码 (Steam32)
+                    </label>
+                    <span
+                      className={
+                        (auth.auth_enabled ? boundSteam32 : Number(localSteamDraft) || 0) > 0
+                          ? 'mono font-bold text-[#30d18d]'
+                          : 'pill warn'
+                      }
+                    >
+                      {auth.auth_enabled
+                        ? boundSteam32 > 0
+                          ? `#${boundSteam32}`
+                          : '未绑定'
+                        : Number(localSteamDraft) > 0
+                          ? `#${localSteamDraft}`
+                          : '未设置'}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <input
+                      id="settings-steam32"
+                      inputMode="numeric"
+                      value={inlineSteamDraft}
+                      onChange={(e) => {
+                        dirtyFieldsRef.current.steam = true;
+                        setInlineSteamDraft(e.target.value);
+                      }}
+                      placeholder="例如 172287252（留空或填 0 解绑）"
+                      className="mono !py-1.5 text-xs"
+                    />
+                    <button
+                      type="submit"
+                      className="dm-btn sm shrink-0"
+                      disabled={inlineSteamSaving}
+                    >
+                      {inlineSteamSaving ? '保存中…' : '保存 Steam32'}
+                    </button>
+                  </div>
+                </form>
+                {auth.auth_enabled && (
+                  <>
+                    <div className="flex items-center justify-between border-b border-white/6 pb-2">
+                      <span>手机号</span>
+                      <span className="mono text-white">{user?.phone || '未绑定'}</span>
+                    </div>
+                    <div className="flex items-center justify-between">
+                      <span>微信账号</span>
+                      <span className={user?.wechat_bound ? 'pill ok' : 'pill neutral'}>
+                        {user?.wechat_bound ? '已绑定' : '未绑定'}
+                      </span>
+                    </div>
+                  </>
+                )}
               </div>
             </div>
-            <button
-              type="button"
-              className="dm-btn secondary w-full"
-              onClick={() => openAuthModal('steam')}
-            >
-              编辑 Steam32 / 手机 / 微信绑定
-            </button>
+            {auth.auth_enabled && (
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  className="dm-btn secondary flex-1"
+                  onClick={() => openAuthModal('steam')}
+                >
+                  管理绑定（Steam32/手机/微信）
+                </button>
+                <button
+                  type="button"
+                  className="dm-btn secondary flex-1"
+                  onClick={() => openAuthModal('security')}
+                >
+                  修改主邮箱与安全
+                </button>
+              </div>
+            )}
           </section>
 
           {/* 2. 资料与安全 */}
@@ -287,48 +557,93 @@ export function Settings() {
                 <Shield className="h-4 w-4 text-[#f0b849]" />
                 个人资料与账号安全
               </div>
-              <div className="mt-3 space-y-2 text-xs text-white/70">
-                <div className="flex items-center justify-between border-b border-white/6 pb-2">
-                  <span>昵称</span>
-                  <span className="font-semibold text-white">{user?.nickname || '未设置'}</span>
-                </div>
-                <div className="flex items-center justify-between border-b border-white/6 pb-2">
-                  <span>登录密码</span>
-                  <span className={user?.has_password ? 'pill ok' : 'pill warn'}>
-                    {user?.has_password ? '已设置' : '未设置'}
-                  </span>
-                </div>
+              <div className="mt-3 space-y-2.5 text-xs text-white/70">
+                {auth.auth_enabled ? (
+                  <form
+                    className="space-y-1.5 border-b border-white/6 pb-2.5"
+                    onSubmit={(e) => void handleSaveInlineNickname(e)}
+                  >
+                    <div className="flex items-center justify-between">
+                      <label htmlFor="settings-nickname" className="!mb-0 text-xs text-white/70">
+                        昵称
+                      </label>
+                      <span className="font-semibold text-white">{user?.nickname || '未设置'}</span>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <input
+                        id="settings-nickname"
+                        maxLength={40}
+                        value={inlineNickDraft}
+                        onChange={(e) => {
+                          dirtyFieldsRef.current.nickname = true;
+                          setInlineNickDraft(e.target.value);
+                        }}
+                        placeholder="输入展示昵称（最多 40 字）"
+                        className="!py-1.5 text-xs"
+                      />
+                      <button
+                        type="submit"
+                        className="dm-btn sm shrink-0"
+                        disabled={inlineNickSaving}
+                      >
+                        {inlineNickSaving ? '保存中…' : '保存昵称'}
+                      </button>
+                    </div>
+                  </form>
+                ) : (
+                  <div className="flex items-center justify-between border-b border-white/6 pb-2">
+                    <span>运行模式</span>
+                    <span className="pill ok">本地开放模式</span>
+                  </div>
+                )}
+                {auth.auth_enabled && (
+                  <div className="flex items-center justify-between border-b border-white/6 pb-2">
+                    <span>登录密码</span>
+                    <span className={user?.has_password ? 'pill ok' : 'pill warn'}>
+                      {user?.has_password ? '已设置' : '未设置'}
+                    </span>
+                  </div>
+                )}
                 <div className="flex items-center justify-between">
-                  <span>会员状态</span>
-                  <span className="font-semibold text-[#f0b849]">
-                    {auth.subscription?.status === 'active'
-                      ? PLAN_NAME_TEXT[auth.subscription.plan_code] || '创作者会员'
-                      : '普通用户'}
+                  <span>身份与会员状态</span>
+                  <span
+                    className="font-semibold text-[#f0b849]"
+                    data-testid="settings-membership-status"
+                  >
+                    {!auth.auth_enabled
+                      ? '开源全开放'
+                      : isAdmin
+                        ? '管理员全特权'
+                        : auth.subscription?.status === 'active'
+                          ? PLAN_NAME_TEXT[auth.subscription.plan_code] || '创作者会员'
+                          : '普通用户'}
                   </span>
                 </div>
               </div>
             </div>
-            <div className="flex gap-2">
-              <button
-                type="button"
-                className="dm-btn secondary flex-1"
-                onClick={() => openAuthModal('security')}
-              >
-                <KeyRound className="h-3.5 w-3.5" />
-                资料与密码安全
-              </button>
-              <button
-                type="button"
-                className="dm-btn secondary flex-1"
-                onClick={() => openAuthModal('sessions')}
-              >
-                <Laptop className="h-3.5 w-3.5" />
-                登录设备管理
-              </button>
-            </div>
+            {auth.auth_enabled && (
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  className="dm-btn secondary flex-1"
+                  onClick={() => openAuthModal('security')}
+                >
+                  <KeyRound className="h-3.5 w-3.5" />
+                  修改主邮箱与安全
+                </button>
+                <button
+                  type="button"
+                  className="dm-btn secondary flex-1"
+                  onClick={() => openAuthModal('sessions')}
+                >
+                  <Laptop className="h-3.5 w-3.5" />
+                  登录设备管理
+                </button>
+              </div>
+            )}
           </section>
 
-          {/* 3. 赛后高光自动监测（由创作台迁移至此，强制依赖已绑定的 Steam32 ID） */}
+          {/* 3. 赛后高光自动监测（统一表单提交 + 状态透明 + 就地处理提醒） */}
           <section
             className="card !mb-0 md:col-span-2 space-y-4"
             aria-label="赛后高光自动监测"
@@ -347,17 +662,25 @@ export function Settings() {
                     ) : (
                       <span className="pill gold">月卡专属</span>
                     )}
+                    {serverWatcherDisabled && (
+                      <span className="pill warn">服务端未开启</span>
+                    )}
                     {boundSteam32 > 0 ? (
                       <span className="pill neutral mono">绑定 Steam32 #{boundSteam32}</span>
                     ) : auth.auth_enabled ? (
                       <span className="pill warn">未绑定 Steam32</span>
                     ) : null}
                   </div>
-                  <p className="mt-1 mb-0 text-xs text-white/60">
-                    {watcherEnabledOnServer
-                      ? '后台自动巡检你绑定账号的近期对局，发现高杀或高 KDA 胜局后在创作台顶部推送提醒。'
-                      : '基于你绑定的 Steam32 账号扫描近期高杀/高 KDA 胜局，并可在创作台一键预览剪辑。'}
+                  <p className="mt-1 mb-0 text-xs text-white/65">
+                    赛后高光自动发现（发现后站内提醒，不会自动录屏扣费）：定期巡检你绑定账号的近期对局，命中高杀或高 KDA 胜局后生成站内提醒，由你确认后再制作成片。
                   </p>
+                  <div
+                    className="mt-1.5 inline-flex items-center gap-1.5 text-[11px] text-white/50"
+                    data-testid="watch-last-checked"
+                  >
+                    <Clock className="h-3 w-3" />
+                    <span>最近巡检时间：{formatLastCheckedAt(watchLastCheckedAt)}</span>
+                  </div>
                 </div>
               </div>
 
@@ -375,6 +698,36 @@ export function Settings() {
                 )}
               </div>
             </div>
+
+            {watchFeatureBlocked && (
+              <div
+                className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#f0b849]/35 bg-[#f0b849]/10 px-4 py-3 text-xs text-white/85"
+                role="status"
+                data-testid="watch-disabled-reason"
+              >
+                <div className="flex items-start gap-2">
+                  <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-[#f0b849]" />
+                  <div>
+                    {serverWatcherDisabled ? (
+                      <span>
+                        <strong>服务端暂未开启赛后自动监测：</strong>
+                        当前环境未启用后台 Watcher 服务，已禁用自动监测开关与「立即检测」按钮，请联系管理员开启。
+                      </span>
+                    ) : (
+                      <span>
+                        <strong>需要创作者月卡 / 季卡会员：</strong>
+                        赛后高光自动监测为会员专属权益，开通会员后即可开启开关并使用「立即检测」。
+                      </span>
+                    )}
+                  </div>
+                </div>
+                {membershipWatchDisabled && !serverWatcherDisabled && (
+                  <Link to="/billing" className="btn gold sm">
+                    去开通月卡
+                  </Link>
+                )}
+              </div>
+            )}
 
             {requiresSteamBind ? (
               <div
@@ -401,19 +754,19 @@ export function Settings() {
                 </button>
               </div>
             ) : (
-              <div className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-white/8 bg-[#08090e]/85 p-4">
+              <form
+                className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-white/8 bg-[#08090e]/85 p-4"
+                onSubmit={(e) => void handleSaveWatch(e)}
+                data-testid="watch-config-form"
+              >
                 <div className="flex flex-wrap items-center gap-5">
                   <label className="check text-xs" htmlFor="watch-enabled">
                     <input
                       id="watch-enabled"
                       type="checkbox"
                       checked={watchEnabledDraft}
-                      disabled={watchSaving || watchLoading}
-                      onChange={(e) => {
-                        const next = e.target.checked;
-                        setWatchEnabledDraft(next);
-                        void handleSaveWatch(next);
-                      }}
+                      disabled={watchFeatureBlocked || watchSaving || watchLoading}
+                      onChange={(e) => setWatchEnabledDraft(e.target.checked)}
                     />
                     <span>开启赛后自动监测</span>
                   </label>
@@ -441,6 +794,7 @@ export function Settings() {
                       max={30}
                       aria-label="最低击杀阈值"
                       value={watchMinKillsDraft}
+                      disabled={watchFeatureBlocked || watchSaving || watchLoading}
                       onChange={(e) => setWatchMinKillsDraft(e.target.value)}
                       className="!w-16 !py-1 !px-2 text-xs dm-tnum"
                     />
@@ -450,51 +804,83 @@ export function Settings() {
 
                 <div className="flex flex-wrap items-center gap-2">
                   <button
-                    type="button"
-                    className="dm-btn secondary sm"
-                    disabled={watchSaving || watchLoading}
-                    onClick={() => void handleSaveWatch()}
+                    type="submit"
+                    className="dm-btn sm"
+                    disabled={
+                      watchSaving ||
+                      watchLoading ||
+                      membershipWatchDisabled ||
+                      (serverWatcherDisabled && watchEnabledDraft)
+                    }
                   >
                     {watchSaving ? '保存中…' : '保存监测设置'}
                   </button>
                   <button
                     type="button"
                     className="dm-btn secondary sm"
-                    disabled={watchChecking || watchLoading}
+                    disabled={watchFeatureBlocked || watchChecking || watchLoading}
                     onClick={() => void handleCheckWatchNow()}
                   >
                     <RefreshCw className={watchChecking ? 'h-3.5 w-3.5 animate-spin' : 'h-3.5 w-3.5'} />
                     {watchChecking ? '检测中…' : '立即检测'}
                   </button>
                 </div>
-              </div>
+              </form>
             )}
 
             {unreadAlerts.length > 0 && (
-              <div className="rounded-xl border border-white/8 bg-[#0b0d14] p-3">
-                <div className="mb-2 flex items-center justify-between text-xs">
-                  <span className="font-semibold text-white/80">
-                    最近发现的未读高光对局（{unreadAlerts.length}）
+              <div
+                className="rounded-xl border border-white/8 bg-[#0b0d14] p-3.5"
+                data-testid="settings-watch-alerts"
+              >
+                <div className="mb-2.5 flex items-center justify-between text-xs">
+                  <span className="font-semibold text-white/85">
+                    未读高光对局提醒（共 {unreadAlerts.length} 条）
                   </span>
                   <Link
                     to="/studio"
                     className="font-semibold text-[#f0b849] no-underline hover:underline"
                   >
-                    前往创作台处理 →
+                    前往创作台查看全部 →
                   </Link>
                 </div>
-                <div className="flex flex-wrap gap-2">
-                  {unreadAlerts.slice(0, 4).map((a) => (
-                    <span
+                <div className="flex flex-col gap-2">
+                  {unreadAlerts.map((a) => (
+                    <div
                       key={a.alert_id}
-                      className="inline-flex items-center gap-1.5 rounded-lg border border-white/10 bg-white/[0.03] px-2.5 py-1 text-[11px] text-white/80"
+                      data-testid={`settings-watch-alert-${a.alert_id}`}
+                      className="flex flex-wrap items-center justify-between gap-2.5 rounded-lg border border-white/10 bg-white/[0.03] px-3 py-2 text-xs text-white/80"
                     >
-                      <strong>{a.hero_cn || `比赛 #${a.match_id}`}</strong>
-                      <span className="mono text-[#30d18d]">
-                        {a.kills}/{a.deaths}/{a.assists}
-                      </span>
-                      <span className="text-white/50">{a.reason}</span>
-                    </span>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <strong className="text-white">{a.hero_cn || `比赛 #${a.match_id}`}</strong>
+                        <span className={`pill !px-1.5 !py-0 !text-[10px] ${a.win ? 'win' : 'loss'}`}>
+                          {a.win ? '胜' : '负'}
+                        </span>
+                        <span className="mono font-bold text-[#30d18d]">
+                          {a.kills}/{a.deaths}/{a.assists}
+                        </span>
+                        <span className="text-white/65">{a.reason}</span>
+                        <span className="mono text-[11px] text-white/40">#{a.match_id}</span>
+                      </div>
+                      <div className="flex shrink-0 items-center gap-1.5">
+                        <Link
+                          to={`/studio?match_id=${encodeURIComponent(String(a.match_id))}&steam32=${encodeURIComponent(String(a.steam32_id))}`}
+                          className="btn sm"
+                          data-testid={`watch-alert-studio-${a.alert_id}`}
+                        >
+                          去创作台制作
+                        </Link>
+                        <button
+                          type="button"
+                          className="dm-btn secondary sm"
+                          disabled={dismissingAlertId === a.alert_id}
+                          data-testid={`watch-alert-dismiss-${a.alert_id}`}
+                          onClick={() => void handleDismissAlert(a.alert_id)}
+                        >
+                          {dismissingAlertId === a.alert_id ? '处理中…' : '忽略'}
+                        </button>
+                      </div>
+                    </div>
                   ))}
                 </div>
               </div>

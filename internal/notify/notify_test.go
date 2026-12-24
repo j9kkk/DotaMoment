@@ -791,3 +791,104 @@ func TestModeratorLocalFilterAndWeChatMsgSecCheck(t *testing.T) {
 		t.Fatalf("expected fail-closed reject on timeout, got %+v", res)
 	}
 }
+
+func TestSubscribeRejectsCancelledJobAndDeletePendingByJob(t *testing.T) {
+	db := openTestDB(t)
+	store, err := NewStore(db)
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+
+	lookup := mockJobLookup{
+		jobs: map[string]*JobSummary{
+			"job_cancelled": {
+				JobID:  "job_cancelled",
+				UserID: "u_1",
+				Status: "cancelled",
+			},
+			"job_active": {
+				JobID:  "job_active",
+				UserID: "u_1",
+				Status: "rendering",
+			},
+		},
+	}
+	idProv := mockIdentityProvider{
+		caller: CallerInfo{
+			UserID:        "u_1",
+			Role:          "user",
+			MPOpenID:      "mp_open_1",
+			Authenticated: true,
+		},
+	}
+	cfg := Config{Provider: ProviderSandbox}
+	h := NewHandlers(store, lookup, idProv, cfg)
+	mux := http.NewServeMux()
+	h.Register(mux)
+
+	// 1. Subscribing to a cancelled job -> 409 JOB_ALREADY_TERMINAL
+	req := httptest.NewRequest(http.MethodPost, "/api/jobs/job_cancelled/subscribe", strings.NewReader(`{}`))
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("expected 409 for cancelled job subscribe, got %d body=%s", rec.Code, rec.Body.String())
+	}
+	var errResp apiError
+	if err := json.Unmarshal(rec.Body.Bytes(), &errResp); err != nil {
+		t.Fatalf("unmarshal error: %v", err)
+	}
+	if errResp.Code != "JOB_ALREADY_TERMINAL" {
+		t.Fatalf("expected JOB_ALREADY_TERMINAL, got %+v", errResp)
+	}
+
+	// 2. DeletePendingByJob removes only pending subscriptions of target job, keeping sent & other jobs intact
+	subPending, err := store.UpsertPending(JobSubscription{
+		JobID:      "job_active",
+		UserID:     "u_1",
+		MPOpenID:   "mp_open_1",
+		TemplateID: "tpl_pending",
+	})
+	if err != nil || subPending == nil {
+		t.Fatalf("UpsertPending pending: %v", err)
+	}
+	subSent, err := store.UpsertPending(JobSubscription{
+		JobID:      "job_active",
+		UserID:     "u_1",
+		MPOpenID:   "mp_open_1",
+		TemplateID: "tpl_sent",
+	})
+	if err != nil || subSent == nil {
+		t.Fatalf("UpsertPending sent: %v", err)
+	}
+	if err := store.MarkSent(subSent.ID, time.Now().UTC()); err != nil {
+		t.Fatalf("MarkSent: %v", err)
+	}
+	if _, err := store.UpsertPending(JobSubscription{
+		JobID:      "job_other",
+		UserID:     "u_1",
+		MPOpenID:   "mp_open_1",
+		TemplateID: "tpl_pending",
+	}); err != nil {
+		t.Fatalf("UpsertPending other: %v", err)
+	}
+
+	deleted, err := store.DeletePendingByJob("job_active")
+	if err != nil {
+		t.Fatalf("DeletePendingByJob: %v", err)
+	}
+	if deleted != 1 {
+		t.Fatalf("expected 1 pending subscription deleted, got %d", deleted)
+	}
+	remPending, err := store.ListPendingByJob("job_active")
+	if err != nil || len(remPending) != 0 {
+		t.Fatalf("expected 0 pending subscriptions left for job_active, got %v err=%v", remPending, err)
+	}
+	remAll, err := store.ListByJob("job_active")
+	if err != nil || len(remAll) != 1 || remAll[0].Status != SubStatusSent {
+		t.Fatalf("expected sent subscription preserved, got %+v err=%v", remAll, err)
+	}
+	otherPending, err := store.ListPendingByJob("job_other")
+	if err != nil || len(otherPending) != 1 {
+		t.Fatalf("expected job_other pending subscription untouched, got %+v err=%v", otherPending, err)
+	}
+}

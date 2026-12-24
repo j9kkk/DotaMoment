@@ -1,3 +1,8 @@
+import type { DotaMomentGlobalData } from '../../app';
+import { saveStoredSteam32 } from '../../services/auth';
+import { parseSteam32 } from '../../services/format';
+import { getDefaultAdapter } from '../../services/wx_adapter';
+
 interface GuideStep {
   num: string;
   title: string;
@@ -29,9 +34,69 @@ const GUIDE_STEPS: GuideStep[] = [
 Page({
   data: {
     steps: GUIDE_STEPS,
+    verifyInput: '',
+    parsedSteam32: 0,
+    isConvertedFromSteam64: false,
+    verifyError: '',
+  },
+
+  onVerifyInput(e: WechatMiniprogram.CustomEvent<{ value: string }>) {
+    const raw = e.detail.value || '';
+    const trimmed = raw.trim();
+    if (!trimmed) {
+      this.setData({
+        verifyInput: '',
+        parsedSteam32: 0,
+        isConvertedFromSteam64: false,
+        verifyError: '',
+      });
+      return;
+    }
+
+    const parsed = parseSteam32(trimmed);
+    if (parsed !== null) {
+      const converted = trimmed.length >= 16 && String(parsed) !== trimmed;
+      this.setData({
+        verifyInput: raw,
+        parsedSteam32: parsed,
+        isConvertedFromSteam64: converted,
+        verifyError: '',
+      });
+    } else {
+      this.setData({
+        verifyInput: raw,
+        parsedSteam32: 0,
+        isConvertedFromSteam64: false,
+        verifyError: '格式无效：请输入纯数字 Steam32（好友 ID）或 17 位 Steam64 ID',
+      });
+    }
+  },
+
+  handleFillToStudio() {
+    const steam32 = this.data.parsedSteam32;
+    if (!steam32 || steam32 <= 0) return;
+
+    const adapter = getDefaultAdapter();
+    saveStoredSteam32(steam32, adapter);
+    try {
+      const app = getApp<DotaMomentGlobalData>();
+      if (app?.globalData) {
+        app.globalData.pendingSteam32 = String(steam32);
+      }
+    } catch {
+      // ignore if getApp is unavailable
+    }
+    wx.switchTab({ url: '/pages/studio/index' });
   },
 
   goBackToStudio() {
     wx.switchTab({ url: '/pages/studio/index' });
+  },
+
+  onShareAppMessage(): WechatMiniprogram.CustomShareContent {
+    return {
+      title: 'DotaMoment · 3 步开启 Dota 2 公开战绩与查找 Steam32 教程',
+      path: '/pages/guide/index',
+    };
   },
 });

@@ -6,12 +6,14 @@ import { PLAN_NAME_TEXT } from '../utils/format';
 import { BrandMark } from './BrandMark';
 
 export function Navbar() {
-  const { auth, openAuthModal, logout } = useAuth();
+  const { auth, authStatus, openAuthModal, logout, refreshAuth } = useAuth();
   const location = useLocation();
-  const isAdmin = auth.authenticated && auth.user?.role === 'admin';
-  const showAdminNav = isAdmin || !auth.auth_enabled;
+  const isReady = authStatus === 'ready';
+  const isAdmin = isReady && auth.authenticated && auth.user?.role === 'admin';
+  const showAdminNav =
+    isReady && (isAdmin || (!auth.auth_enabled && Boolean(auth.features?.admin_dev_open)));
+  const showSettingsNav = isReady && (auth.authenticated || !auth.auth_enabled);
   const isHome = location.pathname === '/';
-  const isJobs = location.pathname === '/jobs';
 
   const navLinkClass = ({ isActive }: { isActive: boolean }) =>
     cn(
@@ -33,15 +35,10 @@ export function Navbar() {
           : 'border-b border-white/[0.08] bg-[#07080d]/90 backdrop-blur-xl',
       )}
     >
-      <div
-        className={cn(
-          'mx-auto flex items-center justify-between gap-2 sm:gap-3 py-2.5',
-          isJobs ? 'max-w-none px-3 sm:px-6 lg:px-8' : 'max-w-[1220px] px-3 sm:px-6',
-        )}
-      >
+      <div className="mx-auto flex max-w-[1220px] items-center justify-between gap-2 sm:gap-3 px-3 sm:px-6 py-2.5">
         <div className="flex items-center gap-5 min-w-0 shrink-0">
           <Link to="/" className="shrink-0 no-underline">
-            <BrandMark size={24} uppercase={isHome} />
+            <BrandMark size={24} />
           </Link>
 
           <nav className="hidden md:flex items-center gap-1" aria-label="主导航">
@@ -60,7 +57,7 @@ export function Navbar() {
               <Crown className="w-3.5 h-3.5 text-[#f0b849]" />
               会员与积分
             </NavLink>
-            {auth.authenticated && (
+            {showSettingsNav && (
               <NavLink to="/settings" className={navLinkClass}>
                 <Settings className="w-3.5 h-3.5 text-white/60" />
                 设置
@@ -76,7 +73,23 @@ export function Navbar() {
         </div>
 
         <div className="flex min-w-0 items-center gap-1.5 sm:gap-2">
-          {!auth.auth_enabled ? (
+          {authStatus === 'loading' ? (
+            <span
+              className="inline-flex items-center rounded-full border border-white/10 bg-white/[0.04] px-3 py-1 text-xs text-white/50"
+              data-testid="navbar-auth-loading"
+            >
+              会话同步中…
+            </span>
+          ) : authStatus === 'error' ? (
+            <button
+              type="button"
+              onClick={() => void refreshAuth()}
+              data-testid="navbar-auth-retry"
+              className="rounded-lg border border-[#ef5350]/40 bg-[#ef5350]/12 px-3 py-1.5 text-xs font-medium text-[#ffb3b1] transition hover:bg-[#ef5350]/20 cursor-pointer"
+            >
+              重连账号服务
+            </button>
+          ) : !auth.auth_enabled ? (
             <span className="pill ok" title="当前后端处于开源无鉴权模式">
               本地开放模式
             </span>
@@ -181,7 +194,7 @@ export function Navbar() {
         <NavLink to="/billing" className={navLinkClass}>
           会员与积分
         </NavLink>
-        {auth.authenticated && (
+        {showSettingsNav && (
           <NavLink to="/settings" className={navLinkClass}>
             设置
           </NavLink>

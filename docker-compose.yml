@@ -84,8 +84,8 @@ services:
       CLIPS_DIR: /data/clips
       HUD_MODE: clean
       TEMPLATES_DIR: /templates
-      POLL_INTERVAL_SEC: "5"
-      HEARTBEAT_INTERVAL_SEC: "30"
+      POLL_INTERVAL_SEC: "3"
+      HEARTBEAT_INTERVAL_SEC: "15"
       XDG_RUNTIME_DIR: /tmp/xdg-runtime
       PULSE_SERVER: unix:/tmp/pulse-native
       LIBVA_DRIVER_NAME: ${LIBVA_DRIVER_NAME:-}

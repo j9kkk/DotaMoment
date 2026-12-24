@@ -1,8 +1,11 @@
 package payment
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"strings"
 	"time"
@@ -16,20 +19,33 @@ type AdminJobFilter struct {
 	Offset int
 }
 
-// AdminOverview 是 GET /api/admin/overview 的响应结构（对齐 docs/phase2-spec.md §2.5）。
+// AdminWorkerItem 是 GET /api/admin/overview 中单个渲染 Worker 节点的明细视图。
+type AdminWorkerItem struct {
+	WorkerID    string    `json:"worker_id"`
+	Online      bool      `json:"online"`
+	FirstSeenAt time.Time `json:"first_seen_at,omitempty"`
+	LastSeenAt  time.Time `json:"last_seen_at"`
+	LastSeenSec int64     `json:"last_seen_sec"`
+	UptimeSec   int64     `json:"uptime_sec"`
+	JobsClaimed int64     `json:"jobs_claimed"`
+}
+
+// AdminOverview 是 GET /api/admin/overview 的响应结构（对齐 docs/phase2-spec.md §2.5 及 Phase 3 扩展）。
 type AdminOverview struct {
-	UsersTotal      int            `json:"users_total"`
-	ActiveSubs      int            `json:"active_subs"`
-	JobsTotal       int            `json:"jobs_total"`
-	JobsToday       int            `json:"jobs_today"`
-	JobsByStatus    map[string]int `json:"jobs_by_status"`
-	QueueDepth      int            `json:"queue_depth"`
-	InFlightJobs    int            `json:"inflight_jobs"`
-	RevenueFenTotal int64          `json:"revenue_fen_total"`
-	RevenueFenToday int64          `json:"revenue_fen_today"`
-	PaidOrdersTotal int            `json:"paid_orders_total"`
-	WorkerOnline    bool           `json:"worker_online"`
-	ActiveWorkers   int            `json:"active_workers"`
+	UsersTotal      int               `json:"users_total"`
+	ActiveSubs      int               `json:"active_subs"`
+	JobsTotal       int               `json:"jobs_total"`
+	JobsToday       int               `json:"jobs_today"`
+	JobsByStatus    map[string]int    `json:"jobs_by_status"`
+	QueueDepth      int               `json:"queue_depth"`
+	InFlightJobs    int               `json:"inflight_jobs"`
+	RevenueFenTotal int64             `json:"revenue_fen_total"`
+	RevenueFenToday int64             `json:"revenue_fen_today"`
+	PaidOrdersTotal int               `json:"paid_orders_total"`
+	WorkerOnline    bool              `json:"worker_online"`
+	ActiveWorkers   int               `json:"active_workers"`
+	WorkerCount     int               `json:"worker_count"`
+	Workers         []AdminWorkerItem `json:"workers"`
 }
 
 // AdminJobItem 是 GET /api/admin/jobs 的单条任务视图（对齐 docs/phase2-spec.md §2.5）。
@@ -46,8 +62,8 @@ type AdminJobItem struct {
 	CostCredits  int       `json:"cost_credits"`
 	BillingState string    `json:"billing_state"`
 	RetryCount   int       `json:"retry_count"`
-	WorkerID     string    `json:"worker_id,omitempty"`
-	Error        string    `json:"error,omitempty"`
+	WorkerID     string    `json:"worker_id"`
+	Error        string    `json:"error"`
 	CreatedAt    time.Time `json:"created_at"`
 	UpdatedAt    time.Time `json:"updated_at"`
 }
@@ -89,18 +105,45 @@ type AdminBackend interface {
 
 // AdminUserControlBackend 为可选扩展接口，供管理员执行账号封禁/解封与角色提权/降权。
 type AdminUserControlBackend interface {
-	UpdateUserStatus(ctx context.Context, userID, status string) (newStatus string, revokedSessions int64, err error)
-	UpdateUserRole(ctx context.Context, userID, role string) (newRole string, err error)
+	UpdateUserStatus(ctx context.Context, userID, status, operatorID, reason string) (newStatus string, revokedSessions int64, err error)
+	UpdateUserRole(ctx context.Context, userID, role, operatorID, reason string) (newRole string, err error)
+}
+
+// AdminJobCancelResult 是 POST /api/admin/jobs/{id}/cancel 的响应结构。
+type AdminJobCancelResult struct {
+	OK           bool   `json:"ok"`
+	JobID        string `json:"job_id"`
+	UserID       string `json:"user_id,omitempty"`
+	Status       string `json:"status"`
+	BillingState string `json:"billing_state"`
+	Refunded     bool   `json:"refunded"`
+	Reason       string `json:"reason,omitempty"`
+}
+
+// AdminJobControlBackend 为可选扩展接口，供管理员强制终止任意活跃任务并写审计日志。
+type AdminJobControlBackend interface {
+	CancelJob(ctx context.Context, jobID, operatorID, reason string) (*AdminJobCancelResult, error)
+}
+
+// AdminOrderRefundBackend 为可选扩展接口，供未注入 Service 时自定义订单退款后端。
+type AdminOrderRefundBackend interface {
+	RefundOrder(ctx context.Context, orderNo, operatorID, reason string) (*AdminRefundResult, error)
 }
 
 // AdminHandlers 提供 /api/admin/* 轻量管理后台接口。
 type AdminHandlers struct {
 	backend     AdminBackend
 	orderStore  *Store
+	paySvc      *Service
 	idProvider  IdentityProvider
 	authEnabled bool
 	devOpen     bool
 	nowFunc     func() time.Time
+}
+
+// SetPaymentService 注入支付编排服务，用于 POST /api/admin/orders/{order_no}/refund 单事务逆向退款。
+func (h *AdminHandlers) SetPaymentService(svc *Service) {
+	h.paySvc = svc
 }
 
 // NewAdminHandlers 构造管理后台处理器。
@@ -120,7 +163,9 @@ func NewAdminHandlers(backend AdminBackend, orderStore *Store, idProvider Identi
 func (h *AdminHandlers) Register(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/admin/overview", h.handleOverview)
 	mux.HandleFunc("GET /api/admin/jobs", h.handleListJobs)
+	mux.HandleFunc("POST /api/admin/jobs/{id}/cancel", h.handleCancelJob)
 	mux.HandleFunc("GET /api/admin/orders", h.handleListOrders)
+	mux.HandleFunc("POST /api/admin/orders/{order_no}/refund", h.handleRefundOrder)
 	mux.HandleFunc("GET /api/admin/users", h.handleListUsers)
 	mux.HandleFunc("POST /api/admin/users/{id}/credits", h.handleAdjustCredits)
 	mux.HandleFunc("PATCH /api/admin/users/{id}/status", h.handleUpdateUserStatus)
@@ -175,6 +220,12 @@ func (h *AdminHandlers) handleOverview(w http.ResponseWriter, r *http.Request) {
 	}
 	if ov.JobsByStatus == nil {
 		ov.JobsByStatus = map[string]int{}
+	}
+	if ov.Workers == nil {
+		ov.Workers = make([]AdminWorkerItem, 0)
+	}
+	if ov.WorkerCount == 0 && ov.ActiveWorkers > 0 {
+		ov.WorkerCount = ov.ActiveWorkers
 	}
 
 	// 若 backend 未填充订单营收字段且配置了 orderStore，则自动从 orders 表补全真实营收统计。
@@ -343,6 +394,7 @@ func (h *AdminHandlers) handleUpdateUserStatus(w http.ResponseWriter, r *http.Re
 	}
 	var req struct {
 		Status string `json:"status"`
+		Reason string `json:"reason"`
 	}
 	if err := decodeJSONBody(r, maxPaymentJSONBody, &req); err != nil {
 		writeAPIError(w, http.StatusBadRequest, "请求体 JSON 格式错误", "BAD_REQUEST")
@@ -357,7 +409,11 @@ func (h *AdminHandlers) handleUpdateUserStatus(w http.ResponseWriter, r *http.Re
 		writeAPIError(w, http.StatusConflict, "不能封禁当前登录的管理员账号自身", "CONFLICT")
 		return
 	}
-	newStatus, revoked, err := ctrl.UpdateUserStatus(r.Context(), userID, status)
+	operatorID := strings.TrimSpace(caller.UserID)
+	if operatorID == "" {
+		operatorID = "dev_admin"
+	}
+	newStatus, revoked, err := ctrl.UpdateUserStatus(r.Context(), userID, status, operatorID, strings.TrimSpace(req.Reason))
 	if err != nil {
 		if errors.Is(err, ErrUserNotFound) {
 			writeAPIError(w, http.StatusNotFound, "用户不存在", "NOT_FOUND")
@@ -390,7 +446,8 @@ func (h *AdminHandlers) handleUpdateUserRole(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	var req struct {
-		Role string `json:"role"`
+		Role   string `json:"role"`
+		Reason string `json:"reason"`
 	}
 	if err := decodeJSONBody(r, maxPaymentJSONBody, &req); err != nil {
 		writeAPIError(w, http.StatusBadRequest, "请求体 JSON 格式错误", "BAD_REQUEST")
@@ -405,7 +462,11 @@ func (h *AdminHandlers) handleUpdateUserRole(w http.ResponseWriter, r *http.Requ
 		writeAPIError(w, http.StatusConflict, "不能撤销当前登录管理员自身的权限", "CONFLICT")
 		return
 	}
-	newRole, err := ctrl.UpdateUserRole(r.Context(), userID, role)
+	operatorID := strings.TrimSpace(caller.UserID)
+	if operatorID == "" {
+		operatorID = "dev_admin"
+	}
+	newRole, err := ctrl.UpdateUserRole(r.Context(), userID, role, operatorID, strings.TrimSpace(req.Reason))
 	if err != nil {
 		if errors.Is(err, ErrUserNotFound) {
 			writeAPIError(w, http.StatusNotFound, "用户不存在", "NOT_FOUND")
@@ -423,6 +484,115 @@ func (h *AdminHandlers) handleUpdateUserRole(w http.ResponseWriter, r *http.Requ
 		"user_id": userID,
 		"role":    newRole,
 	})
+}
+
+func (h *AdminHandlers) handleRefundOrder(w http.ResponseWriter, r *http.Request) {
+	caller, ok := h.authorize(w, r)
+	if !ok {
+		return
+	}
+	orderNo := strings.TrimSpace(r.PathValue("order_no"))
+	if orderNo == "" {
+		writeAPIError(w, http.StatusBadRequest, "缺少订单号", "BAD_REQUEST")
+		return
+	}
+	var req struct {
+		Reason string `json:"reason"`
+	}
+	if err := decodeOptionalJSONBody(r, maxPaymentJSONBody, &req); err != nil {
+		writeAPIError(w, http.StatusBadRequest, "请求体 JSON 格式错误", "BAD_REQUEST")
+		return
+	}
+	reason := strings.TrimSpace(req.Reason)
+	if reason == "" {
+		writeAPIError(w, http.StatusBadRequest, "退款原因不能为空", "INVALID_REASON")
+		return
+	}
+	operatorID := strings.TrimSpace(caller.UserID)
+	if operatorID == "" {
+		operatorID = "dev_admin"
+	}
+
+	var (
+		res *AdminRefundResult
+		err error
+	)
+	switch {
+	case h.paySvc != nil:
+		res, err = h.paySvc.RefundOrder(r.Context(), orderNo, operatorID, reason)
+	default:
+		if rb, ok := h.backend.(AdminOrderRefundBackend); ok && rb != nil {
+			res, err = rb.RefundOrder(r.Context(), orderNo, operatorID, reason)
+		} else {
+			writeAPIError(w, http.StatusServiceUnavailable, "订单退款服务未配置", "SERVICE_UNAVAILABLE")
+			return
+		}
+	}
+	if err != nil {
+		writePaymentServiceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (h *AdminHandlers) handleCancelJob(w http.ResponseWriter, r *http.Request) {
+	caller, ok := h.authorize(w, r)
+	if !ok {
+		return
+	}
+	ctrl, ok := h.backend.(AdminJobControlBackend)
+	if !ok || ctrl == nil {
+		writeAPIError(w, http.StatusServiceUnavailable, "任务强停服务未启用", "SERVICE_UNAVAILABLE")
+		return
+	}
+	jobID := strings.TrimSpace(r.PathValue("id"))
+	if jobID == "" {
+		writeAPIError(w, http.StatusBadRequest, "缺少任务 ID", "BAD_REQUEST")
+		return
+	}
+	var req struct {
+		Reason string `json:"reason"`
+	}
+	if err := decodeOptionalJSONBody(r, maxPaymentJSONBody, &req); err != nil {
+		writeAPIError(w, http.StatusBadRequest, "请求体 JSON 格式错误", "BAD_REQUEST")
+		return
+	}
+	operatorID := strings.TrimSpace(caller.UserID)
+	if operatorID == "" {
+		operatorID = "dev_admin"
+	}
+	res, err := ctrl.CancelJob(r.Context(), jobID, operatorID, strings.TrimSpace(req.Reason))
+	if err != nil {
+		switch {
+		case errors.Is(err, ErrJobNotFound):
+			writeAPIError(w, http.StatusNotFound, "任务不存在", "NOT_FOUND")
+		case errors.Is(err, ErrJobNotCancellable):
+			writeAPIError(w, http.StatusConflict, "任务已结束，无需终止", "JOB_NOT_CANCELLABLE")
+		default:
+			writeAPIError(w, http.StatusInternalServerError, "强制终止任务失败: "+err.Error(), "INTERNAL_ERROR")
+		}
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+func decodeOptionalJSONBody(r *http.Request, limit int64, dst any) error {
+	if r.Body == nil {
+		return nil
+	}
+	defer r.Body.Close()
+	raw, err := io.ReadAll(io.LimitReader(r.Body, limit+1))
+	if err != nil {
+		return err
+	}
+	if int64(len(raw)) > limit {
+		return errors.New("request body too large")
+	}
+	raw = bytes.TrimSpace(raw)
+	if len(raw) == 0 {
+		return nil
+	}
+	return json.Unmarshal(raw, dst)
 }
 
 func writeAdminAdjustError(w http.ResponseWriter, err error) {

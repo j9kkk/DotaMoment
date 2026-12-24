@@ -516,33 +516,41 @@ func TestWeChatWebOAuthAndMiniprogramMock(t *testing.T) {
 		t.Fatalf("unexpected qr response: %+v", qrResp)
 	}
 
-	// Tampered state rejected -> 400
+	// Tampered state rejected -> 302 redirect to /?auth_error=INVALID_STATE&auth_msg=...
 	badCbRec := httptest.NewRecorder()
 	mux.ServeHTTP(badCbRec, httptest.NewRequest(http.MethodGet, "/api/auth/wechat/callback?code=valid_web_code&state="+url.QueryEscape(qrResp.State+"tamper"), nil))
-	if badCbRec.Code != http.StatusBadRequest {
-		t.Fatalf("expected 400 for tampered state, got %d", badCbRec.Code)
+	if badCbRec.Code != http.StatusFound {
+		t.Fatalf("expected 302 for tampered state, got %d body=%s", badCbRec.Code, badCbRec.Body.String())
+	}
+	badLoc, err := url.Parse(badCbRec.Header().Get("Location"))
+	if err != nil || badLoc.Path != "/" || badLoc.Query().Get("auth_error") != "INVALID_STATE" || badLoc.Query().Get("auth_msg") == "" {
+		t.Fatalf("expected 302 /?auth_error=INVALID_STATE&auth_msg=..., got %q", badCbRec.Header().Get("Location"))
 	}
 
-	// Expired state (>10 min) rejected -> 400
+	// Expired state (>10 min) rejected -> 302 redirect to /?auth_error=INVALID_STATE&auth_msg=...
 	h.SetClock(func() time.Time { return now.Add(11 * time.Minute) })
 	expCbRec := httptest.NewRecorder()
 	mux.ServeHTTP(expCbRec, httptest.NewRequest(http.MethodGet, "/api/auth/wechat/callback?code=valid_web_code&state="+url.QueryEscape(qrResp.State), nil))
-	if expCbRec.Code != http.StatusBadRequest {
-		t.Fatalf("expected 400 for expired state, got %d", expCbRec.Code)
+	if expCbRec.Code != http.StatusFound {
+		t.Fatalf("expected 302 for expired state, got %d body=%s", expCbRec.Code, expCbRec.Body.String())
+	}
+	expLoc, err := url.Parse(expCbRec.Header().Get("Location"))
+	if err != nil || expLoc.Path != "/" || expLoc.Query().Get("auth_error") != "INVALID_STATE" || expLoc.Query().Get("auth_msg") == "" {
+		t.Fatalf("expected 302 /?auth_error=INVALID_STATE&auth_msg=..., got %q", expCbRec.Header().Get("Location"))
 	}
 
-	// Valid callback within TTL -> 302 to sanitized "/" (not //evil.com!) + sets dm_session
+	// Valid callback within TTL -> 302 to sanitized "/?auth_ok=wechat_login" (not //evil.com!) + sets dm_session
 	h.SetClock(func() time.Time { return now.Add(2 * time.Minute) })
 	okCbRec := httptest.NewRecorder()
 	mux.ServeHTTP(okCbRec, httptest.NewRequest(http.MethodGet, "/api/auth/wechat/callback?code=valid_web_code&state="+url.QueryEscape(qrResp.State), nil))
 	if okCbRec.Code != http.StatusFound {
 		t.Fatalf("expected 302 on callback, got %d body=%s", okCbRec.Code, okCbRec.Body.String())
 	}
-	if loc := okCbRec.Header().Get("Location"); loc != "/" {
-		t.Fatalf("expected open-redirect neutralized to '/', got %q", loc)
+	if loc := okCbRec.Header().Get("Location"); loc != "/?auth_ok=wechat_login" {
+		t.Fatalf("expected open-redirect neutralized to '/?auth_ok=wechat_login', got %q", loc)
 	}
 
-	// Valid return_to (/studio) preserved
+	// Valid return_to (/studio) preserved + auth_ok=wechat_login
 	qrReq2 := httptest.NewRequest(http.MethodGet, "/api/auth/wechat/qr?return_to=/studio", nil)
 	qrRec2 := httptest.NewRecorder()
 	mux.ServeHTTP(qrRec2, qrReq2)
@@ -552,8 +560,8 @@ func TestWeChatWebOAuthAndMiniprogramMock(t *testing.T) {
 	_ = json.Unmarshal(qrRec2.Body.Bytes(), &qrResp2)
 	cbRec2 := httptest.NewRecorder()
 	mux.ServeHTTP(cbRec2, httptest.NewRequest(http.MethodGet, "/api/auth/wechat/callback?code=valid_web_code&state="+url.QueryEscape(qrResp2.State), nil))
-	if cbRec2.Code != http.StatusFound || cbRec2.Header().Get("Location") != "/studio" {
-		t.Fatalf("expected 302 to /studio, got %d loc=%q", cbRec2.Code, cbRec2.Header().Get("Location"))
+	if cbRec2.Code != http.StatusFound || cbRec2.Header().Get("Location") != "/studio?auth_ok=wechat_login" {
+		t.Fatalf("expected 302 to /studio?auth_ok=wechat_login, got %d loc=%q", cbRec2.Code, cbRec2.Header().Get("Location"))
 	}
 
 	// 2. Miniprogram login with same unionid merges into the SAME user account and sets wechat_mp_openid!
@@ -1015,12 +1023,16 @@ func TestEmailRegisterLoginAndOptionalBindingsLifecycle(t *testing.T) {
 	}
 	_ = json.Unmarshal(bindQRRec.Body.Bytes(), &qrResp)
 
-	// Callback without matching session -> 401
+	// Callback without matching session -> 302 to /studio?auth_error=UNAUTHORIZED&auth_msg=...
 	cbNoAuth := httptest.NewRequest(http.MethodGet, "/api/auth/wechat/callback?code=ok&state="+url.QueryEscape(qrResp.State), nil)
 	cbNoAuthRec := httptest.NewRecorder()
 	root.ServeHTTP(cbNoAuthRec, cbNoAuth)
-	if cbNoAuthRec.Code != http.StatusUnauthorized {
-		t.Fatalf("expected 401 bind callback without session, got %d", cbNoAuthRec.Code)
+	if cbNoAuthRec.Code != http.StatusFound {
+		t.Fatalf("expected 302 bind callback without session, got %d", cbNoAuthRec.Code)
+	}
+	noAuthLoc, err := url.Parse(cbNoAuthRec.Header().Get("Location"))
+	if err != nil || noAuthLoc.Path != "/studio" || noAuthLoc.Query().Get("auth_error") != "UNAUTHORIZED" || noAuthLoc.Query().Get("auth_msg") == "" {
+		t.Fatalf("expected 302 /studio?auth_error=UNAUTHORIZED&auth_msg=..., got %q", cbNoAuthRec.Header().Get("Location"))
 	}
 
 	// Callback with matching session -> 302 redirect & user1 now has wechat_bound=true
@@ -1028,15 +1040,15 @@ func TestEmailRegisterLoginAndOptionalBindingsLifecycle(t *testing.T) {
 	cbAuth.Header.Set("Authorization", "Bearer "+regResp1.Token)
 	cbAuthRec := httptest.NewRecorder()
 	root.ServeHTTP(cbAuthRec, cbAuth)
-	if cbAuthRec.Code != http.StatusFound || cbAuthRec.Header().Get("Location") != "/studio" {
-		t.Fatalf("expected 302 /studio on bind callback, got %d loc=%q body=%s", cbAuthRec.Code, cbAuthRec.Header().Get("Location"), cbAuthRec.Body.String())
+	if cbAuthRec.Code != http.StatusFound || cbAuthRec.Header().Get("Location") != "/studio?auth_ok=wechat_bind" {
+		t.Fatalf("expected 302 /studio?auth_ok=wechat_bind on bind callback, got %d loc=%q body=%s", cbAuthRec.Code, cbAuthRec.Header().Get("Location"), cbAuthRec.Body.String())
 	}
 	u1, _ := store.GetUserByID(regResp1.User.ID)
 	if !u1.WeChatBound || u1.WeChatUnionID != "union_ok" {
 		t.Fatalf("expected user1 wechat bound, got %+v", u1)
 	}
 
-	// User2 tries to bind same WeChat -> 409
+	// User2 tries to bind same WeChat -> 302 with auth_error=WECHAT_ALREADY_BOUND
 	bindQR2 := httptest.NewRequest(http.MethodGet, "/api/me/wechat/bind-qr", nil)
 	bindQR2.Header.Set("Authorization", "Bearer "+regResp2.Token)
 	bindQR2Rec := httptest.NewRecorder()
@@ -1049,8 +1061,12 @@ func TestEmailRegisterLoginAndOptionalBindingsLifecycle(t *testing.T) {
 	cbDup.Header.Set("Authorization", "Bearer "+regResp2.Token)
 	cbDupRec := httptest.NewRecorder()
 	root.ServeHTTP(cbDupRec, cbDup)
-	if cbDupRec.Code != http.StatusConflict {
-		t.Fatalf("expected 409 duplicate wechat bind, got %d body=%s", cbDupRec.Code, cbDupRec.Body.String())
+	if cbDupRec.Code != http.StatusFound {
+		t.Fatalf("expected 302 duplicate wechat bind, got %d body=%s", cbDupRec.Code, cbDupRec.Body.String())
+	}
+	dupLoc, err := url.Parse(cbDupRec.Header().Get("Location"))
+	if err != nil || dupLoc.Path != "/" || dupLoc.Query().Get("auth_error") != "WECHAT_ALREADY_BOUND" || dupLoc.Query().Get("auth_msg") == "" {
+		t.Fatalf("expected 302 /?auth_error=WECHAT_ALREADY_BOUND&auth_msg=..., got %q", cbDupRec.Header().Get("Location"))
 	}
 
 	// User1 unbinds WeChat (allowed because email+password are set) -> 200
@@ -1152,5 +1168,598 @@ func TestEmailRegisterLoginAndOptionalBindingsLifecycle(t *testing.T) {
 	_ = json.Unmarshal(meAdminRec.Body.Bytes(), &meAdminResp)
 	if !meAdminResp.UnlimitedCredits {
 		t.Fatalf("expected unlimited_credits=true for admin in /api/auth/me, body=%s", meAdminRec.Body.String())
+	}
+}
+
+func TestAuthMeRuntimeFeaturesInjection(t *testing.T) {
+	db := openTestDB(t)
+	cfg := Config{Enabled: false, SessionSecret: "feat-secret"}
+	store, err := NewStore(db, cfg)
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	h := NewHandlers(store, cfg, HandlerDeps{
+		AdminDevOpen:   true,
+		WatcherEnabled: true,
+	})
+	mux := http.NewServeMux()
+	h.Register(mux)
+	root := NewMiddleware(store, cfg).Wrap(mux)
+
+	req := httptest.NewRequest(http.MethodGet, "/api/auth/me", nil)
+	rec := httptest.NewRecorder()
+	root.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /api/auth/me failed: %d %s", rec.Code, rec.Body.String())
+	}
+	var resp struct {
+		Features struct {
+			AdminDevOpen   bool `json:"admin_dev_open"`
+			WatcherEnabled bool `json:"watcher_enabled"`
+		} `json:"features"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("unmarshal me: %v", err)
+	}
+	if !resp.Features.AdminDevOpen || !resp.Features.WatcherEnabled {
+		t.Fatalf("expected admin_dev_open=true and watcher_enabled=true, got %+v", resp.Features)
+	}
+
+	// SetRuntimeFeatures updates runtime flags dynamically
+	h.SetRuntimeFeatures(false, true)
+	rec2 := httptest.NewRecorder()
+	root.ServeHTTP(rec2, httptest.NewRequest(http.MethodGet, "/api/auth/me", nil))
+	_ = json.Unmarshal(rec2.Body.Bytes(), &resp)
+	if resp.Features.AdminDevOpen || !resp.Features.WatcherEnabled {
+		t.Fatalf("expected admin_dev_open=false and watcher_enabled=true after SetRuntimeFeatures, got %+v", resp.Features)
+	}
+}
+
+func TestStorageFeaturesExposedInMe(t *testing.T) {
+	db := openTestDB(t)
+	cfg := Config{Enabled: true, SessionSecret: "storage-features-sec"}
+	store, err := NewStore(db, cfg)
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	h := NewHandlers(store, cfg, HandlerDeps{})
+	mux := http.NewServeMux()
+	h.Register(mux)
+	root := NewMiddleware(store, cfg).Wrap(mux)
+
+	getFeatures := func() map[string]any {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		root.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/auth/me", nil))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET /api/auth/me failed: %d %s", rec.Code, rec.Body.String())
+		}
+		var raw struct {
+			Features map[string]any `json:"features"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &raw); err != nil {
+			t.Fatalf("unmarshal: %v", err)
+		}
+		return raw.Features
+	}
+
+	// 默认值：storage_backend="local", outputs_ttl_days=0, clips_ttl_days=0
+	f0 := getFeatures()
+	if f0["storage_backend"] != "local" || f0["outputs_ttl_days"] != float64(0) || f0["clips_ttl_days"] != float64(0) {
+		t.Fatalf("unexpected default storage features: %+v", f0)
+	}
+
+	// 通过 SetStorageFeatures 动态注入 local + TTL
+	h.SetStorageFeatures("local", 14, 7)
+	f1 := getFeatures()
+	if f1["storage_backend"] != "local" || f1["outputs_ttl_days"] != float64(14) || f1["clips_ttl_days"] != float64(7) {
+		t.Fatalf("unexpected local storage features: %+v", f1)
+	}
+
+	// 切换 s3 并校验负数兜底为 0
+	h.SetStorageFeatures("s3", -3, -1)
+	f2 := getFeatures()
+	if f2["storage_backend"] != "s3" || f2["outputs_ttl_days"] != float64(0) || f2["clips_ttl_days"] != float64(0) {
+		t.Fatalf("unexpected s3/clamped storage features: %+v", f2)
+	}
+}
+
+func TestEmailLoginThenBindMiniprogramWithBearerToken(t *testing.T) {
+	db := openTestDB(t)
+	mockWX := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/sns/jscode2session" {
+			http.NotFound(w, r)
+			return
+		}
+		switch r.URL.Query().Get("js_code") {
+		case "code_mp_alice":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"openid":      "mp_openid_alice",
+				"unionid":     "union_alice",
+				"session_key": "sk_alice",
+			})
+		case "code_mp_other":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"openid":      "mp_openid_other",
+				"unionid":     "union_other",
+				"session_key": "sk_other",
+			})
+		default:
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"errcode": 40029,
+				"errmsg":  "invalid code",
+			})
+		}
+	}))
+	defer mockWX.Close()
+
+	cfg := Config{
+		Enabled:           true,
+		SessionSecret:     "mp-bind-e2e-secret",
+		WeChatMPAppID:     "wx_mp_appid",
+		WeChatMPAppSecret: "wx_mp_secret",
+	}
+	store, err := NewStore(db, cfg)
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	wc := NewWeChatClient(cfg)
+	wc.APIBaseURL = mockWX.URL
+	wc.HTTPClient = mockWX.Client()
+
+	mw := NewMiddleware(store, cfg)
+	h := NewHandlers(store, cfg, HandlerDeps{WeChat: wc})
+	mux := http.NewServeMux()
+	h.Register(mux)
+	root := mw.Wrap(mux)
+
+	// 1. 邮箱注册 + 邮箱登录获取 Bearer Token（模拟小程序内关联已有 Web 邮箱号）
+	regReq := httptest.NewRequest(http.MethodPost, "/api/auth/register", strings.NewReader(`{"email":"alice@example.com","password":"Password123!","nickname":"Alice"}`))
+	regRec := httptest.NewRecorder()
+	root.ServeHTTP(regRec, regReq)
+	if regRec.Code != http.StatusCreated {
+		t.Fatalf("register failed: %d %s", regRec.Code, regRec.Body.String())
+	}
+
+	loginReq := httptest.NewRequest(http.MethodPost, "/api/auth/login", strings.NewReader(`{"email":"alice@example.com","password":"Password123!"}`))
+	loginRec := httptest.NewRecorder()
+	root.ServeHTTP(loginRec, loginReq)
+	if loginRec.Code != http.StatusOK {
+		t.Fatalf("login failed: %d %s", loginRec.Code, loginRec.Body.String())
+	}
+	var loginResp struct {
+		Token string `json:"token"`
+		User  User   `json:"user"`
+	}
+	if err := json.Unmarshal(loginRec.Body.Bytes(), &loginResp); err != nil {
+		t.Fatalf("decode loginResp: %v", err)
+	}
+	if loginResp.Token == "" || loginResp.User.WeChatBound {
+		t.Fatalf("expected valid token and wechat_bound=false initially: %+v", loginResp)
+	}
+
+	// 2. 未登录调 bind-miniprogram -> 401 UNAUTHORIZED
+	unauthRec := httptest.NewRecorder()
+	root.ServeHTTP(unauthRec, httptest.NewRequest(http.MethodPost, "/api/me/wechat/bind-miniprogram", strings.NewReader(`{"code":"code_mp_alice"}`)))
+	if unauthRec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 for unauthenticated bind-miniprogram, got %d %s", unauthRec.Code, unauthRec.Body.String())
+	}
+
+	// 3. 持 Bearer Token 调 POST /api/me/wechat/bind-miniprogram -> 200 ok:true, user.wechat_bound=true
+	bindReq := httptest.NewRequest(http.MethodPost, "/api/me/wechat/bind-miniprogram", strings.NewReader(`{"code":"code_mp_alice","nickname":"WXAlice"}`))
+	bindReq.Header.Set("Authorization", "Bearer "+loginResp.Token)
+	bindRec := httptest.NewRecorder()
+	root.ServeHTTP(bindRec, bindReq)
+	if bindRec.Code != http.StatusOK {
+		t.Fatalf("bind-miniprogram failed: %d %s", bindRec.Code, bindRec.Body.String())
+	}
+	var bindResp struct {
+		OK   bool `json:"ok"`
+		User User `json:"user"`
+	}
+	if err := json.Unmarshal(bindRec.Body.Bytes(), &bindResp); err != nil {
+		t.Fatalf("decode bindResp: %v", err)
+	}
+	if !bindResp.OK || !bindResp.User.WeChatBound || bindResp.User.ID != loginResp.User.ID || bindResp.User.Email != "alice@example.com" {
+		t.Fatalf("unexpected bindResp: %+v", bindResp)
+	}
+
+	// 4. GET /api/auth/me 持 Bearer Token 确认 wechat_bound=true
+	meReq := httptest.NewRequest(http.MethodGet, "/api/auth/me", nil)
+	meReq.Header.Set("Authorization", "Bearer "+loginResp.Token)
+	meRec := httptest.NewRecorder()
+	root.ServeHTTP(meRec, meReq)
+	var meResp struct {
+		Authenticated bool  `json:"authenticated"`
+		User          *User `json:"user"`
+	}
+	_ = json.Unmarshal(meRec.Body.Bytes(), &meResp)
+	if !meResp.Authenticated || meResp.User == nil || !meResp.User.WeChatBound {
+		t.Fatalf("expected /api/auth/me user.wechat_bound=true, got %+v", meResp)
+	}
+
+	// 5. 绑定后直接通过小程序 wx.login 登录应无缝命中同一个邮箱账号（跨端合流）
+	mpLoginRec := httptest.NewRecorder()
+	root.ServeHTTP(mpLoginRec, httptest.NewRequest(http.MethodPost, "/api/auth/wechat/miniprogram", strings.NewReader(`{"code":"code_mp_alice"}`)))
+	if mpLoginRec.Code != http.StatusOK {
+		t.Fatalf("mp login after bind failed: %d %s", mpLoginRec.Code, mpLoginRec.Body.String())
+	}
+	var mpLoginResp struct {
+		IsNewUser bool `json:"is_new_user"`
+		User      User `json:"user"`
+	}
+	_ = json.Unmarshal(mpLoginRec.Body.Bytes(), &mpLoginResp)
+	if mpLoginResp.IsNewUser || mpLoginResp.User.ID != loginResp.User.ID || mpLoginResp.User.Email != "alice@example.com" {
+		t.Fatalf("expected mp login to resolve same email user %s, got %+v", loginResp.User.ID, mpLoginResp)
+	}
+
+	// 6. 同一用户幂等重复绑定同一微信 -> 200 ok:true
+	rebindReq := httptest.NewRequest(http.MethodPost, "/api/me/wechat/bind-miniprogram", strings.NewReader(`{"code":"code_mp_alice"}`))
+	rebindReq.Header.Set("Authorization", "Bearer "+loginResp.Token)
+	rebindRec := httptest.NewRecorder()
+	root.ServeHTTP(rebindRec, rebindReq)
+	if rebindRec.Code != http.StatusOK {
+		t.Fatalf("idempotent re-bind should return 200, got %d %s", rebindRec.Code, rebindRec.Body.String())
+	}
+
+	// 7. 同一用户尝试改绑其他微信（未先解绑）-> 409 WECHAT_ALREADY_BOUND
+	swapReq := httptest.NewRequest(http.MethodPost, "/api/me/wechat/bind-miniprogram", strings.NewReader(`{"code":"code_mp_other"}`))
+	swapReq.Header.Set("Authorization", "Bearer "+loginResp.Token)
+	swapRec := httptest.NewRecorder()
+	root.ServeHTTP(swapRec, swapReq)
+	if swapRec.Code != http.StatusConflict {
+		t.Fatalf("expected 409 when binding different wechat to already-bound account, got %d %s", swapRec.Code, swapRec.Body.String())
+	}
+	var swapErr map[string]string
+	_ = json.Unmarshal(swapRec.Body.Bytes(), &swapErr)
+	if swapErr["code"] != "WECHAT_ALREADY_BOUND" || swapErr["error"] == "" {
+		t.Fatalf("expected WECHAT_ALREADY_BOUND with message, got %+v", swapErr)
+	}
+
+	// 8. 另一个邮箱账号尝试绑定已被 Alice 占用的微信 OpenID -> 409 WECHAT_ALREADY_BOUND
+	bobRegRec := httptest.NewRecorder()
+	root.ServeHTTP(bobRegRec, httptest.NewRequest(http.MethodPost, "/api/auth/register", strings.NewReader(`{"email":"bob@example.com","password":"Password123!","nickname":"Bob"}`)))
+	var bobReg struct {
+		Token string `json:"token"`
+	}
+	_ = json.Unmarshal(bobRegRec.Body.Bytes(), &bobReg)
+	dupReq := httptest.NewRequest(http.MethodPost, "/api/me/wechat/bind-miniprogram", strings.NewReader(`{"code":"code_mp_alice"}`))
+	dupReq.Header.Set("Authorization", "Bearer "+bobReg.Token)
+	dupRec := httptest.NewRecorder()
+	root.ServeHTTP(dupRec, dupReq)
+	if dupRec.Code != http.StatusConflict {
+		t.Fatalf("expected 409 when binding already-bound wechat to bob, got %d %s", dupRec.Code, dupRec.Body.String())
+	}
+	var dupErr map[string]string
+	_ = json.Unmarshal(dupRec.Body.Bytes(), &dupErr)
+	if dupErr["code"] != "WECHAT_ALREADY_BOUND" || !strings.Contains(dupErr["error"], "已绑定其他账号") {
+		t.Fatalf("expected WECHAT_ALREADY_BOUND with clear message, got %+v", dupErr)
+	}
+
+	// 9. 被封禁用户持未失效的 Bearer Token -> 403 USER_BANNED
+	if _, err := db.Exec(`UPDATE users SET status = ? WHERE id = ?`, StatusBanned, loginResp.User.ID); err != nil {
+		t.Fatalf("ban alice in db: %v", err)
+	}
+	banReq := httptest.NewRequest(http.MethodPost, "/api/me/wechat/bind-miniprogram", strings.NewReader(`{"code":"code_mp_alice"}`))
+	banReq.Header.Set("Authorization", "Bearer "+loginResp.Token)
+	banRec := httptest.NewRecorder()
+	root.ServeHTTP(banRec, banReq)
+	if banRec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for banned user, got %d %s", banRec.Code, banRec.Body.String())
+	}
+	var banErr map[string]string
+	_ = json.Unmarshal(banRec.Body.Bytes(), &banErr)
+	if banErr["code"] != AuthErrorUserBanned {
+		t.Fatalf("expected USER_BANNED code, got %+v", banErr)
+	}
+}
+
+func TestMiddlewareBannedAndExpiredSessions(t *testing.T) {
+	db := openTestDB(t)
+	now := time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC)
+	cfg := Config{
+		Enabled:        true,
+		SessionSecret:  "mw-ban-secret",
+		SessionTTLDays: 1,
+	}
+	store, err := NewStore(db, cfg)
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	store.SetClock(func() time.Time { return now })
+
+	u, err := store.RegisterEmailUserVerified("victim@example.com", "StrongPass123!", "Victim", 0, true)
+	if err != nil {
+		t.Fatalf("RegisterEmailUserVerified: %v", err)
+	}
+	tok, _, _, err := store.CreateSession(u.ID, ClientTypeWeb, "UA", "127.0.0.1")
+	if err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+
+	mw := NewMiddleware(store, cfg)
+	mw.SetClock(func() time.Time { return now })
+	h := NewHandlers(store, cfg, HandlerDeps{})
+	h.SetClock(func() time.Time { return now })
+
+	mux := http.NewServeMux()
+	h.Register(mux)
+	mux.Handle("GET /api/protected", mw.RequireAuth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		writeAuthJSON(w, http.StatusOK, map[string]bool{"ok": true})
+	})))
+	root := mw.Wrap(mux)
+
+	// 1. Normal guest without credentials: no auth_error, is_guest=true, dm_guest issued
+	guestRec := httptest.NewRecorder()
+	root.ServeHTTP(guestRec, httptest.NewRequest(http.MethodGet, "/api/auth/me", nil))
+	var guestMe map[string]any
+	_ = json.Unmarshal(guestRec.Body.Bytes(), &guestMe)
+	if guestMe["authenticated"] != false || guestMe["is_guest"] != true {
+		t.Fatalf("normal guest mismatch: %v", guestMe)
+	}
+	if _, hasErr := guestMe["auth_error"]; hasErr {
+		t.Fatalf("normal guest should not have auth_error: %v", guestMe)
+	}
+
+	// 2. Mark user banned directly in DB while session row still exists -> GetSessionUser returns ErrUserBanned
+	if _, err := db.Exec(`UPDATE users SET status = ? WHERE id = ?`, StatusBanned, u.ID); err != nil {
+		t.Fatalf("ban user in db: %v", err)
+	}
+
+	// 2a. Banned user via dm_session cookie -> clears dm_session, NO dm_guest, /api/auth/me returns is_guest=false + USER_BANNED
+	banCookieReq := httptest.NewRequest(http.MethodGet, "/api/auth/me", nil)
+	banCookieReq.AddCookie(&http.Cookie{Name: SessionCookieName, Value: tok})
+	banCookieRec := httptest.NewRecorder()
+	root.ServeHTTP(banCookieRec, banCookieReq)
+	if banCookieRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 on /api/auth/me for banned user, got %d", banCookieRec.Code)
+	}
+	var banMe map[string]any
+	_ = json.Unmarshal(banCookieRec.Body.Bytes(), &banMe)
+	if banMe["authenticated"] != false || banMe["is_guest"] != false || banMe["auth_error"] != AuthErrorUserBanned {
+		t.Fatalf("expected authenticated=false, is_guest=false, auth_error=USER_BANNED, got %v", banMe)
+	}
+	clearedSession := false
+	issuedGuest := false
+	for _, c := range banCookieRec.Result().Cookies() {
+		if c.Name == SessionCookieName && c.MaxAge < 0 {
+			clearedSession = true
+		}
+		if c.Name == GuestCookieName {
+			issuedGuest = true
+		}
+	}
+	if !clearedSession {
+		t.Fatalf("expected dm_session cookie to be cleared on banned user request")
+	}
+	if issuedGuest {
+		t.Fatalf("banned user must NOT be issued dm_guest cookie")
+	}
+
+	// 2b. Banned user via Authorization: Bearer hitting RequireAuth -> 403 USER_BANNED, no cookies set
+	banProtReq := httptest.NewRequest(http.MethodGet, "/api/protected", nil)
+	banProtReq.Header.Set("Authorization", "Bearer "+tok)
+	banProtRec := httptest.NewRecorder()
+	root.ServeHTTP(banProtRec, banProtReq)
+	if banProtRec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 on RequireAuth for banned user, got %d body=%s", banProtRec.Code, banProtRec.Body.String())
+	}
+	var banErr map[string]string
+	_ = json.Unmarshal(banProtRec.Body.Bytes(), &banErr)
+	if banErr["code"] != AuthErrorUserBanned || banErr["error"] != "账号已被封禁，无法继续操作" {
+		t.Fatalf("unexpected banned error body: %v", banErr)
+	}
+	if len(banProtRec.Result().Cookies()) != 0 {
+		t.Fatalf("banned bearer request should not set any cookies, got %v", banProtRec.Result().Cookies())
+	}
+
+	// 3. Unban user & advance clock past TTL -> ErrSessionExpired -> clears cookie + SESSION_EXPIRED
+	if _, err := db.Exec(`UPDATE users SET status = ? WHERE id = ?`, StatusActive, u.ID); err != nil {
+		t.Fatalf("unban user: %v", err)
+	}
+	mw.SetClock(func() time.Time { return now.Add(48 * time.Hour) })
+	expReq := httptest.NewRequest(http.MethodGet, "/api/auth/me", nil)
+	expReq.AddCookie(&http.Cookie{Name: SessionCookieName, Value: tok})
+	expRec := httptest.NewRecorder()
+	root.ServeHTTP(expRec, expReq)
+	var expMe map[string]any
+	_ = json.Unmarshal(expRec.Body.Bytes(), &expMe)
+	if expMe["authenticated"] != false || expMe["auth_error"] != AuthErrorSessionExpired {
+		t.Fatalf("expected SESSION_EXPIRED on expired session cookie, got %v", expMe)
+	}
+	clearedExpired := false
+	for _, c := range expRec.Result().Cookies() {
+		if c.Name == SessionCookieName && c.MaxAge < 0 {
+			clearedExpired = true
+		}
+	}
+	if !clearedExpired {
+		t.Fatalf("expected expired dm_session cookie to be cleared")
+	}
+
+	// 4. Invalid Bearer token -> SESSION_EXPIRED without clearing dm_session cookie
+	invBearerReq := httptest.NewRequest(http.MethodGet, "/api/auth/me", nil)
+	invBearerReq.Header.Set("Authorization", "Bearer completely-bogus-token")
+	invBearerRec := httptest.NewRecorder()
+	root.ServeHTTP(invBearerRec, invBearerReq)
+	var invMe map[string]any
+	_ = json.Unmarshal(invBearerRec.Body.Bytes(), &invMe)
+	if invMe["authenticated"] != false || invMe["auth_error"] != AuthErrorSessionExpired {
+		t.Fatalf("expected SESSION_EXPIRED on invalid bearer token, got %v", invMe)
+	}
+}
+
+func TestValidateRuntimeConfig(t *testing.T) {
+	cases := []struct {
+		name    string
+		cfg     Config
+		wantErr bool
+	}{
+		{
+			name:    "auth disabled",
+			cfg:     Config{Enabled: false, EmailVerifyRequired: true, EmailProvider: EmailProviderSandbox},
+			wantErr: false,
+		},
+		{
+			name:    "email verify not required",
+			cfg:     Config{Enabled: true, EmailVerifyRequired: false, EmailProvider: EmailProviderSandbox},
+			wantErr: false,
+		},
+		{
+			name:    "dev login enabled with sandbox",
+			cfg:     Config{Enabled: true, EmailVerifyRequired: true, DevLoginEnabled: true, EmailProvider: EmailProviderSandbox},
+			wantErr: false,
+		},
+		{
+			name:    "prod verify required with sandbox -> fail-fast",
+			cfg:     Config{Enabled: true, EmailVerifyRequired: true, DevLoginEnabled: false, EmailProvider: EmailProviderSandbox},
+			wantErr: true,
+		},
+		{
+			name:    "prod verify required with empty provider and no smtp host -> fail-fast",
+			cfg:     Config{Enabled: true, EmailVerifyRequired: true, DevLoginEnabled: false},
+			wantErr: true,
+		},
+		{
+			name:    "prod verify required with smtp but missing host -> fail-fast",
+			cfg:     Config{Enabled: true, EmailVerifyRequired: true, DevLoginEnabled: false, EmailProvider: EmailProviderSMTP, SMTPFrom: "noreply@example.com"},
+			wantErr: true,
+		},
+		{
+			name:    "prod verify required with smtp but missing from and username -> fail-fast",
+			cfg:     Config{Enabled: true, EmailVerifyRequired: true, DevLoginEnabled: false, EmailProvider: EmailProviderSMTP, SMTPHost: "smtp.example.com"},
+			wantErr: true,
+		},
+		{
+			name:    "prod verify required with complete smtp config",
+			cfg:     Config{Enabled: true, EmailVerifyRequired: true, DevLoginEnabled: false, EmailProvider: EmailProviderSMTP, SMTPHost: "smtp.example.com", SMTPFrom: "noreply@example.com"},
+			wantErr: false,
+		},
+		{
+			name:    "prod verify required with inferred smtp via host and username",
+			cfg:     Config{Enabled: true, EmailVerifyRequired: true, DevLoginEnabled: false, SMTPHost: "smtp.example.com", SMTPUsername: "bot@example.com"},
+			wantErr: false,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			err := ValidateRuntimeConfig(tc.cfg)
+			if tc.wantErr && err == nil {
+				t.Fatalf("expected error for %+v, got nil", tc.cfg)
+			}
+			if !tc.wantErr && err != nil {
+				t.Fatalf("unexpected error for %+v: %v", tc.cfg, err)
+			}
+		})
+	}
+}
+
+func TestWeChatCallbackPreservesQueryAndRedirectsAllErrors(t *testing.T) {
+	db := openTestDB(t)
+	mockWX := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/sns/oauth2/access_token":
+			if r.URL.Query().Get("code") == "banned_code" {
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"access_token": "tok_ban",
+					"openid":       "web_open_ban",
+					"unionid":      "union_ban",
+				})
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"access_token": "tok_ok",
+				"openid":       "web_open_q",
+				"unionid":      "union_q",
+			})
+		case "/sns/userinfo":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"openid":   r.URL.Query().Get("openid"),
+				"unionid":  "union_q",
+				"nickname": "QueryUser",
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer mockWX.Close()
+
+	now := time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC)
+	cfg := Config{
+		Enabled:            true,
+		SessionSecret:      "wx-q-secret",
+		PublicBaseURL:      "https://dotamoment.cn",
+		WeChatWebAppID:     "wx_web_app",
+		WeChatWebAppSecret: "wx_web_sec",
+		WeChatWebRedirect:  "https://dotamoment.cn/api/auth/wechat/callback",
+	}
+	store, err := NewStore(db, cfg)
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	wc := NewWeChatClient(cfg)
+	wc.APIBaseURL = mockWX.URL
+	wc.HTTPClient = mockWX.Client()
+
+	h := NewHandlers(store, cfg, HandlerDeps{WeChat: wc})
+	h.SetClock(func() time.Time { return now })
+	mux := http.NewServeMux()
+	h.Register(mux)
+
+	state, err := SignOAuthState("/studio?tab=highlights&from=nav", []byte(cfg.SessionSecret), now, 10*time.Minute)
+	if err != nil {
+		t.Fatalf("SignOAuthState: %v", err)
+	}
+
+	// 1. Missing code -> 302 back to /studio keeping existing query + auth_error=BAD_REQUEST
+	noCodeRec := httptest.NewRecorder()
+	mux.ServeHTTP(noCodeRec, httptest.NewRequest(http.MethodGet, "/api/auth/wechat/callback?state="+url.QueryEscape(state), nil))
+	if noCodeRec.Code != http.StatusFound {
+		t.Fatalf("expected 302 for missing code, got %d", noCodeRec.Code)
+	}
+	noCodeLoc, err := url.Parse(noCodeRec.Header().Get("Location"))
+	if err != nil || noCodeLoc.Path != "/studio" ||
+		noCodeLoc.Query().Get("tab") != "highlights" ||
+		noCodeLoc.Query().Get("from") != "nav" ||
+		noCodeLoc.Query().Get("auth_error") != "BAD_REQUEST" ||
+		noCodeLoc.Query().Get("auth_msg") == "" {
+		t.Fatalf("unexpected redirect location on missing code: %q", noCodeRec.Header().Get("Location"))
+	}
+
+	// 2. Successful login -> 302 back to /studio keeping existing query + auth_ok=wechat_login
+	okRec := httptest.NewRecorder()
+	mux.ServeHTTP(okRec, httptest.NewRequest(http.MethodGet, "/api/auth/wechat/callback?code=ok_code&state="+url.QueryEscape(state), nil))
+	if okRec.Code != http.StatusFound {
+		t.Fatalf("expected 302 for ok login, got %d", okRec.Code)
+	}
+	okLoc, err := url.Parse(okRec.Header().Get("Location"))
+	if err != nil || okLoc.Path != "/studio" ||
+		okLoc.Query().Get("tab") != "highlights" ||
+		okLoc.Query().Get("from") != "nav" ||
+		okLoc.Query().Get("auth_ok") != "wechat_login" {
+		t.Fatalf("unexpected redirect location on ok login: %q", okRec.Header().Get("Location"))
+	}
+
+	// 3. Ban the created user -> subsequent WeChat callback redirects with auth_error=USER_BANNED and no session cookie
+	bannedUser, _, err := store.UpsertWeChatWebUser("union_q", "web_open_q", "QueryUser", "")
+	if err != nil {
+		t.Fatalf("UpsertWeChatWebUser: %v", err)
+	}
+	if _, _, err := store.UpdateUserStatus(bannedUser.ID, StatusBanned); err != nil {
+		t.Fatalf("ban user: %v", err)
+	}
+	banRec := httptest.NewRecorder()
+	mux.ServeHTTP(banRec, httptest.NewRequest(http.MethodGet, "/api/auth/wechat/callback?code=ok_code&state="+url.QueryEscape(state), nil))
+	if banRec.Code != http.StatusFound {
+		t.Fatalf("expected 302 for banned wechat callback, got %d", banRec.Code)
+	}
+	banLoc, err := url.Parse(banRec.Header().Get("Location"))
+	if err != nil || banLoc.Path != "/studio" || banLoc.Query().Get("auth_error") != AuthErrorUserBanned || banLoc.Query().Get("auth_msg") == "" {
+		t.Fatalf("unexpected redirect location on banned user callback: %q", banRec.Header().Get("Location"))
+	}
+	for _, c := range banRec.Result().Cookies() {
+		if c.Name == SessionCookieName && c.Value != "" {
+			t.Fatalf("banned user callback must not issue dm_session cookie")
+		}
 	}
 }

@@ -24,6 +24,7 @@ export interface WxDownloadOptions {
   url: string;
   header?: Record<string, string>;
   timeout?: number;
+  onProgress?: (progress: number) => void;
 }
 
 export interface WxDownloadResult {
@@ -50,6 +51,7 @@ export interface WxAdapter extends WxStorageAdapter {
   login(): Promise<{ code: string }>;
   downloadFile(options: WxDownloadOptions): Promise<WxDownloadResult>;
   saveVideoToPhotosAlbum(filePath: string): Promise<void>;
+  saveImageToPhotosAlbum?(filePath: string): Promise<void>;
   requestPayment(params: JSAPIPrepayParams): Promise<void>;
   requestSubscribeMessage(tmplIds: string[]): Promise<Record<string, string>>;
   showModal(options: WxShowModalOptions): Promise<{ confirm: boolean; cancel: boolean }>;
@@ -106,7 +108,7 @@ export function createDefaultWxAdapter(): WxAdapter {
 
     downloadFile(options: WxDownloadOptions): Promise<WxDownloadResult> {
       return new Promise((resolve, reject) => {
-        getGlobalWx().downloadFile({
+        const task = getGlobalWx().downloadFile({
           url: options.url,
           header: options.header,
           timeout: options.timeout,
@@ -117,6 +119,11 @@ export function createDefaultWxAdapter(): WxAdapter {
             }),
           fail: (err) => reject(new Error(err?.errMsg || '文件下载失败')),
         });
+        if (task && typeof task.onProgressUpdate === 'function' && options.onProgress) {
+          task.onProgressUpdate((res) => {
+            options.onProgress?.(res.progress);
+          });
+        }
       });
     },
 
@@ -126,6 +133,16 @@ export function createDefaultWxAdapter(): WxAdapter {
           filePath,
           success: () => resolve(),
           fail: (err) => reject(new Error(err?.errMsg || '保存到相册失败')),
+        });
+      });
+    },
+
+    saveImageToPhotosAlbum(filePath: string): Promise<void> {
+      return new Promise((resolve, reject) => {
+        getGlobalWx().saveImageToPhotosAlbum({
+          filePath,
+          success: () => resolve(),
+          fail: (err) => reject(new Error(err?.errMsg || '保存图片到相册失败')),
         });
       });
     },

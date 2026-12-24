@@ -8,6 +8,8 @@ import (
 	"strings"
 
 	"gopkg.in/yaml.v3"
+
+	"github.com/j9kkk/dotamoment/internal/billing"
 )
 
 // DefaultTemplateID 是模板目录不可用时的内置兜底模板，也是 jobs.template_id 的库级默认值。
@@ -17,28 +19,51 @@ var templateIDRe = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}$`)
 
 // Template 是模板清单的声明式视图（GET /api/templates 返回项）。
 type Template struct {
-	ID          string `json:"id"`
-	Name        string `json:"name"`
-	Description string `json:"description"`
-	Aspect      string `json:"aspect"`
-	Width       int    `json:"width"`
-	Height      int    `json:"height"`
-	FPS         int    `json:"fps"`
-	IsDefault   bool   `json:"is_default"`
-	HasSample   bool   `json:"has_sample,omitempty"`
-	SampleURL   string `json:"sample_url,omitempty"`
-	PosterURL   string `json:"poster_url,omitempty"`
+	ID           string `json:"id"`
+	Name         string `json:"name"`
+	Description  string `json:"description"`
+	Aspect       string `json:"aspect"`
+	Width        int    `json:"width"`
+	Height       int    `json:"height"`
+	FPS          int    `json:"fps"`
+	IsDefault    bool   `json:"is_default"`
+	DefaultBGM   string `json:"default_bgm"`
+	IsPremium    bool   `json:"is_premium"`
+	ExtraCredits int    `json:"extra_credits"`
+	HasSample    bool   `json:"has_sample,omitempty"`
+	SampleURL    string `json:"sample_url,omitempty"`
+	PosterURL    string `json:"poster_url,omitempty"`
+}
+
+type templateAudioFile struct {
+	BGMFile string `yaml:"bgm_file"`
 }
 
 type templateFile struct {
-	ID          string `yaml:"id"`
-	Name        string `yaml:"name"`
-	Description string `yaml:"description"`
-	Aspect      string `yaml:"aspect"`
-	Width       int    `yaml:"width"`
-	Height      int    `yaml:"height"`
-	FPS         int    `yaml:"fps"`
-	IsDefault   bool   `yaml:"is_default"`
+	ID          string            `yaml:"id"`
+	Name        string            `yaml:"name"`
+	Description string            `yaml:"description"`
+	Aspect      string            `yaml:"aspect"`
+	Width       int               `yaml:"width"`
+	Height      int               `yaml:"height"`
+	FPS         int               `yaml:"fps"`
+	IsDefault   bool              `yaml:"is_default"`
+	DefaultBGM  string            `yaml:"default_bgm"`
+	Audio       templateAudioFile `yaml:"audio"`
+}
+
+func normalizeTemplateBGM(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	if strings.ContainsAny(s, `/\`) {
+		s = filepath.Base(strings.ReplaceAll(s, `\`, "/"))
+	}
+	if strings.HasSuffix(strings.ToLower(s), ".mp3") {
+		s = s[:len(s)-4]
+	}
+	return strings.TrimSpace(s)
 }
 
 func fallbackTemplate() Template {
@@ -97,6 +122,10 @@ func LoadTemplates(dir string) (templates []Template, defaultID string, loaded b
 		if name == "" {
 			name = tf.ID
 		}
+		defaultBGM := normalizeTemplateBGM(tf.DefaultBGM)
+		if defaultBGM == "" {
+			defaultBGM = normalizeTemplateBGM(tf.Audio.BGMFile)
+		}
 		templates = append(templates, Template{
 			ID:          tf.ID,
 			Name:        name,
@@ -106,6 +135,7 @@ func LoadTemplates(dir string) (templates []Template, defaultID string, loaded b
 			Height:      tf.Height,
 			FPS:         tf.FPS,
 			IsDefault:   tf.IsDefault,
+			DefaultBGM:  defaultBGM,
 		})
 	}
 	if len(templates) == 0 {
@@ -138,6 +168,17 @@ func (s *Server) templates() ([]Template, string, bool) {
 		dir = TemplatesDirFromEnv()
 	}
 	list, defaultID, loaded := LoadTemplates(dir)
+	engine := s.PolicyEngine
+	if engine == nil {
+		engine = billing.NewPolicyEngine(billing.DefaultPricingConfig())
+	}
+	premCredits := engine.Pricing().PremiumTemplateCredits
+	for i := range list {
+		if engine.IsPremiumTemplate(list[i].ID) {
+			list[i].IsPremium = true
+			list[i].ExtraCredits = premCredits
+		}
+	}
 	if s.Store != nil && s.Store.DataDir() != "" {
 		samplesDir := filepath.Join(s.Store.DataDir(), "samples")
 		for i := range list {

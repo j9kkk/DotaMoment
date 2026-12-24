@@ -42,8 +42,14 @@ var (
 	ErrMissingMPOpenID    = errors.New("请先通过微信小程序登录后再发起 JSAPI 支付")
 	ErrSandboxDisabled    = errors.New("sandbox payment is disabled")
 	ErrWebhookDisabled    = errors.New("wechat webhook is disabled in sandbox mode")
-	ErrOrderNotPending    = errors.New("order is not pending")
-	ErrNotifyUnauthorized = errors.New("wechat notify verification failed")
+	ErrOrderNotPending      = errors.New("order is not pending")
+	ErrOrderAlreadyPaid     = errors.New("order is already paid")
+	ErrOrderAlreadyRefunded = errors.New("order is already refunded")
+	ErrOrderNotPaid         = errors.New("order is not paid")
+	ErrInvalidReason        = errors.New("reason is required")
+	ErrJobNotFound          = errors.New("job not found")
+	ErrJobNotCancellable    = errors.New("job is not cancellable")
+	ErrNotifyUnauthorized   = errors.New("wechat notify verification failed")
 	ErrNotifyMismatch     = errors.New("wechat notify payload mismatch")
 	ErrAmountMismatch     = errors.New("order amount or currency mismatch")
 	ErrNegativeBalance    = errors.New("balance cannot be negative")
@@ -308,6 +314,25 @@ func (s *Store) CloseOrder(orderNo string, now time.Time) (bool, error) {
 	)
 	if err != nil {
 		return false, fmt.Errorf("close order %s: %w", orderNo, err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	return n == 1, nil
+}
+
+// MarkRefundedTx 在同一事务内将 paid 订单原子推进为 refunded，返回是否发生状态变更。
+func (s *Store) MarkRefundedTx(tx *sql.Tx, orderNo string, now time.Time) (bool, error) {
+	res, err := tx.Exec(
+		`UPDATE orders SET status = ?, updated_at = ? WHERE order_no = ? AND status = ?`,
+		StatusRefunded,
+		now.UTC().Unix(),
+		orderNo,
+		StatusPaid,
+	)
+	if err != nil {
+		return false, fmt.Errorf("mark order %s refunded: %w", orderNo, err)
 	}
 	n, err := res.RowsAffected()
 	if err != nil {

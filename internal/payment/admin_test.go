@@ -3,7 +3,9 @@ package payment
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"sync"
@@ -21,8 +23,13 @@ type mockAdminBackend struct {
 	adjustByIdemKey map[string]*AdminCreditAdjustResult
 	lastJobFilter   AdminJobFilter
 	lastUserQuery   string
-	lastOperatorID  string
-	lastIdemKey     string
+	lastOperatorID     string
+	lastIdemKey        string
+	lastStatusReason   string
+	lastRoleReason     string
+	lastCancelJobID    string
+	lastCancelReason   string
+	cancellableJobs    map[string]bool
 }
 
 func newMockAdminBackend() *mockAdminBackend {
@@ -38,6 +45,18 @@ func newMockAdminBackend() *mockAdminBackend {
 			InFlightJobs:  2,
 			WorkerOnline:  true,
 			ActiveWorkers: 1,
+			WorkerCount:   1,
+			Workers: []AdminWorkerItem{
+				{
+					WorkerID:    "gpu-worker-1",
+					Online:      true,
+					FirstSeenAt: now.Add(-10 * time.Minute),
+					LastSeenAt:  now,
+					LastSeenSec: 0,
+					UptimeSec:   600,
+					JobsClaimed: 7,
+				},
+			},
 		},
 		jobs: []AdminJobItem{
 			{
@@ -71,7 +90,55 @@ func newMockAdminBackend() *mockAdminBackend {
 		},
 		balances:        map[string]int{"u_alice": 50},
 		adjustByIdemKey: make(map[string]*AdminCreditAdjustResult),
+		cancellableJobs: map[string]bool{"job_active_1": true, "job_done_1": false},
 	}
+}
+
+func (m *mockAdminBackend) UpdateUserStatus(_ context.Context, userID, status, operatorID, reason string) (string, int64, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.lastOperatorID = operatorID
+	m.lastStatusReason = reason
+	if _, ok := m.balances[userID]; !ok {
+		return "", 0, ErrUserNotFound
+	}
+	return status, 2, nil
+}
+
+func (m *mockAdminBackend) UpdateUserRole(_ context.Context, userID, role, operatorID, reason string) (string, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.lastOperatorID = operatorID
+	m.lastRoleReason = reason
+	if _, ok := m.balances[userID]; !ok {
+		return "", ErrUserNotFound
+	}
+	return role, nil
+}
+
+func (m *mockAdminBackend) CancelJob(_ context.Context, jobID, operatorID, reason string) (*AdminJobCancelResult, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.lastOperatorID = operatorID
+	m.lastCancelJobID = jobID
+	m.lastCancelReason = reason
+	active, exists := m.cancellableJobs[jobID]
+	if !exists {
+		return nil, ErrJobNotFound
+	}
+	if !active {
+		return nil, ErrJobNotCancellable
+	}
+	m.cancellableJobs[jobID] = false
+	return &AdminJobCancelResult{
+		OK:           true,
+		JobID:        jobID,
+		UserID:       "u_alice",
+		Status:       "cancelled",
+		BillingState: "refunded",
+		Refunded:     true,
+		Reason:       reason,
+	}, nil
 }
 
 func (m *mockAdminBackend) Overview(_ context.Context) (*AdminOverview, error) {
@@ -379,3 +446,200 @@ func TestAdminEndpointsAndCreditAdjustIdempotency(t *testing.T) {
 		t.Fatalf("unknown user status=%d, want 404", rec.Code)
 	}
 }
+
+type mockRefunder struct {
+	mu       sync.Mutex
+	failNext error
+	clawed   map[string]int
+	subs     map[string]bool
+	calls    int
+}
+
+func (r *mockRefunder) RefundOrderTx(_ *sql.Tx, order *Order, sku SKUInfo, _, _ string) (RefundOutcome, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.failNext != nil {
+		err := r.failNext
+		r.failNext = nil
+		return RefundOutcome{}, err
+	}
+	r.calls++
+	var out RefundOutcome
+	if sku.Kind == "credits" {
+		out.ClawedBackCredits = sku.Credits
+		r.clawed[order.OrderNo] = sku.Credits
+	} else if sku.Kind == "subscription" {
+		out.SubscriptionCancelled = true
+		r.subs[order.OrderNo] = true
+	}
+	return out, nil
+}
+
+func TestAdminOrderRefundJobCancelUserReasonAndWorkersOverview(t *testing.T) {
+	db := openTestSQLite(t)
+	orderStore, err := NewStore(db)
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	cfg := Config{Provider: ProviderSandbox}
+	gw, err := NewGateway(cfg)
+	if err != nil {
+		t.Fatalf("NewGateway: %v", err)
+	}
+	fulfiller := newMockFulfiller(t, db)
+	refunder := &mockRefunder{
+		clawed: make(map[string]int),
+		subs:   make(map[string]bool),
+	}
+	var auditEvents []string
+	svc := NewService(storeOrFail(orderStore), gw, defaultMockCatalog(), fulfiller, cfg)
+	svc.SetRefunder(refunder)
+	svc.SetOnOrderRefundedTx(func(_ *sql.Tx, order *Order, outcome RefundOutcome, operatorID, reason string) error {
+		auditEvents = append(auditEvents, operatorID+":"+order.OrderNo+":"+reason)
+		return nil
+	})
+
+	alice := CallerInfo{UserID: "u_alice", Role: RoleUser, Authenticated: true}
+	ordPending, _ := svc.CreateOrder(context.Background(), alice, "credits_50", ChannelSandbox)
+	ordCredits, _ := svc.CreateOrder(context.Background(), alice, "credits_50", ChannelSandbox)
+	_, _ = svc.SandboxPay(context.Background(), alice, ordCredits.OrderNo)
+	ordSub, _ := svc.CreateOrder(context.Background(), alice, "sub_creator_monthly", ChannelSandbox)
+	_, _ = svc.SandboxPay(context.Background(), alice, ordSub.OrderNo)
+
+	backend := newMockAdminBackend()
+	h := NewAdminHandlers(backend, orderStore, headerIdentityProvider{}, true, false)
+	h.SetPaymentService(svc)
+	mux := http.NewServeMux()
+	h.Register(mux)
+
+	adminReq := func(method, path, body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, path, bytes.NewBufferString(body))
+		req.Header.Set("X-Test-User", "u_admin")
+		req.Header.Set("X-Test-Role", RoleAdmin)
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// 1. Overview 返回 worker_online / worker_count / workers 明细
+	rec := adminReq(http.MethodGet, "/api/admin/overview", "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("overview status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var ov AdminOverview
+	_ = json.Unmarshal(rec.Body.Bytes(), &ov)
+	if !ov.WorkerOnline || ov.WorkerCount != 1 || len(ov.Workers) != 1 || ov.Workers[0].WorkerID != "gpu-worker-1" || ov.Workers[0].JobsClaimed != 7 {
+		t.Fatalf("unexpected overview workers: %+v", ov)
+	}
+
+	// 2. GET /api/admin/jobs 包含 error / worker_id / retry_count / cost_credits / billing_state 字段键
+	rec = adminReq(http.MethodGet, "/api/admin/jobs", "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("admin jobs status=%d", rec.Code)
+	}
+	var rawJobs struct {
+		Items []map[string]any `json:"items"`
+	}
+	_ = json.Unmarshal(rec.Body.Bytes(), &rawJobs)
+	for _, key := range []string{"error", "worker_id", "retry_count", "cost_credits", "billing_state"} {
+		if _, ok := rawJobs.Items[0][key]; !ok {
+			t.Fatalf("admin jobs item missing key %q: %+v", key, rawJobs.Items[0])
+		}
+	}
+
+	// 3. 退款缺少 reason -> 400 INVALID_REASON
+	rec = adminReq(http.MethodPost, "/api/admin/orders/"+ordCredits.OrderNo+"/refund", `{"reason":"   "}`)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("empty reason refund status=%d, want 400", rec.Code)
+	}
+	var apiErr APIError
+	_ = json.Unmarshal(rec.Body.Bytes(), &apiErr)
+	if apiErr.Code != "INVALID_REASON" {
+		t.Fatalf("empty reason code=%q, want INVALID_REASON", apiErr.Code)
+	}
+
+	// 4. pending 订单退款 -> 409 ORDER_NOT_PAID
+	rec = adminReq(http.MethodPost, "/api/admin/orders/"+ordPending.OrderNo+"/refund", `{"reason":"未支付误触"}`)
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("pending refund status=%d, want 409", rec.Code)
+	}
+	apiErr = APIError{}
+	_ = json.Unmarshal(rec.Body.Bytes(), &apiErr)
+	if apiErr.Code != "ORDER_NOT_PAID" {
+		t.Fatalf("pending refund code=%q, want ORDER_NOT_PAID", apiErr.Code)
+	}
+
+	// 5. 逆向履约失败时事务原子回滚，订单仍为 paid
+	refunder.failNext = errors.New("simulated clawback error")
+	rec = adminReq(http.MethodPost, "/api/admin/orders/"+ordCredits.OrderNo+"/refund", `{"reason":"回滚测试"}`)
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("rollback refund status=%d, want 500", rec.Code)
+	}
+	gotCred, _ := orderStore.Get(ordCredits.OrderNo)
+	if gotCred.Status != StatusPaid {
+		t.Fatalf("order status after rollback=%s, want paid", gotCred.Status)
+	}
+
+	// 6. 积分包订单正常退款 -> 200 + refunded + clawed_back_credits=50 + 审计记录 1 次
+	rec = adminReq(http.MethodPost, "/api/admin/orders/"+ordCredits.OrderNo+"/refund", `{"reason":"用户误购申请退款"}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("credits refund status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var refRes AdminRefundResult
+	_ = json.Unmarshal(rec.Body.Bytes(), &refRes)
+	if !refRes.OK || refRes.Order.Status != StatusRefunded || refRes.ClawedBackCredits != 50 {
+		t.Fatalf("unexpected credits refund res: %+v", refRes)
+	}
+
+	// 7. 重复退款幂等 -> 200，不重复扣回/不重复写审计
+	rec = adminReq(http.MethodPost, "/api/admin/orders/"+ordCredits.OrderNo+"/refund", `{"reason":"重复点击"}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("idempotent refund status=%d, want 200", rec.Code)
+	}
+	if refunder.calls != 1 || len(auditEvents) != 1 {
+		t.Fatalf("idempotent refund re-executed: calls=%d audits=%d", refunder.calls, len(auditEvents))
+	}
+
+	// 8. 订阅订单退款 -> 200 + subscription_cancelled=true
+	rec = adminReq(http.MethodPost, "/api/admin/orders/"+ordSub.OrderNo+"/refund", `{"reason":"退订月卡"}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("sub refund status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	refRes = AdminRefundResult{}
+	_ = json.Unmarshal(rec.Body.Bytes(), &refRes)
+	if !refRes.OK || !refRes.SubscriptionCancelled || refRes.Order.Status != StatusRefunded {
+		t.Fatalf("unexpected sub refund res: %+v", refRes)
+	}
+
+	// 9. PATCH role / status 透传可选 reason
+	rec = adminReq(http.MethodPatch, "/api/admin/users/u_alice/status", `{"status":"banned","reason":"恶意刷量"}`)
+	if rec.Code != http.StatusOK || backend.lastStatusReason != "恶意刷量" {
+		t.Fatalf("update status with reason failed: code=%d reason=%q", rec.Code, backend.lastStatusReason)
+	}
+	rec = adminReq(http.MethodPatch, "/api/admin/users/u_alice/role", `{"role":"admin","reason":"运营授权"}`)
+	if rec.Code != http.StatusOK || backend.lastRoleReason != "运营授权" {
+		t.Fatalf("update role with reason failed: code=%d reason=%q", rec.Code, backend.lastRoleReason)
+	}
+
+	// 10. POST /api/admin/jobs/{id}/cancel 强停活跃任务 + 非活跃任务 409 + 不存在 404
+	rec = adminReq(http.MethodPost, "/api/admin/jobs/job_active_1/cancel", `{"reason":"渲染节点异常卡死"}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("admin cancel job status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var cancelJobRes AdminJobCancelResult
+	_ = json.Unmarshal(rec.Body.Bytes(), &cancelJobRes)
+	if !cancelJobRes.OK || cancelJobRes.Status != "cancelled" || !cancelJobRes.Refunded || backend.lastCancelReason != "渲染节点异常卡死" {
+		t.Fatalf("unexpected admin cancel job resp: %+v", cancelJobRes)
+	}
+
+	rec = adminReq(http.MethodPost, "/api/admin/jobs/job_done_1/cancel", "")
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("cancel done job status=%d, want 409", rec.Code)
+	}
+	rec = adminReq(http.MethodPost, "/api/admin/jobs/job_missing/cancel", "")
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("cancel missing job status=%d, want 404", rec.Code)
+	}
+}
+
+func storeOrFail(s *Store) *Store { return s }

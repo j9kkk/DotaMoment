@@ -1,14 +1,21 @@
-import { RefreshCw, Sparkles, X } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, Clock, Loader2, RefreshCw, Sparkles, X } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
-import type { CustomClipReq, PreviewClip, PreviewResponse } from '../types/api';
+import { Link, useInRouterContext } from 'react-router-dom';
+import type { CustomClipReq, PreviewClip, PreviewResponse, PreviewStatusResponse } from '../types/api';
 import { cn } from '../utils/cn';
 import {
+  buildBillingHref,
   cameraReasonCN,
   clipLabelCN,
   clipTagCN,
   fmtSec,
+  fmtTimeInput,
+  formatElapsedClock,
   formatKeyEventCN,
+  friendlyPreviewError,
   heroShort,
+  parseTimeSec,
+  stageText,
 } from '../utils/format';
 import { HeroPortrait } from './HeroPortrait';
 
@@ -27,24 +34,36 @@ interface EditablePreviewClip {
   camera?: PreviewClip['camera'];
 }
 
+export interface PreviewSubmitError {
+  message: string;
+  code?: string;
+  needCredits?: number;
+}
+
 interface HighlightPreviewModalProps {
   open: boolean;
   matchId: number;
   steam32Id: number;
   preview: PreviewResponse | null;
+  previewStatus?: PreviewStatusResponse | null;
   loading: boolean;
   error: string;
+  submitError?: PreviewSubmitError | null;
   dualExport: boolean;
+  modeSummary?: string;
   submitting: boolean;
   onClose: () => void;
   onRefresh: () => void;
   onSubmitSelected: (clips: CustomClipReq[]) => Promise<void>;
+  onOpenLogin?: () => void;
+  onClearSubmitError?: () => void;
   onManualFallback?: () => void;
 }
 
-function round1(v: number): string {
-  if (!Number.isFinite(v)) return '0';
-  return String(Math.max(0, Math.round(v * 10) / 10));
+function parseEditableSec(raw: string): number {
+  const parsed = parseTimeSec(raw);
+  if (parsed === null) return Number.NaN;
+  return parsed;
 }
 
 function segmentColor(type: string, checked: boolean): string {
@@ -110,22 +129,116 @@ function getDisplaySummary(row: EditablePreviewClip, tagBadges: string[]): strin
   return `${row.labelCn}高光片段`;
 }
 
+interface SwimlaneSegment {
+  row: EditablePreviewClip;
+  startSec: number;
+  endSec: number;
+  leftPct: number;
+  widthPct: number;
+  lane: number;
+}
+
+export function computeTimelineSwimlanes(
+  rows: EditablePreviewClip[],
+  timelineTotalSec: number,
+): { segments: SwimlaneSegment[]; laneCount: number } {
+  const safeTotal = Math.max(1, timelineTotalSec);
+  const prepared = rows.map((row) => {
+    const rawS = parseEditableSec(row.startSec);
+    const rawE = parseEditableSec(row.endSec);
+    const s = Number.isFinite(rawS) ? Math.max(0, rawS) : 0;
+    const e = Number.isFinite(rawE) && rawE > s ? rawE : s + 15;
+    const leftPct = Math.min(94, (s / safeTotal) * 100);
+    const widthPct = Math.max(6, Math.min(100 - leftPct, ((e - s) / safeTotal) * 100));
+    return {
+      row,
+      startSec: s,
+      endSec: e,
+      leftPct,
+      widthPct,
+      rightPct: leftPct + widthPct,
+    };
+  });
+
+  const sorted = [...prepared].sort((a, b) =>
+    a.leftPct !== b.leftPct ? a.leftPct - b.leftPct : a.rightPct - b.rightPct,
+  );
+
+  const laneEnds: number[] = [];
+  const segments: SwimlaneSegment[] = [];
+
+  for (const item of sorted) {
+    let assigned = -1;
+    for (let i = 0; i < laneEnds.length; i++) {
+      if (laneEnds[i] <= item.leftPct + 0.1) {
+        assigned = i;
+        laneEnds[i] = item.rightPct;
+        break;
+      }
+    }
+    if (assigned === -1) {
+      assigned = laneEnds.length;
+      laneEnds.push(item.rightPct);
+    }
+    segments.push({
+      row: item.row,
+      startSec: item.startSec,
+      endSec: item.endSec,
+      leftPct: item.leftPct,
+      widthPct: item.widthPct,
+      lane: assigned,
+    });
+  }
+
+  return { segments, laneCount: Math.max(1, laneEnds.length) };
+}
+
 export function HighlightPreviewModal({
   open,
   matchId,
   steam32Id,
   preview,
+  previewStatus = null,
   loading,
   error,
+  submitError = null,
   dualExport,
+  modeSummary,
   submitting,
   onClose,
   onRefresh,
   onSubmitSelected,
+  onOpenLogin,
+  onClearSubmitError,
   onManualFallback,
 }: HighlightPreviewModalProps) {
+  const inRouter = useInRouterContext();
   const [rows, setRows] = useState<EditablePreviewClip[]>([]);
   const [validationError, setValidationError] = useState('');
+  const [elapsedSec, setElapsedSec] = useState(0);
+
+  useEffect(() => {
+    if (!open || !loading) {
+      setElapsedSec(0);
+      return;
+    }
+    const started = Date.now();
+    const timer = window.setInterval(() => {
+      setElapsedSec(Math.floor((Date.now() - started) / 1000));
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [open, loading, matchId, steam32Id]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !submitting) {
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [open, submitting, onClose]);
 
   useEffect(() => {
     if (!preview || !Array.isArray(preview.clips)) {
@@ -142,8 +255,8 @@ export function HighlightPreviewModal({
         score: clip.score,
         summary: (clip.summary || '').trim(),
         checked: true,
-        startSec: round1(clip.start_sec),
-        endSec: round1(clip.end_sec),
+        startSec: fmtTimeInput(clip.start_sec),
+        endSec: fmtTimeInput(clip.end_sec),
         keyEvents: clip.key_events || [],
         tags: clip.tags || [],
         camera: clip.camera,
@@ -156,33 +269,44 @@ export function HighlightPreviewModal({
   const totalSelectedDur = useMemo(() => {
     return rows.reduce((acc, r) => {
       if (!r.checked) return acc;
-      const s = Number(r.startSec);
-      const e = Number(r.endSec);
+      const s = parseEditableSec(r.startSec);
+      const e = parseEditableSec(r.endSec);
       if (Number.isFinite(s) && Number.isFinite(e) && e > s) return acc + (e - s);
       return acc;
     }, 0);
   }, [rows]);
   const timelineTotalSec = useMemo(() => {
     if (preview && preview.match_duration_sec > 0) return preview.match_duration_sec;
-    const maxClipEnd = rows.reduce((m, r) => Math.max(m, Number(r.endSec) || 0), 0);
+    const maxClipEnd = rows.reduce((m, r) => {
+      const e = parseEditableSec(r.endSec);
+      return Math.max(m, Number.isFinite(e) ? e : 0);
+    }, 0);
     return Math.max(maxClipEnd, 1800);
   }, [preview, rows]);
+
+  const swimlaneLayout = useMemo(
+    () => computeTimelineSwimlanes(rows, timelineTotalSec),
+    [rows, timelineTotalSec],
+  );
 
   if (!open) return null;
 
   const toggleRow = (id: string) => {
     setRows((prev) => prev.map((r) => (r.id === id ? { ...r, checked: !r.checked } : r)));
     setValidationError('');
+    onClearSubmitError?.();
   };
 
   const toggleAll = (checked: boolean) => {
     setRows((prev) => prev.map((r) => ({ ...r, checked })));
     setValidationError('');
+    onClearSubmitError?.();
   };
 
   const updateRowSec = (id: string, field: 'startSec' | 'endSec', value: string) => {
     setRows((prev) => prev.map((r) => (r.id === id ? { ...r, [field]: value } : r)));
     setValidationError('');
+    onClearSubmitError?.();
   };
 
   const handleSubmit = async () => {
@@ -199,10 +323,12 @@ export function HighlightPreviewModal({
     const customClips: CustomClipReq[] = [];
     for (let i = 0; i < selected.length; i++) {
       const r = selected[i];
-      const start = Number(r.startSec);
-      const end = Number(r.endSec);
+      const start = parseEditableSec(r.startSec);
+      const end = parseEditableSec(r.endSec);
       if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || end <= start) {
-        setValidationError(`片段「${r.labelCn}」的开始/结束秒数无效，结束时间必须大于开始时间。`);
+        setValidationError(
+          `片段「${r.labelCn}」的开始/结束时间格式无效（请使用 MM:SS 如 20:05），且结束时间必须大于开始时间。`,
+        );
         return;
       }
       if (end - start > 120) {
@@ -230,6 +356,8 @@ export function HighlightPreviewModal({
   };
 
   const heroTitle = preview ? preview.hero_cn || heroShort(preview.hero_name) || '未知英雄' : '';
+  const laneHeight = 26;
+  const timelineHeight = swimlaneLayout.laneCount * laneHeight + 8;
 
   return (
     <div
@@ -259,21 +387,152 @@ export function HighlightPreviewModal({
           </button>
         </div>
 
-        {loading && (
-          <div
-            className="rounded-xl border border-[#38bdf8]/25 bg-[#0d1724]/60 p-6 text-center text-sm text-white/80"
-            data-testid="preview-loading"
-          >
-            正在拉取并解析本局回放（0 积分免费预览，不扣配额、不触发 GPU 录制）…
-          </div>
-        )}
+        {loading && (() => {
+          const stStage = previewStatus?.stage || '';
+          const stPct = Math.max(0, Math.min(100, Number(previewStatus?.progress) || 0));
+          const displayElapsed = Math.max(elapsedSec, Number(previewStatus?.elapsed_sec) || 0);
+          const stepIndex =
+            stStage === 'parsing_replay' ||
+            stStage === 'opening_replay' ||
+            stStage === 'detecting_highlights' ||
+            stStage === 'analyze_queued' ||
+            stStage === 'highlights_ready'
+              ? 3
+              : stStage === 'downloading_replay' || stStage === 'decompressing_replay'
+                ? 2
+                : 1;
+          const timeReassurance =
+            displayElapsed < 10
+              ? '正在同步本局回放元数据并准备拉取录像，请稍候…'
+              : displayElapsed < 30
+                ? '首次解析新对局需从 Valve 服务器拉取完整录像（约 50–150MB），通常需 20–60 秒；解析完成后将缓存 24 小时，后续预览与出片均可秒开。'
+                : displayElapsed < 60
+                  ? '海外回放节点传输稍慢，系统正在持续下载并校验数据，请耐心等待或先关闭弹窗（后台将继续解析并写入缓存）。'
+                  : '当前回放文件较大或上游节点拥堵，仍在努力处理中；您也可以先关闭弹窗（后台不中断），或直接切换手动填写时间段。';
+
+          const steps = [
+            { idx: 1, title: '连接 OpenDota 获取官方回放地址' },
+            { idx: 2, title: '从 Valve 服务器下载并解压录像文件' },
+            { idx: 3, title: '逐帧解析战斗日志并智能识别高光时刻' },
+          ];
+
+          return (
+            <div
+              className="space-y-4 rounded-xl border border-[#38bdf8]/25 bg-[#0b1320]/80 p-5"
+              data-testid="preview-loading"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-sm font-bold text-white">
+                  <Loader2 className="h-4 w-4 animate-spin text-[#38bdf8]" />
+                  <span>
+                    {stStage ? stageText(stStage) : '正在拉取并解析本局回放'}
+                    {stPct > 0 ? ` · ${stPct}%` : '…'}
+                  </span>
+                </div>
+                <div className="flex items-center gap-2 text-xs text-white/65 dm-tnum">
+                  <span className="pill ok !text-[10px]">0 积分免费预览</span>
+                  <span className="inline-flex items-center gap-1 rounded-md border border-white/10 bg-black/35 px-2 py-0.5 font-mono">
+                    <Clock className="h-3 w-3 text-[#38bdf8]" />
+                    {formatElapsedClock(displayElapsed)}
+                  </span>
+                </div>
+              </div>
+
+              <div className={cn('bar !mt-0', stPct <= 0 && 'indeterminate')}>
+                <i style={stPct > 0 ? { width: `${stPct}%` } : undefined} />
+              </div>
+
+              {previewStatus?.detail && (
+                <div className="text-xs font-medium text-[#7dd3fc] dm-tnum" data-testid="preview-live-detail">
+                  {previewStatus.detail}
+                  {previewStatus.analyze_queue_position && previewStatus.analyze_queue_position > 0
+                    ? `（解析队列前方 ${previewStatus.analyze_queue_position} 场）`
+                    : ''}
+                </div>
+              )}
+
+              <div className="space-y-2 rounded-lg border border-white/8 bg-[#070b12]/80 p-3">
+                {steps.map((s) => {
+                  const done = stepIndex > s.idx;
+                  const activeStep = stepIndex === s.idx;
+                  return (
+                    <div
+                      key={s.idx}
+                      className={cn(
+                        'flex items-center justify-between gap-2 text-xs',
+                        done ? 'text-[#30d18d]' : activeStep ? 'font-semibold text-white' : 'text-white/40',
+                      )}
+                    >
+                      <span className="inline-flex items-center gap-2">
+                        {done ? (
+                          <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-[#30d18d]" />
+                        ) : activeStep ? (
+                          <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-[#38bdf8]" />
+                        ) : (
+                          <span className="inline-block h-2 w-2 rounded-full bg-white/25 mx-0.5" />
+                        )}
+                        <span>
+                          {s.idx}. {s.title}
+                        </span>
+                      </span>
+                      <span className="text-[11px]">
+                        {done ? '已完成' : activeStep ? '进行中' : '等待中'}
+                      </span>
+                    </div>
+                  );
+                })}
+              </div>
+
+              <p className="m-0 text-xs leading-relaxed text-white/65">
+                {timeReassurance}
+              </p>
+
+              <div className="flex flex-wrap items-center justify-between gap-2 border-t border-white/8 pt-3">
+                <span className="text-[11px] text-white/45">
+                  不扣配额、不占用 GPU 渲染队列；关闭弹窗不会中断后台解析。
+                </span>
+                <div className="flex items-center gap-2">
+                  {onManualFallback && (
+                    <button
+                      type="button"
+                      className="dm-btn secondary sm"
+                      onClick={() => {
+                        onManualFallback();
+                        onClose();
+                      }}
+                    >
+                      不等了，手动填时间
+                    </button>
+                  )}
+                  <button type="button" className="dm-btn secondary sm" onClick={onClose}>
+                    关闭并后台继续
+                  </button>
+                </div>
+              </div>
+            </div>
+          );
+        })()}
 
         {!loading && error && (
           <div className="notice error" role="alert">
-            <span>预览解析失败：{error}</span>
-            <button type="button" className="dm-btn secondary sm" onClick={onRefresh}>
-              重试解析
-            </button>
+            <span>预览解析失败：{friendlyPreviewError(error)}</span>
+            <div className="flex shrink-0 items-center gap-2">
+              {onManualFallback && (
+                <button
+                  type="button"
+                  className="dm-btn secondary sm"
+                  onClick={() => {
+                    onManualFallback();
+                    onClose();
+                  }}
+                >
+                  改为手动填时间
+                </button>
+              )}
+              <button type="button" className="dm-btn secondary sm" onClick={onRefresh}>
+                重试解析
+              </button>
+            </div>
           </div>
         )}
 
@@ -339,22 +598,28 @@ export function HighlightPreviewModal({
               </div>
             ) : (
               <>
-                {/* 整局可视化高光时间轴 */}
+                {/* 整局可视化高光时间轴（多轨 Swimlane 防重叠布局） */}
                 <div className="mt-4 rounded-xl border border-[#38bdf8]/25 bg-[#090d16] p-3.5">
                   <div className="mb-2 flex items-center justify-between text-xs">
                     <span className="font-semibold text-white/85">
-                      整局高光时间轴（点击色块快速切换勾选）
+                      整局高光时间轴（点击色块快速切换勾选
+                      {swimlaneLayout.laneCount > 1
+                        ? ` · 已自动展开 ${swimlaneLayout.laneCount} 轨防重叠`
+                        : ''}
+                      ）
                     </span>
                     <span className="text-white/50 dm-tnum">
                       0:00 — {fmtSec(timelineTotalSec)}
                     </span>
                   </div>
-                  <div className="relative h-8 w-full overflow-hidden rounded-lg border border-white/10 bg-[#050609]">
-                    {rows.map((row) => {
-                      const s = Math.max(0, Number(row.startSec) || 0);
-                      const e = Math.max(s + 5, Number(row.endSec) || s + 15);
-                      const leftPct = Math.min(94, (s / timelineTotalSec) * 100);
-                      const widthPct = Math.max(6, Math.min(100 - leftPct, ((e - s) / timelineTotalSec) * 100));
+                  <div
+                    className="relative w-full overflow-hidden rounded-lg border border-white/10 bg-[#050609]"
+                    style={{ height: `${timelineHeight}px` }}
+                    data-testid="preview-timeline-swimlanes"
+                    data-lane-count={swimlaneLayout.laneCount}
+                  >
+                    {swimlaneLayout.segments.map((seg) => {
+                      const { row, startSec: s, endSec: e, leftPct, widthPct, lane } = seg;
                       const tagBadges = getUniqueTagBadges(row.tags, row.labelCn);
                       const segSummary = getDisplaySummary(row, tagBadges);
                       const segTitle = segSummary
@@ -364,12 +629,15 @@ export function HighlightPreviewModal({
                         <button
                           key={`tl-${row.id}`}
                           type="button"
+                          data-lane={lane}
                           onClick={() => toggleRow(row.id)}
                           title={segTitle}
-                          className="absolute top-1 bottom-1 flex items-center justify-center overflow-hidden rounded px-1 text-[10px] font-extrabold text-[#07080c] transition hover:brightness-110 cursor-pointer border-0"
+                          className="absolute flex items-center justify-center overflow-hidden rounded px-1 text-[10px] font-extrabold text-[#07080c] transition hover:brightness-110 cursor-pointer border-0"
                           style={{
                             left: `${leftPct}%`,
                             width: `${widthPct}%`,
+                            top: `${lane * laneHeight + 4}px`,
+                            height: `${laneHeight - 4}px`,
                             background: segmentColor(row.type, row.checked),
                             color: row.checked ? '#07080c' : 'rgba(255,255,255,0.55)',
                           }}
@@ -408,8 +676,8 @@ export function HighlightPreviewModal({
                 {/* 片段精细调整列表 */}
                 <div className="flex flex-col gap-2.5">
                   {rows.map((row) => {
-                    const startNum = Number(row.startSec);
-                    const endNum = Number(row.endSec);
+                    const startNum = parseEditableSec(row.startSec);
+                    const endNum = parseEditableSec(row.endSec);
                     const durText =
                       Number.isFinite(startNum) && Number.isFinite(endNum) && endNum > startNum
                         ? `${fmtSec(startNum)} – ${fmtSec(endNum)} (${Math.round(endNum - startNum)}s)`
@@ -451,27 +719,27 @@ export function HighlightPreviewModal({
 
                           <div className="flex items-center gap-2">
                             <label className="mb-0 inline-flex items-center gap-1.5 text-[11px] text-white/60">
-                              <span>开始(秒)</span>
+                              <span>开始(MM:SS)</span>
                               <input
-                                type="number"
-                                min={0}
-                                step="0.5"
-                                aria-label={`${row.id} 开始秒数`}
+                                type="text"
+                                inputMode="numeric"
+                                placeholder="MM:SS"
+                                aria-label={`${row.id} 开始时间`}
                                 value={row.startSec}
                                 onChange={(e) => updateRowSec(row.id, 'startSec', e.target.value)}
-                                className="!w-24 !py-1 !px-2 text-xs dm-tnum"
+                                className="mono !w-24 !py-1 !px-2 text-xs dm-tnum"
                               />
                             </label>
                             <label className="mb-0 inline-flex items-center gap-1.5 text-[11px] text-white/60">
-                              <span>结束(秒)</span>
+                              <span>结束(MM:SS)</span>
                               <input
-                                type="number"
-                                min={1}
-                                step="0.5"
-                                aria-label={`${row.id} 结束秒数`}
+                                type="text"
+                                inputMode="numeric"
+                                placeholder="MM:SS"
+                                aria-label={`${row.id} 结束时间`}
                                 value={row.endSec}
                                 onChange={(e) => updateRowSec(row.id, 'endSec', e.target.value)}
-                                className="!w-24 !py-1 !px-2 text-xs dm-tnum"
+                                className="mono !w-24 !py-1 !px-2 text-xs dm-tnum"
                               />
                             </label>
                           </div>
@@ -530,8 +798,55 @@ export function HighlightPreviewModal({
               </div>
             )}
 
+            {submitError && (
+              <div
+                className="mt-3 flex flex-wrap items-center justify-between gap-2.5 rounded-xl border border-[#ef5350]/45 bg-[#2a1216]/90 px-3.5 py-2.5 text-xs text-[#ffb3b1]"
+                role="alert"
+                data-testid="preview-submit-error"
+              >
+                <span className="inline-flex items-center gap-1.5">
+                  <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-[#ff8a87]" />
+                  <span>{submitError.message}</span>
+                </span>
+                <div className="flex shrink-0 items-center gap-2">
+                  {(submitError.code === 'INSUFFICIENT_CREDITS' ||
+                    submitError.code === 'SUBSCRIPTION_REQUIRED') &&
+                    (() => {
+                      const billingHref = buildBillingHref({
+                        from: 'studio',
+                        need: submitError.needCredits,
+                      });
+                      return inRouter ? (
+                        <Link to={billingHref} className="btn gold sm" onClick={onClose}>
+                          去充值 / 开通会员
+                        </Link>
+                      ) : (
+                        <a href={billingHref} className="btn gold sm" onClick={onClose}>
+                          去充值 / 开通会员
+                        </a>
+                      );
+                    })()}
+                  {(submitError.code === 'FEATURE_REQUIRES_LOGIN' ||
+                    submitError.code === 'GUEST_QUOTA_EXCEEDED') && (
+                    <button
+                      type="button"
+                      className="dm-btn sm"
+                      onClick={() => onOpenLogin?.()}
+                    >
+                      立即登录
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
+
             <div className="modal-foot">
-              <span className="hint">从预览勾选片段免收自定义剪辑附加费</span>
+              <div className="flex flex-col gap-0.5 text-left">
+                <span className="text-[11px] font-semibold text-white/80" data-testid="preview-mode-summary">
+                  {modeSummary || (dualExport ? '当前模式：双模板联剪' : '当前模式：单模板出片')}
+                </span>
+                <span className="hint">从预览勾选片段免收自定义剪辑附加费</span>
+              </div>
               <div className="flex gap-2">
                 <button
                   type="button"

@@ -4,12 +4,18 @@ import { trackEvent } from '../../services/analytics';
 import { getJob } from '../../services/api';
 import { savePendingRefCode } from '../../services/auth';
 import {
+  ACTIVE_JOB_STATUSES,
   buildShareCardTitle,
   buildSharePagePath,
+  buildShareTimelineQuery,
+  clipLabelCN,
+  fmtISOTime,
   fmtSec,
   formatKDA,
   heroDisplay,
+  parseSceneParams,
   statusText,
+  templateNameText,
 } from '../../services/format';
 import { resolveMediaURL, saveVideoToAlbum } from '../../services/media';
 import { getDefaultAdapter } from '../../services/wx_adapter';
@@ -19,6 +25,9 @@ interface ClipViewItem {
   label: string;
   timeRange: string;
 }
+
+let sharePollTimer: ReturnType<typeof setInterval> | null = null;
+let isSharePageVisible = false;
 
 Page({
   data: {
@@ -31,6 +40,7 @@ Page({
 
     job: null as Job | null,
     isVertical: false,
+    templateName: '',
     videoFullUrl: '',
     posterFullUrl: '',
     heroLabel: '',
@@ -38,21 +48,33 @@ Page({
     winBadgeText: '',
     winBadgeTone: 'ok' as 'ok' | 'bad',
     statusLabel: '',
+    isFailed: false,
+    isCancelled: false,
+    isMediaExpired: false,
+    mediaExpiredLabel: '',
+    failReason: '',
     clipCount: 0,
     clips: [] as ClipViewItem[],
+    shareOpenTracked: false,
   },
 
   onLoad(query) {
+    isSharePageVisible = true;
     const adapter = getDefaultAdapter();
-    const jobId = (query?.id || '').trim();
-    const shareToken = (query?.t || query?.share_token || '').trim();
-    const refCode = (query?.ref || '').trim().toUpperCase();
+    const sceneParams = parseSceneParams(query?.scene);
+    const jobId = (query?.id || sceneParams.id || '').trim();
+    const shareToken = (query?.t || query?.share_token || sceneParams.t || '').trim();
+    const refCode = (query?.ref || sceneParams.ref || '').trim().toUpperCase();
 
     if (refCode) {
-      savePendingRefCode(refCode, adapter);
       const app = getApp<DotaMomentGlobalData>();
-      if (app && app.globalData) {
-        app.globalData.pendingRefCode = refCode;
+      const alreadyReferred = Boolean(app?.globalData?.me?.user?.referred_by);
+      const isSelfRef = app?.globalData?.me?.user?.referral_code === refCode;
+      if (!alreadyReferred && !isSelfRef) {
+        savePendingRefCode(refCode, adapter);
+        if (app && app.globalData) {
+          app.globalData.pendingRefCode = refCode;
+        }
       }
     }
 
@@ -63,34 +85,98 @@ Page({
       return;
     }
 
-    void this.loadSharedJob(jobId, shareToken, refCode);
+    void this.loadSharedJob(jobId, shareToken, refCode, false);
   },
 
-  async loadSharedJob(jobId: string, shareToken: string, refCode: string): Promise<void> {
+  onShow() {
+    isSharePageVisible = true;
+    if (this.data.job && ACTIVE_JOB_STATUSES.has(this.data.job.status)) {
+      this.schedulePolling(true);
+    }
+  },
+
+  onHide() {
+    isSharePageVisible = false;
+    this.stopPolling();
+  },
+
+  onUnload() {
+    isSharePageVisible = false;
+    this.stopPolling();
+  },
+
+  onPullDownRefresh() {
+    if (!this.data.jobId) {
+      wx.stopPullDownRefresh();
+      return;
+    }
+    void this.loadSharedJob(this.data.jobId, this.data.shareToken, this.data.refCode, true).finally(
+      () => {
+        wx.stopPullDownRefresh();
+      },
+    );
+  },
+
+  stopPolling() {
+    if (sharePollTimer !== null) {
+      clearInterval(sharePollTimer);
+      sharePollTimer = null;
+    }
+  },
+
+  schedulePolling(isActive: boolean) {
+    this.stopPolling();
+    if (isActive && isSharePageVisible && this.data.jobId) {
+      sharePollTimer = setInterval(() => {
+        if (!isSharePageVisible) {
+          this.stopPolling();
+          return;
+        }
+        void this.loadSharedJob(this.data.jobId, this.data.shareToken, this.data.refCode, true);
+      }, 5000);
+    }
+  },
+
+  async loadSharedJob(
+    jobId: string,
+    shareToken: string,
+    refCode: string,
+    silent = false,
+  ): Promise<void> {
     const adapter = getDefaultAdapter();
-    this.setData({ loading: true, errorMessage: '' });
+    const isSilent = silent === true;
+    if (!isSilent) {
+      this.setData({ loading: true, errorMessage: '' });
+    }
     try {
       const job = await getJob(jobId, shareToken || undefined, adapter);
       const effectiveToken = shareToken || job.share_token || '';
-      const videoFullUrl = job.video_url
-        ? resolveMediaURL(job.video_url, effectiveToken || undefined, undefined, adapter)
-        : '';
-      const posterFullUrl = job.poster_url
-        ? resolveMediaURL(job.poster_url, effectiveToken || undefined, undefined, adapter)
-        : '';
+      const isMediaExpired = Boolean(job.media_expired);
+      const videoFullUrl =
+        job.video_url && !isMediaExpired
+          ? resolveMediaURL(job.video_url, effectiveToken || undefined, undefined, adapter)
+          : '';
+      const posterFullUrl =
+        job.poster_url && !isMediaExpired
+          ? resolveMediaURL(job.poster_url, effectiveToken || undefined, undefined, adapter)
+          : '';
 
       const rawClips = job.highlights?.clips || [];
       const clips: ClipViewItem[] = rawClips.map((c) => ({
         id: c.id,
-        label: c.label || c.type,
+        label: clipLabelCN(c.type, c.label),
         timeRange: `${fmtSec(c.start_sec)} - ${fmtSec(c.end_sec)}`,
       }));
 
       const hasWin = typeof job.highlights?.win === 'boolean';
+      const isActive = ACTIVE_JOB_STATUSES.has(job.status);
+
       this.setData({
         job,
+        jobId,
         shareToken: effectiveToken,
         isVertical: String(job.template_id || '').includes('9x16'),
+        templateName: templateNameText(job.template_id) || job.template_id,
         videoFullUrl,
         posterFullUrl,
         heroLabel: heroDisplay(job.highlights) || `对局 #${job.match_id}`,
@@ -98,41 +184,72 @@ Page({
         winBadgeText: hasWin ? (job.highlights?.win ? '胜利' : '落败') : '',
         winBadgeTone: job.highlights?.win ? 'ok' : 'bad',
         statusLabel: statusText(job.status),
+        isFailed: job.status === 'failed',
+        isCancelled: job.status === 'cancelled',
+        isMediaExpired,
+        mediaExpiredLabel: job.media_expired_at ? fmtISOTime(job.media_expired_at) : '',
+        failReason: (job.error || '').trim(),
         clipCount: clips.length,
         clips,
       });
 
-      void trackEvent(
-        {
-          event_name: 'share_open',
-          source: 'share',
-          job_id: job.job_id,
-          template_id: job.template_id,
-          meta: { has_ref: Boolean(refCode) },
-        },
-        adapter,
-      );
+      if (isActive && isSharePageVisible) {
+        this.schedulePolling(true);
+      } else {
+        this.stopPolling();
+      }
+
+      if (!this.data.shareOpenTracked) {
+        this.setData({ shareOpenTracked: true });
+        void trackEvent(
+          {
+            event_name: 'share_open',
+            source: 'share',
+            job_id: job.job_id,
+            template_id: job.template_id,
+            meta: { has_ref: Boolean(refCode) },
+          },
+          adapter,
+        );
+      }
     } catch (err) {
-      this.setData({
-        errorMessage: err instanceof Error ? err.message : '无法加载该高光视频，链接可能已失效',
-      });
+      if (!isSilent) {
+        this.setData({
+          errorMessage: err instanceof Error ? err.message : '无法加载该高光视频，链接可能已失效',
+        });
+      }
     } finally {
-      this.setData({ loading: false });
+      if (!isSilent) {
+        this.setData({ loading: false });
+      }
     }
   },
 
   async handleSaveAlbum() {
     const adapter = getDefaultAdapter();
+    if (this.data.saving) return;
     const { job, shareToken } = this.data;
     if (!job || !job.video_url) return;
+    if (job.media_expired) {
+      await adapter.showToast({ title: '该成片已过期，无法保存', icon: 'none' });
+      return;
+    }
 
     this.setData({ saving: true });
-    await adapter.showLoading('正在下载视频...');
+    let lastPct = -1;
+    await adapter.showLoading('正在准备下载...');
     try {
       const res = await saveVideoToAlbum(
         {
           videoUrl: job.video_url,
           shareToken: shareToken || job.share_token,
+          onProgress: (progress) => {
+            const pct = Math.max(0, Math.min(100, Math.round(progress)));
+            if (pct !== lastPct && (pct === 100 || pct - lastPct >= 10 || lastPct < 0)) {
+              lastPct = pct;
+              void adapter.showLoading(`下载中 ${pct}%`);
+            }
+          },
         },
         adapter,
       );
@@ -165,8 +282,17 @@ Page({
   handleMakeSame() {
     const adapter = getDefaultAdapter();
     const { job, jobId, refCode } = this.data;
-    if (refCode) {
+    const app = getApp<DotaMomentGlobalData>();
+    if (job?.template_id && app && app.globalData) {
+      app.globalData.pendingTemplateId = job.template_id;
+    }
+    const alreadyReferred = Boolean(app?.globalData?.me?.user?.referred_by);
+    const isSelfRef = Boolean(refCode && app?.globalData?.me?.user?.referral_code === refCode);
+    if (refCode && !alreadyReferred && !isSelfRef) {
       savePendingRefCode(refCode, adapter);
+      if (app && app.globalData) {
+        app.globalData.pendingRefCode = refCode;
+      }
     }
     void trackEvent(
       {
@@ -186,6 +312,16 @@ Page({
     return {
       title: buildShareCardTitle(this.data.job),
       path: buildSharePagePath(this.data.jobId, this.data.shareToken, myRefCode),
+      imageUrl: this.data.posterFullUrl || undefined,
+    };
+  },
+
+  onShareTimeline(): { title?: string; query?: string; imageUrl?: string } {
+    const app = getApp<DotaMomentGlobalData>();
+    const myRefCode = app?.globalData?.me?.user?.referral_code || this.data.refCode;
+    return {
+      title: buildShareCardTitle(this.data.job),
+      query: buildShareTimelineQuery(this.data.jobId, this.data.shareToken, myRefCode),
       imageUrl: this.data.posterFullUrl || undefined,
     };
   },

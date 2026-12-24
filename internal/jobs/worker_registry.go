@@ -2,6 +2,7 @@ package jobs
 
 import (
 	"os"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -12,6 +13,23 @@ const (
 	defaultWorkerOfflineSec = 120
 	defaultWorkerRegistryID = "default"
 )
+
+// WorkerInfo 描述单个已注册渲染 Worker 节点的实时观测明细。
+type WorkerInfo struct {
+	WorkerID    string    `json:"worker_id"`
+	Online      bool      `json:"online"`
+	FirstSeenAt time.Time `json:"first_seen_at"`
+	LastSeenAt  time.Time `json:"last_seen_at"`
+	LastSeenSec int64     `json:"last_seen_sec"`
+	UptimeSec   int64     `json:"uptime_sec"`
+	JobsClaimed int64     `json:"jobs_claimed"`
+}
+
+type workerRecord struct {
+	firstSeen   time.Time
+	lastSeen    time.Time
+	jobsClaimed int64
+}
 
 // WorkerStatusSnapshot 描述当前渲染 Worker 的在线状态快照，供 /readyz 与离线告警巡检使用。
 type WorkerStatusSnapshot struct {
@@ -33,10 +51,10 @@ type WorkerStatusSnapshot struct {
 	Workers map[string]time.Time `json:"-"`
 }
 
-// WorkerRegistry 维护渲染 Worker 的最近存活时间表。
+// WorkerRegistry 维护渲染 Worker 的最近存活时间表与节点观测指标。
 type WorkerRegistry struct {
 	mu         sync.Mutex
-	workers    map[string]time.Time
+	workers    map[string]*workerRecord
 	everSeen   bool
 	lastSeen   time.Time
 	wasOffline bool
@@ -45,7 +63,7 @@ type WorkerRegistry struct {
 // NewWorkerRegistry 构造一个空的 Worker 存活注册表。
 func NewWorkerRegistry() *WorkerRegistry {
 	return &WorkerRegistry{
-		workers: make(map[string]time.Time),
+		workers: make(map[string]*workerRecord),
 	}
 }
 
@@ -71,21 +89,111 @@ func (r *WorkerRegistry) Touch(workerID string, now time.Time) {
 	if now.IsZero() {
 		now = time.Now()
 	}
-	id := ValidWorkerID(workerID)
-	if id == "" {
-		id = defaultWorkerRegistryID
-	}
+	id := normalizeRegistryWorkerID(workerID)
 
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.touchLocked(id, now)
+}
 
-	if prev, ok := r.workers[id]; !ok || now.After(prev) {
-		r.workers[id] = now
+// RecordClaim 记录一次 Worker 成功领取任务并刷新其存活时间。
+func (r *WorkerRegistry) RecordClaim(workerID string, now time.Time) {
+	if r == nil {
+		return
+	}
+	if now.IsZero() {
+		now = time.Now()
+	}
+	id := normalizeRegistryWorkerID(workerID)
+
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	rec := r.touchLocked(id, now)
+	rec.jobsClaimed++
+}
+
+func normalizeRegistryWorkerID(workerID string) string {
+	id := ValidWorkerID(workerID)
+	if id == "" {
+		return defaultWorkerRegistryID
+	}
+	return id
+}
+
+func (r *WorkerRegistry) touchLocked(id string, now time.Time) *workerRecord {
+	rec, ok := r.workers[id]
+	if !ok {
+		rec = &workerRecord{
+			firstSeen: now,
+			lastSeen:  now,
+		}
+		r.workers[id] = rec
+	} else {
+		if now.Before(rec.firstSeen) {
+			rec.firstSeen = now
+		}
+		if now.After(rec.lastSeen) {
+			rec.lastSeen = now
+		}
 	}
 	if !r.everSeen || now.After(r.lastSeen) {
 		r.lastSeen = now
 	}
 	r.everSeen = true
+	return rec
+}
+
+// ListWorkers 返回所有已注册/近期心跳 Worker 节点明细（按在线优先、最近心跳倒序、ID 升序排列）。
+func (r *WorkerRegistry) ListWorkers(now time.Time, offlineAfter time.Duration) []WorkerInfo {
+	if r == nil {
+		return []WorkerInfo{}
+	}
+	if now.IsZero() {
+		now = time.Now()
+	}
+	if offlineAfter <= 0 {
+		offlineAfter = time.Duration(defaultWorkerOfflineSec) * time.Second
+	}
+
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	out := make([]WorkerInfo, 0, len(r.workers))
+	for id, rec := range r.workers {
+		online := now.Sub(rec.lastSeen) <= offlineAfter
+		lastSeenSec := int64(now.Sub(rec.lastSeen).Seconds())
+		if lastSeenSec < 0 {
+			lastSeenSec = 0
+		}
+		var uptimeSec int64
+		if online {
+			uptimeSec = int64(now.Sub(rec.firstSeen).Seconds())
+		} else {
+			uptimeSec = int64(rec.lastSeen.Sub(rec.firstSeen).Seconds())
+		}
+		if uptimeSec < 0 {
+			uptimeSec = 0
+		}
+		out = append(out, WorkerInfo{
+			WorkerID:    id,
+			Online:      online,
+			FirstSeenAt: rec.firstSeen.UTC(),
+			LastSeenAt:  rec.lastSeen.UTC(),
+			LastSeenSec: lastSeenSec,
+			UptimeSec:   uptimeSec,
+			JobsClaimed: rec.jobsClaimed,
+		})
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Online != out[j].Online {
+			return out[i].Online
+		}
+		if !out[i].LastSeenAt.Equal(out[j].LastSeenAt) {
+			return out[i].LastSeenAt.After(out[j].LastSeenAt)
+		}
+		return out[i].WorkerID < out[j].WorkerID
+	})
+	return out
 }
 
 // Snapshot 返回指定时刻 now 与离线判定窗口 offlineAfter 下的只读状态快照。
@@ -154,9 +262,9 @@ func (r *WorkerRegistry) snapshotLocked(now time.Time, offlineAfter time.Duratio
 
 	workersCopy := make(map[string]time.Time, len(r.workers))
 	active := 0
-	for id, seen := range r.workers {
-		workersCopy[id] = seen
-		if now.Sub(seen) <= offlineAfter {
+	for id, rec := range r.workers {
+		workersCopy[id] = rec.lastSeen
+		if now.Sub(rec.lastSeen) <= offlineAfter {
 			active++
 		}
 	}

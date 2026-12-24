@@ -14,7 +14,9 @@
 }
 
 .video-9x16 {
-  height: 820rpx;
+  width: 520rpx;
+  height: 924rpx;
+  margin: 0 auto;
 }
 
 .video-player {
@@ -95,4 +97,26 @@
   border-radius: 12rpx;
   background-color: rgba(245, 158, 11, 0.1);
   border: 2rpx solid rgba(245, 158, 11, 0.3);
+}
+
+.terminal-state {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  padding: 40rpx 32rpx;
+}
+
+.terminal-title {
+  font-size: 30rpx;
+  font-weight: 700;
+  color: #f0f6fc;
+}
+
+.terminal-reason {
+  font-size: 24rpx;
+  color: #8b949e;
+  line-height: 1.5;
+  max-width: 560rpx;
 }

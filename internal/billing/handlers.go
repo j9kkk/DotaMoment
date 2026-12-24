@@ -5,7 +5,6 @@ import (
 	"io"
 	"net/http"
 	"strconv"
-	"strings"
 
 	"github.com/j9kkk/dotamoment/internal/auth"
 )
@@ -18,7 +17,9 @@ type HandlerDeps struct {
 	IdentityFromReq func(r *http.Request) auth.Identity
 	HasMasterTape   func(matchID, steam32ID int64) bool
 	HasMatchPreview func(matchID, steam32ID int64) bool
+	GetMatchPreview func(matchID, steam32ID int64) (MatchPreviewMeta, bool)
 	GetGuestQuota   func(r *http.Request, id auth.Identity) (auth.GuestQuotaStatus, error)
+	EstimateQueue   func(priority int, matchID, steam32ID int64, templateID string, hasMasterTape bool) *QueueEstimate
 }
 
 // Handlers 提供 /api/billing/plans、/balance、/ledger、/estimate HTTP 接口。
@@ -117,15 +118,15 @@ func (h *Handlers) handleLedger(w http.ResponseWriter, r *http.Request) {
 }
 
 type estimateReq struct {
-	MatchID     int64             `json:"match_id"`
-	Steam32ID   int64             `json:"steam32_id"`
-	TemplateID  string            `json:"template_id"`
-	Quality     string            `json:"quality"`
-	BGM         string            `json:"bgm"`
-	Watermark   *bool             `json:"watermark"`
-	CustomTag   string            `json:"custom_tag"`
-	CustomClips []json.RawMessage `json:"custom_clips"`
-	ClipSource  string            `json:"clip_source"`
+	MatchID     int64           `json:"match_id"`
+	Steam32ID   int64           `json:"steam32_id"`
+	TemplateID  string          `json:"template_id"`
+	Quality     string          `json:"quality"`
+	BGM         string          `json:"bgm"`
+	Watermark   *bool           `json:"watermark"`
+	CustomTag   string          `json:"custom_tag"`
+	CustomClips []ClipTimeRange `json:"custom_clips"`
+	ClipSource  string          `json:"clip_source"`
 }
 
 func (h *Handlers) handleEstimate(w http.ResponseWriter, r *http.Request) {
@@ -136,12 +137,14 @@ func (h *Handlers) handleEstimate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	clipSource := strings.TrimSpace(req.ClipSource)
-	if clipSource == ClipSourcePreview && h.deps.HasMatchPreview != nil {
-		if req.MatchID <= 0 || req.Steam32ID <= 0 || !h.deps.HasMatchPreview(req.MatchID, req.Steam32ID) {
-			clipSource = ClipSourceCustom
-		}
-	}
+	clipSource := ResolveEffectiveClipSource(
+		req.MatchID,
+		req.Steam32ID,
+		req.ClipSource,
+		req.CustomClips,
+		h.deps.GetMatchPreview,
+		h.deps.HasMatchPreview,
+	)
 
 	id := h.identity(r)
 	in := PolicyInput{
@@ -175,6 +178,15 @@ func (h *Handlers) handleEstimate(w http.ResponseWriter, r *http.Request) {
 	}
 
 	decision := h.policy.EvaluatePolicy(in)
+	if h.deps.EstimateQueue != nil {
+		decision.QueueEstimate = h.deps.EstimateQueue(
+			decision.Priority,
+			req.MatchID,
+			req.Steam32ID,
+			req.TemplateID,
+			decision.HasMasterTape,
+		)
+	}
 	writeBillingJSON(w, http.StatusOK, decision)
 }
 

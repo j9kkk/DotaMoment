@@ -1,4 +1,4 @@
-import { ArrowRight, Check, Download, Share2, Sparkles } from 'lucide-react';
+import { ArrowRight, Ban, Check, Download, Home, RefreshCw, Share2, Sparkles } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useParams, useSearchParams } from 'react-router-dom';
 import { trackEvent } from '../api/analytics';
@@ -11,15 +11,18 @@ import { cn } from '../utils/cn';
 import {
   ACTIVE_JOB_STATUSES,
   FALLBACK_TEMPLATE,
+  activePipelineStep,
   appendShareTokenToMediaURL,
   clipLabelCN,
   copyText,
   fmtSec,
+  formatEta,
   formatKDA,
   hasKDA,
   heroDisplay,
   isSafeURL,
   makeShareURL,
+  stageHelperHint,
   stageText,
 } from '../utils/format';
 
@@ -33,6 +36,7 @@ export function Share() {
   const [job, setJob] = useState<Job | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  const [errorKind, setErrorKind] = useState<'not_found' | 'forbidden' | 'network' | ''>('');
   const [copied, setCopied] = useState(false);
   const trackedOpenJobIdRef = useRef('');
 
@@ -58,13 +62,17 @@ export function Share() {
       const data = await getJob(id, shareToken || undefined);
       setJob(data);
       setError('');
+      setErrorKind('');
     } catch (e) {
       if (e instanceof ApiError && e.status === 404) {
+        setErrorKind('not_found');
         setError('未找到该高光视频，可能已被删除或已过期。');
       } else if (e instanceof ApiError && e.status === 403) {
+        setErrorKind('forbidden');
         setError('该分享链接缺少有效访问凭证或已失效，请向作者索取完整分享链接。');
       } else {
-        setError(`加载分享视频失败：${e instanceof Error ? e.message : '未知错误'}`);
+        setErrorKind('network');
+        setError(`加载分享视频失败：${e instanceof Error ? e.message : '网络异常，请稍后重试'}`);
       }
     } finally {
       setLoading(false);
@@ -121,16 +129,27 @@ export function Share() {
   const h = job?.highlights;
   const hero = heroDisplay(h) || 'Dota 2 高光集锦';
   const pct = Math.max(0, Math.min(100, Number(job?.progress) || 0));
-  const studioHref = refCode ? `/studio?ref=${encodeURIComponent(refCode)}` : '/studio';
+  const studioParams = new URLSearchParams();
+  if (job?.template_id) studioParams.set('template', job.template_id);
+  if (refCode) studioParams.set('ref', refCode);
+  studioParams.set('src', 'share');
+  const studioHref = `/studio?${studioParams.toString()}`;
 
   const handleCopyLink = async () => {
     if (!job) return;
-    const url = makeShareURL(job.job_id, shareToken || job.share_token);
+    const url = makeShareURL(job.job_id, shareToken || job.share_token, refCode || undefined);
     const ok = await copyText(url);
     if (ok) {
       setCopied(true);
       window.setTimeout(() => setCopied(false), 2200);
     }
+  };
+
+  const handleRetry = () => {
+    setLoading(true);
+    setError('');
+    setErrorKind('');
+    void fetchShareJob();
   };
 
   return (
@@ -149,7 +168,7 @@ export function Share() {
       >
         <header className="mb-5 flex items-center justify-between gap-3">
           <Link to="/" className="no-underline">
-            <BrandMark size={22} uppercase />
+            <BrandMark size={22} />
           </Link>
           <Link className="btn secondary sm" to={studioHref}>
             进入创作台
@@ -160,11 +179,31 @@ export function Share() {
           {loading ? (
             <div className="empty">正在加载高光视频…</div>
           ) : error ? (
-            <div className="text-center py-6">
-              <div className="err !mt-0 text-sm">{error}</div>
-              <Link to={studioHref} className="btn secondary sm mt-4">
-                返回 DotaMoment 首页
-              </Link>
+            <div className="py-6 text-center" data-testid="share-error-state" data-error-kind={errorKind}>
+              <div className="mb-1.5 text-sm font-bold text-white">
+                {errorKind === 'not_found'
+                  ? '视频不存在或已删除'
+                  : errorKind === 'forbidden'
+                    ? '分享链接无访问权限'
+                    : '网络连接异常'}
+              </div>
+              <div className="err !mt-0 text-sm" role="alert">
+                {error}
+              </div>
+              <div className="mt-5 flex flex-wrap items-center justify-center gap-2.5">
+                <button type="button" className="dm-btn sm" onClick={handleRetry}>
+                  <RefreshCw className="h-3.5 w-3.5" />
+                  重试
+                </button>
+                <Link to="/" className="btn secondary sm">
+                  <Home className="h-3.5 w-3.5" />
+                  返回首页
+                </Link>
+                <Link to={studioHref} className="btn secondary sm">
+                  <Sparkles className="h-3.5 w-3.5" />
+                  去创作台
+                </Link>
+              </div>
             </div>
           ) : job ? (
             <>
@@ -219,22 +258,86 @@ export function Share() {
               )}
 
               {/* 视频舞台或渲染进度 */}
-              {isActive ? (
-                <div className="mt-5 rounded-xl border border-[#f0b849]/30 bg-[#08090e] p-4">
-                  <div className="flex items-center justify-between text-xs text-white/75 dm-tnum">
-                    <span>
-                      视频生成中：{stageText(job.stage)} · {pct}%
-                    </span>
-                    {Number(job.queue_position) > 0 && (
-                      <span className="pill gold">前方还有 {job.queue_position} 个任务排队</span>
-                    )}
+              {isActive ? (() => {
+                const qi = job.queue_info;
+                const aheadTotal = qi ? qi.ahead_total : Number(job.queue_position) || 0;
+                const isWaiting = job.status === 'ready_to_render';
+                const workerOffline = Boolean(qi && !qi.worker_online);
+                const etaDone = qi && qi.worker_online ? formatEta(qi.eta_done_sec) : '';
+                const etaStart = qi && qi.worker_online ? formatEta(qi.eta_start_sec) : '';
+                const step = activePipelineStep(job.status, job.stage);
+                const helper = workerOffline
+                  ? '渲染节点暂时离线，任务已安全排队，恢复后将自动完成。'
+                  : stageHelperHint(job.stage, job.status, job.stage_detail);
+                const showIndet = isWaiting || pct <= 0;
+                return (
+                  <div className="mt-5 space-y-2.5 rounded-xl border border-[#f0b849]/30 bg-[#08090e] p-4">
+                    <div className="grid grid-cols-4 gap-1.5 text-[11px]">
+                      {(
+                        [
+                          [1, '1. 解析回放'],
+                          [2, '2. 排队等待'],
+                          [3, '3. 实录剪辑'],
+                          [4, '4. 合成出片'],
+                        ] as const
+                      ).map(([idx, label]) => (
+                        <div
+                          key={idx}
+                          className={`rounded px-2 py-1 text-center font-semibold ${
+                            step > idx
+                              ? 'bg-[#30d18d]/15 text-[#30d18d]'
+                              : step === idx
+                                ? 'bg-[#f0b849]/18 text-[#f0b849]'
+                                : 'bg-white/[0.04] text-white/35'
+                          }`}
+                        >
+                          {step > idx ? '✓ ' : ''}
+                          {label}
+                        </div>
+                      ))}
+                    </div>
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-white/75 dm-tnum">
+                      <span>
+                        {isWaiting
+                          ? aheadTotal > 0
+                            ? `排队等待渲染 · 前方 ${aheadTotal} 个任务`
+                            : '即将开始渲染'
+                          : `视频生成中：${stageText(job.stage)}${pct > 0 ? ` · ${pct}%` : ''}`}
+                      </span>
+                      <div className="flex items-center gap-1.5">
+                        {workerOffline ? (
+                          <span className="pill warn">渲染节点暂离线</span>
+                        ) : aheadTotal > 0 ? (
+                          <span className="pill gold">前方还有 {aheadTotal} 个任务排队</span>
+                        ) : null}
+                        {!workerOffline && etaDone && (
+                          <span className="pill info">
+                            {isWaiting && etaStart ? `预计 ${etaStart} 开始 · ${etaDone} 出片` : `预计 ${etaDone} 完成`}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                    <div className={`bar !mt-0${showIndet ? ' indeterminate' : ''}`}>
+                      <i style={showIndet ? undefined : { width: `${pct}%` }} />
+                    </div>
+                    {helper && <p className="m-0 text-xs text-white/55">{helper}</p>}
                   </div>
-                  <div className="bar">
-                    <i style={{ width: `${pct}%` }} />
-                  </div>
-                </div>
-              ) : job.status === 'failed' ? (
+                );
+              })() : job.status === 'failed' ? (
                 <div className="err mt-4">该高光任务生成失败：{job.error || '未知错误'}</div>
+              ) : job.status === 'cancelled' ? (
+                <div
+                  className="mt-4 rounded-xl border border-white/15 bg-[#08090e] p-5 text-center"
+                  data-testid="share-cancelled-notice"
+                >
+                  <div className="inline-flex items-center gap-1.5 text-sm font-bold text-white/90">
+                    <Ban className="h-4 w-4 text-white/60" />
+                    <span>该任务已被取消</span>
+                  </div>
+                  <p className="mt-1.5 mb-0 text-xs text-white/55">
+                    作者已主动终止该渲染任务，因此暂无可播放成片。
+                  </p>
+                </div>
               ) : videoUrl ? (
                 <>
                   <div

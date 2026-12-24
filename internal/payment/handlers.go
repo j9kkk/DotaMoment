@@ -39,6 +39,7 @@ func (h *Handlers) Register(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/billing/orders", h.handleCreateOrder)
 	mux.HandleFunc("GET /api/billing/orders", h.handleListOrders)
 	mux.HandleFunc("GET /api/billing/orders/{order_no}", h.handleGetOrder)
+	mux.HandleFunc("POST /api/billing/orders/{order_no}/cancel", h.handleCancelOrder)
 	mux.HandleFunc("POST /api/billing/sandbox/pay/{order_no}", h.handleSandboxPay)
 	mux.HandleFunc("POST /api/billing/webhooks/wechat", h.handleWeChatWebhook)
 }
@@ -134,6 +135,29 @@ func (h *Handlers) handleGetOrder(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func (h *Handlers) handleCancelOrder(w http.ResponseWriter, r *http.Request) {
+	caller := h.caller(r)
+	if !caller.Authenticated || strings.TrimSpace(caller.UserID) == "" {
+		writeAPIError(w, http.StatusUnauthorized, "请先登录后再取消订单", "UNAUTHORIZED")
+		return
+	}
+	orderNo := strings.TrimSpace(r.PathValue("order_no"))
+	if orderNo == "" {
+		writeAPIError(w, http.StatusBadRequest, "缺少订单号", "BAD_REQUEST")
+		return
+	}
+
+	order, err := h.svc.CancelOrder(r.Context(), caller, orderNo)
+	if err != nil {
+		writePaymentServiceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":    true,
+		"order": order,
+	})
+}
+
 func (h *Handlers) handleSandboxPay(w http.ResponseWriter, r *http.Request) {
 	if h.svc.Provider() != ProviderSandbox {
 		writeAPIError(w, http.StatusForbidden, "当前支付通道非沙箱模式，禁止调用模拟支付", "FORBIDDEN")
@@ -223,6 +247,14 @@ func writePaymentServiceError(w http.ResponseWriter, err error) {
 		writeAPIError(w, http.StatusBadRequest, ErrMissingMPOpenID.Error(), "MISSING_MP_OPENID")
 	case errors.Is(err, ErrInvalidChannel), errors.Is(err, ErrInvalidArgument), errors.Is(err, ErrAmountMismatch), errors.Is(err, ErrNotifyMismatch):
 		writeAPIError(w, http.StatusBadRequest, err.Error(), "BAD_REQUEST")
+	case errors.Is(err, ErrInvalidReason):
+		writeAPIError(w, http.StatusBadRequest, "退款原因不能为空", "INVALID_REASON")
+	case errors.Is(err, ErrOrderAlreadyPaid):
+		writeAPIError(w, http.StatusConflict, "订单已支付，无法取消", "ORDER_ALREADY_PAID")
+	case errors.Is(err, ErrOrderAlreadyRefunded):
+		writeAPIError(w, http.StatusConflict, "订单已退款，无法取消", "ORDER_ALREADY_REFUNDED")
+	case errors.Is(err, ErrOrderNotPaid):
+		writeAPIError(w, http.StatusConflict, "仅已支付订单支持退款", "ORDER_NOT_PAID")
 	case errors.Is(err, ErrOrderNotPending):
 		writeAPIError(w, http.StatusConflict, "订单状态不允许支付", "ORDER_NOT_PENDING")
 	default:

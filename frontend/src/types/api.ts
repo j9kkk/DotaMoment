@@ -61,6 +61,11 @@ export interface AuthFeatures {
   payment_provider: 'sandbox' | 'wechat_v3' | string;
   notify_provider?: string;
   subscribe_template_id?: string;
+  admin_dev_open?: boolean;
+  watcher_enabled?: boolean;
+  storage_backend?: string;
+  outputs_ttl_days?: number;
+  clips_ttl_days?: number;
 }
 
 export interface Subscription {
@@ -89,6 +94,7 @@ export interface AuthMeResponse {
   subscription: Subscription | null;
   guest_quota: GuestQuotaStatus;
   features: AuthFeatures;
+  auth_error?: string;
 }
 
 export type EmailCodePurpose = 'register' | 'reset_password' | 'bind_email';
@@ -232,6 +238,9 @@ export interface Template {
   height: number;
   fps: number;
   is_default: boolean;
+  default_bgm?: string;
+  is_premium?: boolean;
+  extra_credits?: number;
   has_sample?: boolean;
   sample_url?: string;
   poster_url?: string;
@@ -347,6 +356,49 @@ export interface Highlights {
 export type JobStatus = 'analyzing' | 'ready_to_render' | 'rendering' | 'done' | 'failed' | 'cancelled';
 export type BillingState = 'none' | 'guest_quota' | 'sub_quota' | 'frozen' | 'settled' | 'refunded';
 
+export interface QueueInfo {
+  ahead_rendering: number;
+  ahead_queued: number;
+  ahead_analyzing: number;
+  ahead_total: number;
+  queue_total: number;
+  analyze_queue_position?: number;
+  active_workers: number;
+  worker_online: boolean;
+  eta_start_sec: number;
+  eta_done_sec: number;
+  is_master_reuse: boolean;
+  priority_tier: 'vip' | 'standard' | 'guest' | string;
+  may_be_preempted: boolean;
+}
+
+export interface QueueEstimate {
+  load_level: 'idle' | 'normal' | 'busy' | 'offline' | string;
+  queue_depth: number;
+  rendering_count: number;
+  analyzing_count: number;
+  active_workers: number;
+  worker_online: boolean;
+  ahead_total: number;
+  eta_start_sec: number;
+  eta_done_sec: number;
+  vip_eta_done_sec?: number;
+  is_master_reuse: boolean;
+  avg_cold_render_sec: number;
+  avg_reuse_render_sec: number;
+}
+
+export interface PreviewStatusResponse {
+  match_id: number;
+  steam32_id: number;
+  state: 'cached' | 'running' | 'idle' | string;
+  stage: string;
+  progress: number;
+  detail?: string;
+  analyze_queue_position?: number;
+  elapsed_sec: number;
+}
+
 export interface Job {
   job_id: string;
   batch_id?: string;
@@ -356,8 +408,10 @@ export interface Job {
   priority: number;
   render_options?: RenderOptions;
   queue_position: number;
+  queue_info?: QueueInfo;
   status: JobStatus | string;
   stage: string;
+  stage_detail?: string;
   progress: number;
   error?: string;
   highlights?: Highlights;
@@ -370,6 +424,13 @@ export interface Job {
   cost_credits?: number;
   billing_state?: BillingState | string;
   share_token?: string;
+  media_expired?: boolean;
+  media_expired_at?: string;
+  media_expires_at?: string;
+  master_reused?: boolean;
+  ready_at?: string;
+  render_started_at?: string;
+  finished_at?: string;
   created_at: string;
   updated_at: string;
 }
@@ -421,6 +482,7 @@ export interface PolicyDecision {
   breakdown: CostBreakdownItem[];
   available_credits: number;
   sub_quota_remaining: number;
+  queue_estimate?: QueueEstimate;
 }
 
 export interface EstimateRequest {
@@ -551,6 +613,22 @@ export interface SandboxPayResponse {
   order: Order;
 }
 
+export interface CancelOrderResponse {
+  ok?: boolean;
+  order: Order;
+}
+
+export interface AdminWorkerItem {
+  worker_id: string;
+  online: boolean;
+  status?: 'online' | 'offline' | string;
+  first_seen_at?: string;
+  last_seen_at: string;
+  last_seen_sec?: number;
+  uptime_sec?: number;
+  jobs_claimed?: number;
+}
+
 export interface AdminOverview {
   users_total: number;
   active_subs: number;
@@ -564,10 +642,32 @@ export interface AdminOverview {
   paid_orders_total: number;
   worker_online: boolean;
   active_workers: number;
+  worker_count?: number;
+  total_workers?: number;
+  workers?: AdminWorkerItem[];
+}
+
+export interface AdminOrderRefundResult {
+  ok: boolean;
+  order: Order;
+  clawed_back_credits?: number;
+  subscription_cancelled?: boolean;
+  already_refunded?: boolean;
+}
+
+export interface AdminJobCancelResult {
+  ok: boolean;
+  job_id: string;
+  user_id?: string;
+  status?: string;
+  billing_state?: string;
+  refunded?: boolean;
+  reason?: string;
 }
 
 export interface AdminJobItem {
   job_id: string;
+  batch_id?: string;
   user_id: string;
   match_id: number;
   steam32_id: number;
@@ -769,6 +869,7 @@ export interface BatchEstimateResponse {
   sub_quota_used: number;
   sub_quota_remaining: number;
   items: BatchEstimateItem[];
+  queue_estimate?: QueueEstimate;
 }
 
 export interface CreatorPreset {
@@ -868,6 +969,8 @@ export interface WatchStatusResponse {
   eligible: boolean;
   unread_count: number;
   watcher_enabled: boolean;
+  last_checked_at?: string | number | null;
+  bound_steam32_id?: number;
 }
 
 export interface WatchUpdateResponse {

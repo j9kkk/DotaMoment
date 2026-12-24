@@ -2,14 +2,43 @@ package analyzer
 
 import (
 	"fmt"
+	"io"
 	"math"
 	"os"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/dotabuff/manta"
 	dota "github.com/dotabuff/manta/dota"
 )
+
+type parseProgressReader struct {
+	r        io.Reader
+	total    int64
+	read     int64
+	lastPct  int
+	lastEmit time.Time
+	cb       func(stage string, pct int)
+}
+
+func (p *parseProgressReader) Read(buf []byte) (int, error) {
+	n, err := p.r.Read(buf)
+	if n > 0 && p.total > 0 && p.cb != nil {
+		p.read += int64(n)
+		pct := 5 + int(p.read*85/p.total)
+		if pct > 90 {
+			pct = 90
+		}
+		now := time.Now()
+		if pct >= p.lastPct+5 || (pct > p.lastPct && now.Sub(p.lastEmit) >= 700*time.Millisecond) {
+			p.lastPct = pct
+			p.lastEmit = now
+			p.cb(StageParsing, pct)
+		}
+	}
+	return n, err
+}
 
 const (
 	// realHeroModelSentinel 是 Source 2 中真实英雄实体的 m_hReplicatingOtherHeroModel 哨兵值（0xFFFFFF）。
@@ -160,7 +189,20 @@ func ExtractTimeline(path string, opts Options) (*MatchTimeline, error) {
 		opts.Progress(StageOpening, 0)
 	}
 
-	p, err := manta.NewStreamParser(f)
+	var src io.Reader = f
+	if opts.Progress != nil {
+		if st, serr := f.Stat(); serr == nil && st.Size() > 0 {
+			src = &parseProgressReader{
+				r:        f,
+				total:    st.Size(),
+				lastPct:  5,
+				lastEmit: time.Now(),
+				cb:       opts.Progress,
+			}
+		}
+	}
+
+	p, err := manta.NewStreamParser(src)
 	if err != nil {
 		return nil, fmt.Errorf("初始化回放解析器失败: %w", err)
 	}

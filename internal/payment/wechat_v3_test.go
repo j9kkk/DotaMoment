@@ -692,3 +692,173 @@ func TestWeChatPayV3QueryOrderSyncAndReconcile(t *testing.T) {
 		t.Fatalf("post-reconcile fulfiller calls=%d credits=%d, want 2/100", fulfiller.Calls(), fulfiller.creditsByU["u_alice"])
 	}
 }
+
+func TestWeChatPayV3DualAppIDIsolationAndFallback(t *testing.T) {
+	// 1. 环境变量回落规则校验：
+	// WECHAT_PAY_NATIVE_APP_ID -> WECHAT_PAY_APP_ID
+	// WECHAT_PAY_JSAPI_APP_ID  -> WECHAT_MP_APP_ID -> WECHAT_PAY_APP_ID
+	t.Run("env_explicit_dual_appids", func(t *testing.T) {
+		t.Setenv("WECHAT_PAY_APP_ID", "wx_base_app")
+		t.Setenv("WECHAT_MP_APP_ID", "wx_mp_app")
+		t.Setenv("WECHAT_PAY_NATIVE_APP_ID", "wx_native_only")
+		t.Setenv("WECHAT_PAY_JSAPI_APP_ID", "wx_jsapi_only")
+		cfg := ConfigFromEnv()
+		if cfg.WeChatNativeAppID != "wx_native_only" || cfg.WeChatJSAPIAppID != "wx_jsapi_only" {
+			t.Fatalf("explicit dual appids mismatch: native=%q jsapi=%q", cfg.WeChatNativeAppID, cfg.WeChatJSAPIAppID)
+		}
+	})
+	t.Run("env_fallback_to_mp_and_base", func(t *testing.T) {
+		t.Setenv("WECHAT_PAY_APP_ID", "wx_base_app")
+		t.Setenv("WECHAT_MP_APP_ID", "wx_mp_app")
+		t.Setenv("WECHAT_PAY_NATIVE_APP_ID", "")
+		t.Setenv("WECHAT_PAY_JSAPI_APP_ID", "")
+		cfg := ConfigFromEnv()
+		if cfg.WeChatNativeAppID != "wx_base_app" || cfg.WeChatJSAPIAppID != "wx_mp_app" {
+			t.Fatalf("fallback to mp/base mismatch: native=%q jsapi=%q", cfg.WeChatNativeAppID, cfg.WeChatJSAPIAppID)
+		}
+	})
+	t.Run("env_jsapi_fallback_to_base_when_mp_empty", func(t *testing.T) {
+		t.Setenv("WECHAT_PAY_APP_ID", "wx_base_app")
+		t.Setenv("WECHAT_MP_APP_ID", "")
+		t.Setenv("WECHAT_PAY_NATIVE_APP_ID", "")
+		t.Setenv("WECHAT_PAY_JSAPI_APP_ID", "")
+		cfg := ConfigFromEnv()
+		if cfg.WeChatNativeAppID != "wx_base_app" || cfg.WeChatJSAPIAppID != "wx_base_app" {
+			t.Fatalf("fallback to base mismatch: native=%q jsapi=%q", cfg.WeChatNativeAppID, cfg.WeChatJSAPIAppID)
+		}
+	})
+
+	// 2. 双通道独立 AppID 预下单 + 二次签名 + 回调/查单双 AppID 放行校验。
+	fix := generateTestRSAFixture(t)
+	now := time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC)
+	nativeAppID := "wx_web_native_appid_001"
+	jsapiAppID := "wx_mini_jsapi_appid_002"
+
+	var gotNativeAppID, gotJSAPIAppID string
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		verifyOutboundWeChatSignature(t, &fix.merchantPriv.PublicKey, r, body, fix.mchID, fix.mchSerial)
+		var payload map[string]any
+		_ = json.Unmarshal(body, &payload)
+
+		switch r.URL.Path {
+		case "/v3/pay/transactions/native":
+			gotNativeAppID, _ = payload["appid"].(string)
+			writeJSON(w, http.StatusOK, map[string]string{"code_url": "weixin://wxpay/native_dual"})
+		case "/v3/pay/transactions/jsapi":
+			gotJSAPIAppID, _ = payload["appid"].(string)
+			writeJSON(w, http.StatusOK, map[string]string{"prepay_id": "wx_dual_prepay_id_002"})
+		default:
+			if strings.HasPrefix(r.URL.Path, "/v3/pay/transactions/out-trade-no/") {
+				orderNo := strings.TrimPrefix(r.URL.Path, "/v3/pay/transactions/out-trade-no/")
+				respAppID := nativeAppID
+				if strings.HasPrefix(orderNo, "JS_") {
+					respAppID = jsapiAppID
+				}
+				writeJSON(w, http.StatusOK, map[string]any{
+					"appid":          respAppID,
+					"mchid":          fix.mchID,
+					"out_trade_no":   orderNo,
+					"transaction_id": "WX_" + orderNo,
+					"trade_state":    "SUCCESS",
+					"success_time":   now.Format(time.RFC3339),
+					"amount":         map[string]any{"total": 990, "currency": "CNY"},
+				})
+				return
+			}
+			http.NotFound(w, r)
+		}
+	}))
+	defer upstream.Close()
+
+	cfg := fix.validConfig(upstream.URL, func() time.Time { return now })
+	cfg.WeChatAppID = ""
+	cfg.WeChatNativeAppID = nativeAppID
+	cfg.WeChatJSAPIAppID = jsapiAppID
+
+	gw, err := NewWeChatPayV3Gateway(cfg)
+	if err != nil {
+		t.Fatalf("NewWeChatPayV3Gateway dual appid: %v", err)
+	}
+	if gw.NativeAppID() != nativeAppID || gw.JSAPIAppID() != jsapiAppID {
+		t.Fatalf("gateway appids mismatch: native=%q jsapi=%q", gw.NativeAppID(), gw.JSAPIAppID())
+	}
+
+	// Native 通道必须使用 nativeAppID
+	nativeRes, err := gw.CreateNativeOrder(context.Background(), PrepayRequest{
+		OrderNo:   "NAT_001",
+		Title:     "体验积分包",
+		AmountFen: 990,
+		Currency:  CurrencyCNY,
+		Channel:   ChannelNative,
+		ExpiresAt: now.Add(30 * time.Minute),
+	})
+	if err != nil || nativeRes.PayURL != "weixin://wxpay/native_dual" {
+		t.Fatalf("CreateNativeOrder failed: res=%+v err=%v", nativeRes, err)
+	}
+	if gotNativeAppID != nativeAppID {
+		t.Fatalf("native request appid=%q, want %q", gotNativeAppID, nativeAppID)
+	}
+
+	// JSAPI 通道必须使用 jsapiAppID 且二次签名 paySign 使用 jsapiAppID
+	jsRes, err := gw.CreateJSAPIOrder(context.Background(), PrepayRequest{
+		OrderNo:     "JS_002",
+		Title:       "体验积分包",
+		AmountFen:   990,
+		Currency:    CurrencyCNY,
+		Channel:     ChannelJSAPI,
+		PayerOpenID: "mp_openid_dual_002",
+		ExpiresAt:   now.Add(30 * time.Minute),
+	})
+	if err != nil || jsRes.PrepayParams == nil {
+		t.Fatalf("CreateJSAPIOrder failed: res=%+v err=%v", jsRes, err)
+	}
+	if gotJSAPIAppID != jsapiAppID {
+		t.Fatalf("jsapi request appid=%q, want %q", gotJSAPIAppID, jsapiAppID)
+	}
+	sigBytes, err := base64.StdEncoding.DecodeString(jsRes.PrepayParams.PaySign)
+	if err != nil {
+		t.Fatalf("decode paySign: %v", err)
+	}
+	jsSignMsg := fmt.Sprintf("%s\n%s\n%s\n%s\n", jsapiAppID, jsRes.PrepayParams.TimeStamp, jsRes.PrepayParams.NonceStr, jsRes.PrepayParams.Package)
+	jsDigest := sha256.Sum256([]byte(jsSignMsg))
+	if err := rsa.VerifyPKCS1v15(&fix.merchantPriv.PublicKey, crypto.SHA256, jsDigest[:], sigBytes); err != nil {
+		t.Fatalf("jsapi paySign must be signed with jsapiAppID: %v", err)
+	}
+
+	// 回调与查单均允许 nativeAppID 与 jsapiAppID，并拒绝陌生 AppID
+	for _, app := range []string{nativeAppID, jsapiAppID} {
+		raw, hdrs := buildSignedWeChatNotify(t, fix.platformPriv, fix.apiV3Key, fix.platformSerial, now.Unix(), map[string]any{
+			"appid":          app,
+			"mchid":          fix.mchID,
+			"out_trade_no":   "NAT_001",
+			"transaction_id": "TX_" + app,
+			"trade_state":    "SUCCESS",
+			"success_time":   now.Format(time.RFC3339),
+			"amount":         map[string]any{"total": 990, "currency": "CNY"},
+		})
+		req := httptest.NewRequest(http.MethodPost, "/api/billing/webhooks/wechat", bytes.NewReader(raw))
+		req.Header = hdrs
+		if _, err := gw.VerifyAndParseNotify(req, raw); err != nil {
+			t.Fatalf("notify with allowed appid %s should succeed: %v", app, err)
+		}
+	}
+	rawEvil, hdrsEvil := buildSignedWeChatNotify(t, fix.platformPriv, fix.apiV3Key, fix.platformSerial, now.Unix(), map[string]any{
+		"appid":          "wx_evil_unknown",
+		"mchid":          fix.mchID,
+		"out_trade_no":   "NAT_001",
+		"transaction_id": "TX_EVIL",
+		"trade_state":    "SUCCESS",
+		"success_time":   now.Format(time.RFC3339),
+		"amount":         map[string]any{"total": 990, "currency": "CNY"},
+	})
+	reqEvil := httptest.NewRequest(http.MethodPost, "/api/billing/webhooks/wechat", bytes.NewReader(rawEvil))
+	reqEvil.Header = hdrsEvil
+	if _, err := gw.VerifyAndParseNotify(reqEvil, rawEvil); err == nil {
+		t.Fatal("notify with unknown appid should be rejected")
+	}
+
+	if qRes, err := gw.QueryOrder(context.Background(), "JS_002"); err != nil || qRes.AppID != jsapiAppID {
+		t.Fatalf("QueryOrder jsapi failed: res=%+v err=%v", qRes, err)
+	}
+}

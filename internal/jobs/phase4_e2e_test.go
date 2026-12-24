@@ -375,6 +375,7 @@ func newPhase4TestEnv(
 		AuthEnabled:     authEnabled,
 		HasMasterTape:   store.HasMasterTape,
 		HasMatchPreview: store.HasValidPreview,
+		GetMatchPreview: store.LookupPreviewMeta,
 		GetGuestQuota: func(r *http.Request, id auth.Identity) (auth.GuestQuotaStatus, error) {
 			return authStore.GetGuestQuota(id.GuestID, ClientIP(r, srv.TrustProxyHeaders), time.Now())
 		},
@@ -398,7 +399,7 @@ func newPhase4TestEnv(
 	})
 	fetcher := &testStaticMatchFetcher{}
 	watcherCfg := watcher.Config{
-		Enabled:             false,
+		Enabled:             true,
 		AuthEnabled:         authEnabled,
 		ManualCheckCooldown: 0,
 	}
@@ -1094,7 +1095,13 @@ func TestPhase4E2E_CreatorKitVIPGateAndWatchAutoRendered(t *testing.T) {
 
 	owner := newJarClient(t)
 	vipVisitor := newJarClient(t)
-	devLogin(t, owner, env.ts.URL, "creator_user", "user", 30001)
+	devLogin(t, owner, env.ts.URL, "creator_user", "user", 0)
+	bindSteamResp, bindSteamBody := doClientJSON(t, owner, env.ts.URL, http.MethodPatch, "/api/me/steam32", map[string]any{
+		"steam32_id": 30001,
+	})
+	if bindSteamResp.StatusCode != http.StatusOK {
+		t.Fatalf("bind owner steam32_id failed: %d %v", bindSteamResp.StatusCode, bindSteamBody)
+	}
 	devLogin(t, vipVisitor, env.ts.URL, "vip_visitor", "user", 0)
 	// 给 vipVisitor 通过沙箱购买月卡以验证 share_token 访客即使持月卡也 jianying_eligible=false
 	visOrdResp, visOrdBody := doClientJSON(t, vipVisitor, env.ts.URL, http.MethodPost, "/api/billing/orders", map[string]any{
@@ -1398,5 +1405,96 @@ func TestPhase4E2E_AuthDisabledZeroConfigRegression(t *testing.T) {
 	}
 	if _, err := zip.NewReader(bytes.NewReader(jyBytes), int64(len(jyBytes))); err != nil {
 		t.Fatalf("open-mode jianying-draft invalid zip: %v", err)
+	}
+}
+
+// 场景 7：统一估价与下单的 clip_source="preview" 边界校验一致性（EndSec <= MatchDurationSec + 30.0）
+func TestPhase2UnifiedPreviewClipSourceConsistency(t *testing.T) {
+	env := newPhase4TestEnv(t, true, nil, nil, nil)
+	blockAnalysis(t, env.srv)
+
+	// 写入有效预览缓存（MatchDurationSec = 1800）
+	const matchID, steam32 = int64(99008877), int64(200300400)
+	win := true
+	now := time.Now()
+	if err := env.store.UpsertPreview(matchID, steam32, &analyzer.Highlights{
+		MatchID:          matchID,
+		Steam32ID:        steam32,
+		HeroName:         "npc_dota_hero_invoker",
+		HeroCN:           "祈求者",
+		Win:              &win,
+		MatchDurationSec: 1800,
+		Clips: []analyzer.Clip{
+			{ID: "c1", Type: analyzer.TypeTripleKill, Label: analyzer.LabelTripleKill, StartSec: 600, EndSec: 620, Score: 80},
+		},
+	}, env.store.DemPath(matchID), now, now.Add(time.Hour)); err != nil {
+		t.Fatalf("UpsertPreview: %v", err)
+	}
+
+	userClient := newJarClient(t)
+	devLogin(t, userClient, env.ts.URL, "preview_sync_user", "user", 50)
+
+	// Case A: 在边界内（end_sec = 1830 <= 1800 + 30）-> /api/billing/estimate 与 POST /api/jobs 均按 preview 计 10 积分
+	inBoundPayload := map[string]any{
+		"match_id":    matchID,
+		"steam32_id":  steam32,
+		"template_id": "esports-clean-16x9",
+		"clip_source": "preview",
+		"custom_clips": []map[string]any{
+			{"start_sec": 1800, "end_sec": 1830, "label": "TRIPLE KILL"},
+		},
+	}
+	estInResp, estInBody := doClientJSON(t, userClient, env.ts.URL, http.MethodPost, "/api/billing/estimate", inBoundPayload)
+	if estInResp.StatusCode != http.StatusOK || estInBody["cost_credits"] != float64(10) {
+		t.Fatalf("in-bounds estimate should cost 10, got %d %v", estInResp.StatusCode, estInBody)
+	}
+	jobInResp, jobInBody := doClientJSON(t, userClient, env.ts.URL, http.MethodPost, "/api/jobs", inBoundPayload)
+	if jobInResp.StatusCode != http.StatusOK || jobInBody["cost_credits"] != float64(10) {
+		t.Fatalf("in-bounds create job should cost 10, got %d %v", jobInResp.StatusCode, jobInBody)
+	}
+
+	// Case B: 超出边界（end_sec = 1831 > 1800 + 30）-> /api/billing/estimate、/api/jobs/batch/estimate、POST /api/jobs 均降级为 custom (+5 -> 15 积分)
+	outBoundPayload := map[string]any{
+		"match_id":    matchID,
+		"steam32_id":  steam32,
+		"template_id": "esports-clean-16x9",
+		"clip_source": "preview",
+		"custom_clips": []map[string]any{
+			{"start_sec": 1800, "end_sec": 1831, "label": "OUT OF RANGE"},
+		},
+	}
+	estOutResp, estOutBody := doClientJSON(t, userClient, env.ts.URL, http.MethodPost, "/api/billing/estimate", outBoundPayload)
+	if estOutResp.StatusCode != http.StatusOK || estOutBody["cost_credits"] != float64(15) {
+		t.Fatalf("out-of-bounds estimate should downgrade to custom cost=15, got %d %v", estOutResp.StatusCode, estOutBody)
+	}
+	jobOutResp, jobOutBody := doClientJSON(t, userClient, env.ts.URL, http.MethodPost, "/api/jobs", outBoundPayload)
+	if jobOutResp.StatusCode != http.StatusOK || jobOutBody["cost_credits"] != float64(15) {
+		t.Fatalf("out-of-bounds create job should downgrade to custom cost=15, got %d %v", jobOutResp.StatusCode, jobOutBody)
+	}
+	optsMap, _ := jobOutBody["render_options"].(map[string]any)
+	if optsMap["clip_source"] != "custom" {
+		t.Fatalf("out-of-bounds job should persist downgraded clip_source=custom, got %v", optsMap)
+	}
+
+	// 批量估价首项亦应为 15（base 10 + custom_clips 5）
+	batchEstResp, batchEstBody := doClientJSON(t, userClient, env.ts.URL, http.MethodPost, "/api/jobs/batch/estimate", map[string]any{
+		"match_id":     matchID,
+		"steam32_id":   steam32,
+		"template_ids": []string{"esports-clean-16x9", "douyin-headline-9x16"},
+		"clip_source":  "preview",
+		"custom_clips": []map[string]any{
+			{"start_sec": 1800, "end_sec": 1831, "label": "OUT OF RANGE"},
+		},
+	})
+	if batchEstResp.StatusCode != http.StatusOK {
+		t.Fatalf("batch estimate status=%d body=%v", batchEstResp.StatusCode, batchEstBody)
+	}
+	items, _ := batchEstBody["items"].([]any)
+	if len(items) != 2 {
+		t.Fatalf("expected 2 batch estimate items, got %v", batchEstBody)
+	}
+	firstDec, _ := items[0].(map[string]any)["decision"].(map[string]any)
+	if firstDec["cost_credits"] != float64(15) {
+		t.Fatalf("batch estimate first item should match single estimate cost=15, got %v", firstDec)
 	}
 }

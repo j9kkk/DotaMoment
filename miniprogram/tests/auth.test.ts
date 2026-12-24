@@ -1,13 +1,16 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { AuthMeResponse, User } from '../miniprogram/types/api';
 import {
+  bindMiniprogramToCurrentAccount,
   bindReferral,
   devLogin,
   ensureLogin,
   getPendingRefCode,
   getStoredSteam32,
   getStoredToken,
+  loginWithEmail,
   logout,
+  resetAuthManagerState,
   savePendingRefCode,
   updateSteam32,
 } from '../miniprogram/services/auth';
@@ -84,6 +87,16 @@ function createAuthMockAdapter(
 }
 
 describe('services/auth', () => {
+  const originalGetApp = (globalThis as Record<string, unknown>).getApp;
+
+  afterEach(() => {
+    resetAuthManagerState();
+    if (originalGetApp === undefined) {
+      delete (globalThis as Record<string, unknown>).getApp;
+    } else {
+      (globalThis as Record<string, unknown>).getApp = originalGetApp;
+    }
+  });
   it('runs wx.login -> POST /api/auth/wechat/miniprogram with pendingRefCode and consumes it', async () => {
     let meCalls = 0;
     const { adapter, requestSpy, loginSpy } = createAuthMockAdapter(
@@ -235,5 +248,267 @@ describe('services/auth', () => {
 
     await logout(adapter);
     expect(getStoredToken(adapter)).toBe('');
+  });
+
+  it('deduplicates 3 concurrent cold-start ensureLogin calls into a single wx.login flight', async () => {
+    let meCalls = 0;
+    let mpCalls = 0;
+    const globalData: { me: AuthMeResponse | null; loginPromise: unknown } = {
+      me: null,
+      loginPromise: null,
+    };
+    (globalThis as Record<string, unknown>).getApp = () => ({ globalData });
+
+    const { adapter, loginSpy } = createAuthMockAdapter(
+      (opts) => {
+        if (opts.url.endsWith('/api/auth/me')) {
+          meCalls += 1;
+          if (meCalls === 1) {
+            return { statusCode: 200, data: makeAuthMe({ authenticated: false }), header: {} };
+          }
+          return {
+            statusCode: 200,
+            data: makeAuthMe({
+              authenticated: true,
+              is_guest: false,
+              user: MOCK_USER,
+              balance: 88,
+            }),
+            header: {},
+          };
+        }
+        if (opts.url.endsWith('/api/auth/wechat/miniprogram')) {
+          mpCalls += 1;
+          return {
+            statusCode: 200,
+            data: {
+              token: 'mp_sf_tok',
+              expires_at: '2026-12-26T10:00:00Z',
+              user: MOCK_USER,
+              is_new_user: false,
+            },
+            header: {},
+          };
+        }
+        throw new Error(`unexpected url: ${opts.url}`);
+      },
+      { [STORAGE_KEYS.API_BASE_URL]: 'https://api.test.local' },
+    );
+
+    const [r1, r2, r3] = await Promise.all([
+      ensureLogin({ adapter }),
+      ensureLogin({ adapter }),
+      ensureLogin({ adapter }),
+    ]);
+
+    expect(loginSpy).toHaveBeenCalledTimes(1);
+    expect(mpCalls).toBe(1);
+    expect(meCalls).toBe(2); // initial /me + fresh /me after login
+    expect(r1.me.balance).toBe(88);
+    expect(r2.me.balance).toBe(88);
+    expect(r3.me.balance).toBe(88);
+    expect(globalData.me?.balance).toBe(88);
+
+    // Subsequent non-force call reuses cached auth without hitting network again
+    await ensureLogin({ adapter });
+    expect(meCalls).toBe(2);
+
+    // Force refresh hits /api/auth/me again and syncs app.globalData.me
+    await ensureLogin({ adapter, force: true });
+    expect(meCalls).toBe(3);
+  });
+
+  it('shows banned modal and skips wx.login when auth_error is USER_BANNED', async () => {
+    const globalData: { me: AuthMeResponse | null } = { me: null };
+    (globalThis as Record<string, unknown>).getApp = () => ({ globalData });
+
+    const { adapter, loginSpy } = createAuthMockAdapter((opts) => {
+      if (opts.url.endsWith('/api/auth/me')) {
+        return {
+          statusCode: 200,
+          data: makeAuthMe({
+            authenticated: false,
+            is_guest: false,
+            auth_error: 'USER_BANNED',
+          }),
+          header: {},
+        };
+      }
+      throw new Error(`unexpected url: ${opts.url}`);
+    });
+
+    const res = await ensureLogin({ adapter });
+    expect(res.me.auth_error).toBe('USER_BANNED');
+    expect(loginSpy).not.toHaveBeenCalled();
+    expect(adapter.showModal).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(adapter.showModal).mock.calls[0][0].title).toContain('封禁');
+    expect(globalData.me?.auth_error).toBe('USER_BANNED');
+  });
+
+  it('clears dm_mp_token and app.globalData.me when auth_error is SESSION_EXPIRED', async () => {
+    const globalData: { me: AuthMeResponse | null; loginPromise: unknown } = {
+      me: makeAuthMe({ authenticated: true, user: MOCK_USER }),
+      loginPromise: Promise.resolve(null),
+    };
+    (globalThis as Record<string, unknown>).getApp = () => ({ globalData });
+
+    const { adapter, store } = createAuthMockAdapter(
+      (opts) => {
+        if (opts.url.endsWith('/api/auth/me')) {
+          return {
+            statusCode: 200,
+            data: makeAuthMe({
+              authenticated: false,
+              is_guest: true,
+              auth_error: 'SESSION_EXPIRED',
+              features: {
+                dev_login_enabled: true,
+                wechat_web_enabled: false,
+                wechat_mp_enabled: false,
+                payment_provider: 'sandbox',
+              },
+            }),
+            header: {},
+          };
+        }
+        throw new Error(`unexpected url: ${opts.url}`);
+      },
+      { [STORAGE_KEYS.TOKEN]: 'expired_session_tok' },
+    );
+
+    const res = await ensureLogin({ adapter, force: true });
+    expect(res.me.auth_error).toBe('SESSION_EXPIRED');
+    expect(store.has(STORAGE_KEYS.TOKEN)).toBe(false);
+    expect(globalData.me).toBeNull();
+  });
+
+  it('loginWithEmail persists token, refreshes /api/auth/me, and syncs globalData.me', async () => {
+    const globalData: { me: AuthMeResponse | null; loginPromise: unknown } = {
+      me: null,
+      loginPromise: null,
+    };
+    (globalThis as Record<string, unknown>).getApp = () => ({ globalData });
+
+    const emailUser: User = {
+      ...MOCK_USER,
+      user_id: 'u_web_01',
+      email: 'pro@dota.test',
+      wechat_bound: false,
+      steam32_id: 22334455,
+    };
+
+    const { adapter, requestSpy } = createAuthMockAdapter((opts) => {
+      if (opts.url.endsWith('/api/auth/login') && opts.method === 'POST') {
+        expect(opts.data).toEqual({ email: 'pro@dota.test', password: 'Password123' });
+        return {
+          statusCode: 200,
+          data: {
+            token: 'email_tok_88',
+            expires_at: '2026-12-30T00:00:00Z',
+            user: emailUser,
+          },
+          header: {},
+        };
+      }
+      if (opts.url.endsWith('/api/auth/me')) {
+        return {
+          statusCode: 200,
+          data: makeAuthMe({
+            authenticated: true,
+            is_guest: false,
+            user: emailUser,
+            balance: 250,
+            unlimited_credits: true,
+          }),
+          header: {},
+        };
+      }
+      throw new Error(`unexpected url: ${opts.url}`);
+    });
+
+    const res = await loginWithEmail('  pro@dota.test ', 'Password123', adapter);
+    expect(res.token).toBe('email_tok_88');
+    expect(res.me.authenticated).toBe(true);
+    expect(res.me.unlimited_credits).toBe(true);
+    expect(getStoredToken(adapter)).toBe('email_tok_88');
+    expect(getStoredSteam32(adapter)).toBe(22334455);
+    expect(globalData.me?.user?.email).toBe('pro@dota.test');
+    expect(requestSpy.mock.calls.map((c) => c[0].url)).toEqual([
+      expect.stringContaining('/api/auth/login'),
+      expect.stringContaining('/api/auth/me'),
+    ]);
+  });
+
+  it('bindMiniprogramToCurrentAccount exchanges wx.login code and force-refreshes /api/auth/me', async () => {
+    const globalData: { me: AuthMeResponse | null; loginPromise: unknown } = {
+      me: null,
+      loginPromise: null,
+    };
+    (globalThis as Record<string, unknown>).getApp = () => ({ globalData });
+
+    const boundUser: User = {
+      ...MOCK_USER,
+      email: 'pro@dota.test',
+      wechat_bound: true,
+    };
+
+    const { adapter, requestSpy, loginSpy } = createAuthMockAdapter(
+      (opts) => {
+        if (opts.url.endsWith('/api/me/wechat/bind-miniprogram') && opts.method === 'POST') {
+          expect(opts.data).toEqual({ code: 'wx_code_999' });
+          return {
+            statusCode: 200,
+            data: { ok: true, user: boundUser },
+            header: {},
+          };
+        }
+        if (opts.url.endsWith('/api/auth/me')) {
+          return {
+            statusCode: 200,
+            data: makeAuthMe({
+              authenticated: true,
+              is_guest: false,
+              user: boundUser,
+              balance: 180,
+            }),
+            header: {},
+          };
+        }
+        throw new Error(`unexpected url: ${opts.url}`);
+      },
+      { [STORAGE_KEYS.TOKEN]: 'email_tok_88' },
+    );
+
+    const res = await bindMiniprogramToCurrentAccount(adapter);
+    expect(loginSpy).toHaveBeenCalledTimes(1);
+    expect(res.ok).toBe(true);
+    expect(res.user.wechat_bound).toBe(true);
+    expect(res.me.user?.wechat_bound).toBe(true);
+    expect(globalData.me?.user?.wechat_bound).toBe(true);
+    expect(requestSpy.mock.calls.some((c) => c[0].url.endsWith('/api/me/wechat/bind-miniprogram'))).toBe(true);
+  });
+
+  it('logout clears token, auth cache, and app.globalData.me', async () => {
+    const globalData: { me: AuthMeResponse | null; loginPromise: unknown } = {
+      me: makeAuthMe({ authenticated: true, user: MOCK_USER }),
+      loginPromise: Promise.resolve(null),
+    };
+    (globalThis as Record<string, unknown>).getApp = () => ({ globalData });
+
+    const { adapter } = createAuthMockAdapter(
+      (opts) => {
+        if (opts.url.endsWith('/api/auth/logout') && opts.method === 'POST') {
+          return { statusCode: 200, data: { ok: true }, header: {} };
+        }
+        throw new Error(`unexpected url: ${opts.url}`);
+      },
+      { [STORAGE_KEYS.TOKEN]: 'tok_to_clear' },
+    );
+
+    const res = await logout(adapter);
+    expect(res.ok).toBe(true);
+    expect(getStoredToken(adapter)).toBe('');
+    expect(globalData.me).toBeNull();
+    expect(globalData.loginPromise).toBeNull();
   });
 });

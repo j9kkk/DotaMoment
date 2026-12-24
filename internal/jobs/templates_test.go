@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/j9kkk/dotamoment/internal/analyzer"
+	"github.com/j9kkk/dotamoment/internal/billing"
 	"github.com/j9kkk/dotamoment/web"
 )
 
@@ -557,5 +558,68 @@ is_default: true
 	miss.Body.Close()
 	if miss.StatusCode != http.StatusNotFound {
 		t.Fatalf("缺失样片应返回 404，实际 %d", miss.StatusCode)
+	}
+}
+
+func TestGetTemplatesIncludesContractMetadataAndPricing(t *testing.T) {
+	srv, ts, _ := newTestServer(t)
+	dir := t.TempDir()
+	srv.TemplatesDir = dir
+
+	pricing := billing.DefaultPricingConfig()
+	pricing.PremiumTemplateIDs = []string{"phonk-montage-9x16"}
+	pricing.PremiumTemplateCredits = 5
+	srv.PolicyEngine = billing.NewPolicyEngine(pricing)
+
+	writeTemplateYAML(t, dir, "cinema-combat-16x9", `
+id: cinema-combat-16x9
+name: "电影级战斗混剪 (16:9)"
+description: "横屏默认模板"
+aspect: "16:9"
+width: 1920
+height: 1080
+fps: 60
+is_default: true
+audio:
+  bgm_file: "epic"
+`)
+	writeTemplateYAML(t, dir, "phonk-montage-9x16", `
+id: phonk-montage-9x16
+name: "Phonk 暗黑踩点 (9:16)"
+description: "高阶竖屏模板"
+aspect: "9:16"
+width: 1080
+height: 1920
+fps: 60
+is_default: false
+audio:
+  bgm_file: "/templates/_assets/bgm/edm.mp3"
+`)
+
+	resp, body := doJSON(t, ts, http.MethodGet, "/api/templates", nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /api/templates status=%d body=%v", resp.StatusCode, body)
+	}
+	list, _ := body["templates"].([]any)
+	if len(list) != 2 {
+		t.Fatalf("expected 2 templates, got %v", list)
+	}
+
+	first := list[0].(map[string]any)
+	if first["id"] != "cinema-combat-16x9" ||
+		first["aspect"] != "16:9" ||
+		first["default_bgm"] != "epic" ||
+		first["is_premium"] != false ||
+		first["extra_credits"] != float64(0) {
+		t.Fatalf("unexpected standard template metadata: %+v", first)
+	}
+
+	second := list[1].(map[string]any)
+	if second["id"] != "phonk-montage-9x16" ||
+		second["aspect"] != "9:16" ||
+		second["default_bgm"] != "edm" ||
+		second["is_premium"] != true ||
+		second["extra_credits"] != float64(5) {
+		t.Fatalf("unexpected premium template metadata: %+v", second)
 	}
 }

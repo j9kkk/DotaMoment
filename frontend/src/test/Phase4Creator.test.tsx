@@ -133,7 +133,7 @@ describe('Phase 4 Creator Suite (React Web)', () => {
         bgm: 'edm',
         watermark: false,
         custom_tag: '抖音@刀塔老哥',
-        is_default: true,
+        is_default: false,
         created_at: '2026-12-20T01:00:00Z',
         updated_at: '2026-12-20T01:00:00Z',
       },
@@ -427,10 +427,11 @@ describe('Phase 4 Creator Suite (React Web)', () => {
     expect(previewModal).toHaveTextContent('买活反杀');
     expect(previewModal).toHaveTextContent('肉山团灭');
 
-    // 取消勾选第 2 段并微调第 1 段起止秒数
+    // 取消勾选第 2 段并微调第 1 段起止时间（MM:SS 格式）
     await user.click(within(previewModal).getByLabelText('选择片段 肉山团灭'));
-    const startInput = within(previewModal).getByLabelText('clip-1 开始秒数') as HTMLInputElement;
-    fireEvent.change(startInput, { target: { value: '1200' } });
+    const startInput = within(previewModal).getByLabelText('clip-1 开始时间') as HTMLInputElement;
+    expect(startInput.value).toBe('20:05');
+    fireEvent.change(startInput, { target: { value: '20:00' } });
 
     await user.click(within(previewModal).getByRole('button', { name: /按所选片段出片/ }));
     await waitFor(() => {
@@ -744,16 +745,16 @@ describe('Phase 4 Creator Suite (React Web)', () => {
       expect(writeTextMock).toHaveBeenCalledWith(expect.stringContaining('【Dota2高光】影魔 18/2/9'));
     });
 
-    // 关闭弹窗，切换 jianying_eligible=true 重开 -> 验证完整/轻量模式切换与下载链接
+    // 关闭弹窗，切换 jianying_eligible=true 重开 -> 验证完整/轻量模式切换与下载目标 URL
     await user.click(within(modal).getByLabelText('关闭发布套件弹窗'));
     jianyingEligible = true;
     await user.click(screen.getByTestId('open-publish-kit-btn'));
     const modalEligible = await screen.findByTestId('publish-kit-modal');
-    const dlLink = await within(modalEligible).findByTestId('jianying-download-link');
-    expect(dlLink.getAttribute('href')).toBe('/api/jobs/job_kit_1/jianying-draft?mode=full');
+    const dlBtn = await within(modalEligible).findByTestId('jianying-download-link');
+    expect(dlBtn.getAttribute('data-draft-url')).toBe('/api/jobs/job_kit_1/jianying-draft?mode=full');
 
     await user.click(within(modalEligible).getByLabelText('仅工程时间轴（轻量）'));
-    expect(dlLink.getAttribute('href')).toBe('/api/jobs/job_kit_1/jianying-draft?mode=meta');
+    expect(dlBtn.getAttribute('data-draft-url')).toBe('/api/jobs/job_kit_1/jianying-draft?mode=meta');
   });
 
   it('renders rich preview summaries, translated tags, Chinese key events with climax highlight, camera tooltip, and preserves clip metadata on submit', async () => {

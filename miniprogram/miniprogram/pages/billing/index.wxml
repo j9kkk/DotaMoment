@@ -7,21 +7,117 @@
     <text class="badge badge-muted">{{paymentProvider === 'wechat_v3' ? '微信支付' : '沙箱支付'}}</text>
   </view>
 
-  <view wx:if="{{!authenticated}}" class="card">
+  <view wx:if="{{loadError}}" class="notice-banner notice-bad row-between">
+    <text>{{loadError}}</text>
+    <button class="btn btn-secondary btn-sm" bindtap="handleRetryLoad">重试</button>
+  </view>
+
+  <view wx:if="{{isBanned}}" class="notice-banner notice-bad">
+    当前账号已被封禁，暂无法进行充值或会员操作，如有疑问请联系客服。
+  </view>
+
+  <!-- 当前账号身份卡（跨端账号合流） -->
+  <view wx:if="{{!isBanned}}" class="card identity-card">
+    <view class="row-between">
+      <view class="identity-main">
+        <view class="row gap-12">
+          <text class="identity-name">{{authenticated && user ? (user.nickname || '已登录玩家') : '未登录 / 访客模式'}}</text>
+          <text wx:if="{{isAdmin}}" class="badge badge-gold">管理员</text>
+          <text wx:if="{{unlimitedCredits}}" class="badge badge-accent">∞ 无限积分</text>
+        </view>
+        <view class="identity-sub mt-8">
+          <block wx:if="{{authenticated && user}}">
+            <text>{{user.email ? user.email : '未绑定 Web 邮箱'}}</text>
+            <text class="dot">·</text>
+            <text class="{{user.wechat_bound ? 'text-ok' : 'text-warn'}}">{{user.wechat_bound ? '已绑定微信' : '未绑定微信'}}</text>
+          </block>
+          <block wx:else>
+            <text>登录或关联已有 Web 邮箱账号，即可同步双端月卡、积分与成片</text>
+          </block>
+        </view>
+      </view>
+      <button
+        wx:if="{{authenticated}}"
+        class="btn btn-secondary btn-sm"
+        loading="{{loggingOut}}"
+        bindtap="handleLogout"
+      >退出/切换</button>
+    </view>
+
+    <!-- 已登录但未绑定微信时提供快捷绑定按钮 -->
+    <view wx:if="{{authenticated && user && !user.wechat_bound && wechatMpEnabled}}" class="mt-16">
+      <button
+        class="btn btn-secondary btn-sm bind-wx-btn"
+        loading="{{bindingWechat}}"
+        bindtap="handleBindCurrentWechat"
+      >绑定当前小程序微信，下次免密进入</button>
+    </view>
+
+    <!-- 关联已有 Web 邮箱账号折叠区 -->
+    <view wx:if="{{emailAuthEnabled}}" class="email-link-section mt-16">
+      <view class="email-toggle-row" bindtap="onToggleEmailForm">
+        <text class="email-toggle-title">关联已有 Web 邮箱账号（打通双端月卡/积分/成片）</text>
+        <text class="text-accent email-toggle-arrow">{{emailFormExpanded ? '收起 ▲' : '展开 ▼'}}</text>
+      </view>
+
+      <view wx:if="{{emailFormExpanded}}" class="email-form mt-16">
+        <view class="email-form-tip">
+          输入 Web 端注册的邮箱与密码登录，系统将自动绑定当前小程序微信，共享月卡配额、积分余额与成片库。
+        </view>
+        <input
+          class="input-dark mt-12"
+          type="text"
+          placeholder="Web 端邮箱（例如 player@example.com）"
+          placeholder-style="color:#6e7681"
+          value="{{emailInput}}"
+          bindinput="onEmailInput"
+        />
+        <input
+          class="input-dark mt-12"
+          password="{{true}}"
+          placeholder="登录密码"
+          placeholder-style="color:#6e7681"
+          value="{{passwordInput}}"
+          bindinput="onPasswordInput"
+        />
+        <button
+          class="btn btn-primary mt-16 email-submit-btn"
+          loading="{{emailSubmitting}}"
+          disabled="{{emailSubmitting}}"
+          bindtap="handleEmailLoginAndBind"
+        >{{wechatMpEnabled ? '登录邮箱并自动绑定微信' : '登录 Web 邮箱账号'}}</button>
+      </view>
+    </view>
+  </view>
+
+  <view wx:if="{{!authenticated && !isBanned}}" class="card">
     <view class="card-title">登录后解锁积分与会员权益</view>
-    <view class="card-subtitle mt-12">微信授权登录即可领取新用户注册赠礼积分，并支持邀请好友双向返点。</view>
-    <button
-      wx:if="{{canDevLoginFallback}}"
-      class="btn btn-gold mt-20"
-      bindtap="handleDevLogin"
-      loading="{{loggingIn}}"
-    >沙箱一键测试登录</button>
-    <button
-      wx:else
-      class="btn btn-primary mt-20"
-      bindtap="handleRetryLogin"
-      loading="{{loggingIn}}"
-    >微信一键登录</button>
+    <block wx:if="{{canDevLoginFallback}}">
+      <view class="card-subtitle mt-12">当前处于本地沙箱环境，可一键模拟登录体验充值、预设与监测闭环。</view>
+      <button
+        class="btn btn-gold mt-20"
+        bindtap="handleDevLogin"
+        loading="{{loggingIn}}"
+      >沙箱一键测试登录</button>
+    </block>
+    <block wx:elif="{{wechatMpEnabled}}">
+      <view class="card-subtitle mt-12">微信授权登录即可领取新用户注册赠礼积分，并支持邀请好友双向返点。</view>
+      <button
+        class="btn btn-primary mt-20"
+        bindtap="handleRetryLogin"
+        loading="{{loggingIn}}"
+      >微信一键登录</button>
+    </block>
+    <block wx:else>
+      <view class="notice-banner notice-warn mt-12">
+        {{emailAuthEnabled ? '当前环境未开启小程序微信授权登录，请使用上方 Web 邮箱账号登录以同步双端积分与月卡权益。' : '当前环境暂未开启微信授权登录，当前仅支持访客体验模式。'}}
+      </view>
+      <button
+        wx:if="{{emailAuthEnabled}}"
+        class="btn btn-primary mt-12"
+        bindtap="handleOpenEmailLogin"
+      >使用 Web 邮箱账号登录</button>
+    </block>
   </view>
 
   <!-- 余额与订阅概览 -->
@@ -29,8 +125,10 @@
     <view class="row-between">
       <view>
         <view class="card-subtitle">可用积分余额</view>
-        <view class="balance-num">{{balance}}</view>
-        <view wx:if="{{frozen > 0}}" class="text-muted frozen-tip">渲染中冻结：{{frozen}} 积分</view>
+        <view wx:if="{{unlimitedCredits}}" class="balance-num balance-unlimited">∞ 无限积分</view>
+        <view wx:else class="balance-num">{{balance}}</view>
+        <view wx:if="{{!unlimitedCredits && frozen > 0}}" class="text-muted frozen-tip">渲染中冻结：{{frozen}} 积分</view>
+        <view wx:if="{{unlimitedCredits}}" class="text-accent frozen-tip">管理员特权：所有模板与画质免扣积分</view>
       </view>
       <view class="sub-box">
         <block wx:if="{{subscription && subscription.status === 'active'}}">
@@ -44,6 +142,140 @@
         </block>
       </view>
     </view>
+    <view wx:if="{{subscription && subscription.status === 'active'}}" class="web-perk-tip mt-16">
+      已开通会员可前往 Web 端导出剪映草稿，并在此页直接配置赛后自动监测
+    </view>
+  </view>
+
+  <!-- 赛后高光自动监测（Watcher）配置卡片 -->
+  <view wx:if="{{(authenticated || !authEnabled) && !isBanned}}" class="card watcher-card">
+    <view class="card-header">
+      <view>
+        <view class="card-title">赛后高光自动监测</view>
+        <view class="card-subtitle">发现后站内提醒，不会自动扣费录屏</view>
+      </view>
+      <text class="badge {{watchSavedEnabled && !watchDisabledReason ? 'badge-ok' : 'badge-muted'}}">
+        {{watchSavedEnabled && !watchDisabledReason ? '监测中' : '未开启'}}
+      </text>
+    </view>
+
+    <view wx:if="{{watchDisabledReason}}" class="notice-banner notice-warn">
+      <view>{{watchDisabledReason}}</view>
+      <button
+        wx:if="{{watchDisabledAction === 'bind_steam'}}"
+        class="btn btn-secondary btn-sm mt-12"
+        bindtap="goToStudioForSteam"
+      >去工作台绑定 Steam32</button>
+    </view>
+
+    <view wx:if="{{watchError}}" class="notice-banner notice-bad">{{watchError}}</view>
+
+    <view class="watcher-meta-row">
+      <text class="text-muted">绑定 Steam32：<text class="text-accent">{{watchBoundSteam32 > 0 ? watchBoundSteam32 : '未绑定'}}</text></text>
+      <text wx:if="{{watchUnreadCount > 0}}" class="badge badge-gold">{{watchUnreadCount}} 条未读提醒</text>
+    </view>
+
+    <view wx:if="{{watchLastCheckedLabel}}" class="watcher-sub mt-8">
+      最近巡检：{{watchLastCheckedLabel}}
+    </view>
+
+    <view class="row-between mt-16">
+      <view>
+        <view class="watcher-label">开启自动监测</view>
+        <view class="card-subtitle">自动扫描近期公开对局，高光局推送至工作台顶部</view>
+      </view>
+      <switch
+        checked="{{watchEnabled}}"
+        disabled="{{watchDisabledReason !== '' && !watchEnabled}}"
+        color="#4493f8"
+        bindchange="onWatchEnabledChange"
+      />
+    </view>
+
+    <view class="watcher-kills-row mt-16">
+      <view class="row-between">
+        <text class="watcher-label">最低击杀提醒阈值</text>
+        <view class="row gap-12">
+          <button
+            class="btn btn-secondary btn-sm stepper-btn"
+            data-delta="-1"
+            disabled="{{watchMinKills <= 5}}"
+            bindtap="onStepWatchMinKills"
+          >-</button>
+          <text class="kills-val">{{watchMinKills}} 杀</text>
+          <button
+            class="btn btn-secondary btn-sm stepper-btn"
+            data-delta="1"
+            disabled="{{watchMinKills >= 30}}"
+            bindtap="onStepWatchMinKills"
+          >+</button>
+        </view>
+      </view>
+      <view class="kills-chip-row mt-12">
+        <view
+          wx:for="{{watchQuickKills}}"
+          wx:key="*this"
+          class="kills-chip {{watchMinKills === item ? 'kills-chip-active' : ''}}"
+          data-kills="{{item}}"
+          bindtap="onSelectWatchMinKills"
+        >{{item}} 杀+</view>
+      </view>
+    </view>
+
+    <view wx:if="{{watchCheckResultText}}" class="notice-banner notice-ok mt-16">
+      {{watchCheckResultText}}
+    </view>
+
+    <view class="watcher-actions mt-16">
+      <button
+        class="btn btn-primary btn-sm watcher-btn"
+        loading="{{watchSaving}}"
+        disabled="{{watchSaving || watchBoundSteam32 <= 0 || (watchEnabled && watchDisabledReason !== '')}}"
+        bindtap="handleSaveWatchConfig"
+      >保存监测设置</button>
+      <button
+        class="btn btn-secondary btn-sm watcher-btn"
+        loading="{{watchChecking}}"
+        disabled="{{watchChecking || watchDisabledReason !== '' || !watchConfigured}}"
+        bindtap="handleCheckWatchNow"
+      >立即检测</button>
+    </view>
+  </view>
+
+  <!-- 权益对比与透明积分价目摘要 -->
+  <view class="card">
+    <view class="card-header">
+      <view class="card-title">方案权益对比与透明价目</view>
+      <text class="card-subtitle">按需选择，避免误购</text>
+    </view>
+
+    <view class="tier-list">
+      <view class="tier-row">
+        <view class="tier-head">
+          <text class="badge badge-muted">访客体验</text>
+          <text class="tier-note">每日免费额度 · 基础模板 · 社交版 · 含水印</text>
+        </view>
+      </view>
+      <view class="tier-row">
+        <view class="tier-head">
+          <text class="badge badge-accent">按需积分</text>
+          <text class="tier-note">全模板 · 1080p60 原画 · 去水印 · 自定义角标/选片（不含剪映草稿与赛后监测）</text>
+        </view>
+      </view>
+      <view class="tier-row tier-row-gold">
+        <view class="tier-head">
+          <text class="badge badge-gold">创作者月卡</text>
+          <text class="tier-note">月度免扣配额 + 超额折扣 · 全模板/原画/无水印 · 专属 Web 剪映草稿与赛后监测</text>
+        </view>
+      </view>
+    </view>
+
+    <view wx:if="{{pricingItems.length > 0}}" class="pricing-grid mt-16">
+      <view wx:for="{{pricingItems}}" wx:key="label" class="pricing-cell">
+        <view class="pricing-label">{{item.label}}</view>
+        <view class="pricing-val">{{item.value}}</view>
+      </view>
+    </view>
   </view>
 
   <!-- 套餐列表 -->
@@ -53,7 +285,15 @@
       <text class="card-subtitle">即时到账</text>
     </view>
 
-    <view wx:if="{{plans.length === 0}}" class="empty-state">正在加载套餐...</view>
+    <view wx:if="{{loadingPlans}}" class="empty-state">正在加载套餐...</view>
+    <view wx:elif="{{loadError && plans.length === 0}}" class="empty-state">
+      <view class="text-bad">{{loadError}}</view>
+      <button class="btn btn-secondary btn-sm mt-16" bindtap="handleRetryLoad">重试</button>
+    </view>
+    <view wx:elif="{{plans.length === 0}}" class="empty-state">
+      <view>暂无可用套餐</view>
+      <button class="btn btn-secondary btn-sm mt-16" bindtap="handleRetryLoad">重新加载</button>
+    </view>
 
     <view wx:for="{{plans}}" wx:key="sku" class="sku-item">
       <view class="sku-info">
@@ -62,6 +302,9 @@
           <text wx:if="{{item.badge}}" class="badge badge-gold">{{item.badge}}</text>
         </view>
         <view class="sku-desc">{{item.description}}</view>
+        <view wx:if="{{item.kind === 'subscription'}}" class="sku-web-perk">
+          已开通会员可前往 Web 端导出剪映草稿与配置赛后监测
+        </view>
       </view>
       <view class="sku-action">
         <view class="sku-price">{{item.priceText}}</view>
@@ -139,29 +382,45 @@
     <block wx:if="{{historyTab === 'ledger'}}">
       <view wx:if="{{ledger.length === 0}}" class="empty-state">暂无积分变动记录</view>
       <view wx:for="{{ledger}}" wx:key="id" class="record-row">
-        <view>
-          <view class="record-title">{{item.kindLabel}}</view>
+        <view class="record-main">
+          <view class="record-title">{{item.displayTitle}}</view>
           <view class="record-sub">{{item.note || item.createdLabel}}</view>
         </view>
         <view class="record-right">
-          <view class="{{item.delta_balance >= 0 ? 'text-ok' : 'text-bad'}} record-delta">
-            {{item.delta_balance >= 0 ? '+' : ''}}{{item.delta_balance}}
-          </view>
-          <view class="record-sub">余额 {{item.balance_after}}</view>
+          <view class="text-{{item.deltaTone}} record-delta">{{item.deltaText}}</view>
+          <view class="record-sub">{{item.balanceSummary}}</view>
         </view>
       </view>
     </block>
 
     <block wx:else>
       <view wx:if="{{orders.length === 0}}" class="empty-state">暂无充值订单</view>
-      <view wx:for="{{orders}}" wx:key="order_no" class="record-row">
-        <view>
-          <view class="record-title">{{item.title}}</view>
-          <view class="record-sub">{{item.createdLabel}} · {{item.order_no}}</view>
+      <view wx:for="{{orders}}" wx:key="order_no" class="order-item">
+        <view class="record-row order-top-row">
+          <view class="record-main">
+            <view class="record-title">{{item.title}}</view>
+            <view class="record-sub">{{item.createdLabel}} · {{item.order_no}}</view>
+          </view>
+          <view class="record-right">
+            <view class="record-delta text-gold">{{item.amountText}}</view>
+            <view class="record-sub">{{item.statusLabel}}</view>
+          </view>
         </view>
-        <view class="record-right">
-          <view class="record-delta text-gold">{{item.amountText}}</view>
-          <view class="record-sub">{{item.statusLabel}}</view>
+        <view wx:if="{{item.isPending}}" class="order-actions mt-12">
+          <button
+            class="btn btn-secondary btn-sm"
+            data-order-no="{{item.order_no}}"
+            loading="{{syncingOrderNo === item.order_no}}"
+            disabled="{{syncingOrderNo !== '' || cancellingOrderNo !== ''}}"
+            bindtap="handleSyncOrder"
+          >查询结果</button>
+          <button
+            class="btn btn-danger btn-sm"
+            data-order-no="{{item.order_no}}"
+            loading="{{cancellingOrderNo === item.order_no}}"
+            disabled="{{syncingOrderNo !== '' || cancellingOrderNo !== ''}}"
+            bindtap="handleCancelOrder"
+          >取消订单</button>
         </view>
       </view>
     </block>

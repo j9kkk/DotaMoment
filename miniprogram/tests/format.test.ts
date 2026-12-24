@@ -1,15 +1,22 @@
 import { describe, expect, it } from 'vitest';
 import type { Job, RecentMatch } from '../miniprogram/types/api';
 import {
+  activePipelineStep,
   billingStateText,
   buildShareCardTitle,
   buildSharePagePath,
+  buildShareTimelineQuery,
   buildSubscribePagePath,
+  fmtDateTimeValue,
   fmtRelativeTime,
   fmtSec,
   fmtYuan,
+  formatElapsedClock,
+  formatEta,
   formatKDA,
+  formatLedgerEntry,
   formatMatchKDA,
+  friendlyPreviewError,
   gameModeText,
   getMatchHighlightBadges,
   heroDisplay,
@@ -17,10 +24,13 @@ import {
   isMatchHighlightWorthy,
   ledgerKindText,
   orderStatusText,
+  parseSceneParams,
   parseSteam32,
   planNameText,
+  stageHelperHint,
   stageText,
   statusText,
+  templateNameText,
 } from '../miniprogram/services/format';
 
 describe('services/format', () => {
@@ -72,7 +82,10 @@ describe('services/format', () => {
     expect(fmtRelativeTime(1734600000 - 86400 * 3, nowMs)).toBe('3 天前');
 
     expect(statusText('rendering')).toBe('渲染中');
-    expect(stageText('detecting_highlights')).toBe('识别高光');
+    expect(statusText('cancelled')).toBe('已取消');
+    expect(stageText('detecting_highlights')).toBe('智能识别高光');
+    expect(stageText('requeued_lease_timeout')).toBe('渲染超时重试中');
+    expect(stageText('storing')).toBe('正在归档成片');
     expect(billingStateText('sub_quota')).toBe('月卡免扣');
     expect(ledgerKindText('referral_reward')).toBe('邀请返点');
     expect(orderStatusText('paid')).toBe('已支付');
@@ -130,5 +143,130 @@ describe('services/format', () => {
     expect(heroDisplay(job.highlights)).toBe('影魔');
     expect(formatKDA(job.highlights)).toBe('18/2/9');
     expect(buildShareCardTitle(job)).toBe('【高杀高光】影魔 18/2/9 · Dota 2 高光集锦');
+  });
+
+  it('parses Mini Program QR code scene params (plain, URL-encoded, double-encoded, and compact r=CODE)', () => {
+    expect(parseSceneParams('id=job_1&t=tok_a&ref=dm88')).toEqual({
+      id: 'job_1',
+      t: 'tok_a',
+      ref: 'DM88',
+      raw: { id: 'job_1', t: 'tok_a', ref: 'dm88' },
+    });
+
+    expect(parseSceneParams(encodeURIComponent('id=job_2&t=tok_b&ref=inv01'))).toEqual({
+      id: 'job_2',
+      t: 'tok_b',
+      ref: 'INV01',
+      raw: { id: 'job_2', t: 'tok_b', ref: 'inv01' },
+    });
+
+    expect(parseSceneParams(encodeURIComponent(encodeURIComponent('j=job_3&t=tok_c&r=abc99')))).toEqual({
+      id: 'job_3',
+      t: 'tok_c',
+      ref: 'ABC99',
+      raw: { j: 'job_3', t: 'tok_c', r: 'abc99' },
+    });
+
+    expect(parseSceneParams('r=solo77')).toEqual({
+      id: '',
+      t: '',
+      ref: 'SOLO77',
+      raw: { r: 'solo77' },
+    });
+
+    expect(parseSceneParams('')).toEqual({ id: '', t: '', ref: '', raw: {} });
+    expect(parseSceneParams(undefined)).toEqual({ id: '', t: '', ref: '', raw: {} });
+  });
+
+  it('maps template IDs to friendly Chinese names with sensible fallback', () => {
+    expect(templateNameText('esports-clean-16x9')).toBe('电竞简洁风 (16:9)');
+    expect(templateNameText('douyin-headline-9x16')).toBe('抖音标题风 (9:16)');
+    expect(templateNameText('cinema-combat-16x9')).toBe('电影级战斗混剪 (16:9)');
+    expect(templateNameText('combat-rush-9x16')).toBe('极速高能战斗剪辑 (9:16)');
+    expect(templateNameText('phonk-montage-9x16')).toBe('Phonk 暗黑踩点 (9:16)');
+    expect(templateNameText('vertical-hype-9x16')).toBe('竖屏高燃风 (9:16)');
+    expect(templateNameText('future-style-9x16')).toBe('future-style-9x16 (9:16)');
+    expect(templateNameText('custom-tpl')).toBe('custom-tpl');
+  });
+
+  it('formats double-entry ledger rows naturally (never green +0 for freeze/settle) and builds timeline query', () => {
+    const freeze = formatLedgerEntry({
+      kind: 'freeze',
+      delta_balance: -15,
+      delta_frozen: 15,
+      balance_after: 85,
+      frozen_after: 15,
+    });
+    expect(freeze.title).toBe('预扣冻结');
+    expect(freeze.deltaText).toBe('冻结 15');
+    expect(freeze.tone).toBe('warn');
+    expect(freeze.balanceSummary).toContain('冻结中 15');
+
+    const settle = formatLedgerEntry({
+      kind: 'settle',
+      delta_balance: 0,
+      delta_frozen: -15,
+      balance_after: 85,
+      frozen_after: 0,
+    });
+    expect(settle.title).toBe('渲染结算');
+    expect(settle.deltaText).toBe('核销 15');
+    expect(settle.tone).toBe('muted');
+    expect(settle.deltaText).not.toBe('+0');
+
+    const refund = formatLedgerEntry({
+      kind: 'refund',
+      delta_balance: 15,
+      delta_frozen: -15,
+      balance_after: 100,
+      frozen_after: 0,
+    });
+    expect(refund.title).toBe('任务退还');
+    expect(refund.deltaText).toBe('+15');
+    expect(refund.tone).toBe('ok');
+
+    const clawback = formatLedgerEntry({
+      kind: 'admin_refund',
+      delta_balance: -100,
+      delta_frozen: 0,
+      balance_after: 0,
+      frozen_after: 0,
+    });
+    expect(clawback.title).toBe('退款扣回');
+    expect(clawback.deltaText).toBe('-100');
+    expect(clawback.tone).toBe('bad');
+
+    const topup = formatLedgerEntry({
+      kind: 'topup',
+      delta_balance: 100,
+      delta_frozen: 0,
+      balance_after: 100,
+      frozen_after: 0,
+    });
+    expect(topup.title).toBe('积分充值');
+    expect(topup.deltaText).toBe('+100');
+    expect(topup.tone).toBe('ok');
+
+    expect(buildShareTimelineQuery('j_1', 'tok_x', 'dm88')).toBe('id=j_1&t=tok_x&ref=DM88');
+    expect(fmtDateTimeValue(1734600000)).toMatch(/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$/);
+    expect(fmtDateTimeValue(null)).toBe('—');
+  });
+
+  it('formats Stage 1/2 pipeline steps, ETA, elapsed clock, and friendly preview errors', () => {
+    expect(activePipelineStep('analyzing', 'downloading_replay')).toBe(1);
+    expect(activePipelineStep('ready_to_render', 'highlights_ready')).toBe(2);
+    expect(activePipelineStep('rendering', 'recording')).toBe(3);
+    expect(activePipelineStep('rendering', 'compositing')).toBe(4);
+
+    expect(formatEta(0)).toBe('');
+    expect(formatEta(25)).toBe('约 1 分钟内');
+    expect(formatEta(140)).toBe('约 3 分钟');
+    expect(formatElapsedClock(75)).toBe('01:15');
+
+    expect(stageHelperHint('downloading_replay', 'analyzing', '已下载 30.0 MiB / 90.0 MiB')).toBe(
+      '已下载 30.0 MiB / 90.0 MiB',
+    );
+    expect(stageHelperHint('syncing_replay_meta', 'analyzing')).toContain('OpenDota');
+    expect(friendlyPreviewError('OpenDota 429')).toContain('1 分钟');
   });
 });

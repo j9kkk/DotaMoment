@@ -34,6 +34,8 @@ const (
 type WeChatPayV3Gateway struct {
 	mchID            string
 	appID            string
+	nativeAppID      string
+	jsapiAppID       string
 	mchSerialNo      string
 	privKey          *rsa.PrivateKey
 	apiV3Key         []byte
@@ -49,12 +51,24 @@ type WeChatPayV3Gateway struct {
 func NewWeChatPayV3Gateway(cfg Config) (*WeChatPayV3Gateway, error) {
 	mchID := strings.TrimSpace(cfg.WeChatMchID)
 	appID := strings.TrimSpace(cfg.WeChatAppID)
+	mpAppID := strings.TrimSpace(cfg.WeChatMPAppID)
+	nativeAppID := strings.TrimSpace(cfg.WeChatNativeAppID)
+	if nativeAppID == "" {
+		nativeAppID = appID
+	}
+	jsapiAppID := strings.TrimSpace(cfg.WeChatJSAPIAppID)
+	if jsapiAppID == "" {
+		jsapiAppID = mpAppID
+	}
+	if jsapiAppID == "" {
+		jsapiAppID = appID
+	}
 	mchSerialNo := strings.TrimSpace(cfg.WeChatMchSerialNo)
 	if mchID == "" {
 		return nil, errors.New("wechat_v3: missing WECHAT_PAY_MCH_ID")
 	}
-	if appID == "" {
-		return nil, errors.New("wechat_v3: missing WECHAT_PAY_APP_ID")
+	if nativeAppID == "" && jsapiAppID == "" {
+		return nil, errors.New("wechat_v3: missing WECHAT_PAY_APP_ID (or WECHAT_PAY_NATIVE_APP_ID / WECHAT_PAY_JSAPI_APP_ID)")
 	}
 	if mchSerialNo == "" {
 		return nil, errors.New("wechat_v3: missing WECHAT_PAY_MCH_SERIAL_NO")
@@ -104,6 +118,8 @@ func NewWeChatPayV3Gateway(cfg Config) (*WeChatPayV3Gateway, error) {
 	return &WeChatPayV3Gateway{
 		mchID:            mchID,
 		appID:            appID,
+		nativeAppID:      nativeAppID,
+		jsapiAppID:       jsapiAppID,
 		mchSerialNo:      mchSerialNo,
 		privKey:          privKey,
 		apiV3Key:         append([]byte(nil), apiV3Key...),
@@ -114,6 +130,20 @@ func NewWeChatPayV3Gateway(cfg Config) (*WeChatPayV3Gateway, error) {
 		httpClient:       client,
 		nowFunc:          nowFn,
 	}, nil
+}
+
+// NativeAppID 返回 Native 扫码通道生效的 AppID。
+func (g *WeChatPayV3Gateway) NativeAppID() string { return g.nativeAppID }
+
+// JSAPIAppID 返回 JSAPI 小程序通道生效的 AppID。
+func (g *WeChatPayV3Gateway) JSAPIAppID() string { return g.jsapiAppID }
+
+func (g *WeChatPayV3Gateway) isAllowedAppID(id string) bool {
+	trimmed := strings.TrimSpace(id)
+	if trimmed == "" {
+		return false
+	}
+	return trimmed == g.nativeAppID || trimmed == g.jsapiAppID || (g.appID != "" && trimmed == g.appID)
 }
 
 // Name 返回网关名称 "wechat_v3"。
@@ -137,13 +167,21 @@ func (g *WeChatPayV3Gateway) CreatePrepay(ctx context.Context, req PrepayRequest
 	if ch == ChannelSandbox {
 		return nil, fmt.Errorf("%w: sandbox channel is rejected in wechat_v3 mode", ErrInvalidChannel)
 	}
-	if ch != ChannelNative && ch != ChannelJSAPI {
+	switch ch {
+	case ChannelNative:
+		return g.CreateNativeOrder(ctx, req)
+	case ChannelJSAPI:
+		return g.CreateJSAPIOrder(ctx, req)
+	default:
 		return nil, fmt.Errorf("%w: unsupported channel %q", ErrInvalidChannel, req.Channel)
 	}
-	if ch == ChannelJSAPI && strings.TrimSpace(req.PayerOpenID) == "" {
-		return nil, ErrMissingMPOpenID
-	}
+}
 
+// CreateNativeOrder 使用 nativeAppID 发起微信支付 V3 Native 扫码预下单。
+func (g *WeChatPayV3Gateway) CreateNativeOrder(ctx context.Context, req PrepayRequest) (*PrepayResult, error) {
+	if g.nativeAppID == "" {
+		return nil, errors.New("wechat_v3: missing WECHAT_PAY_NATIVE_APP_ID or WECHAT_PAY_APP_ID")
+	}
 	notifyURL := strings.TrimSpace(req.NotifyURL)
 	if notifyURL == "" {
 		notifyURL = g.notifyURL
@@ -157,7 +195,7 @@ func (g *WeChatPayV3Gateway) CreatePrepay(ctx context.Context, req PrepayRequest
 		currency = CurrencyCNY
 	}
 	payload := map[string]any{
-		"appid":        g.appID,
+		"appid":        g.nativeAppID,
 		"mchid":        g.mchID,
 		"description":  req.Title,
 		"out_trade_no": req.OrderNo,
@@ -171,40 +209,75 @@ func (g *WeChatPayV3Gateway) CreatePrepay(ctx context.Context, req PrepayRequest
 		payload["time_expire"] = req.ExpiresAt.In(beijingLoc).Format(time.RFC3339)
 	}
 
-	var apiPath string
-	if ch == ChannelNative {
-		apiPath = "/v3/pay/transactions/native"
-	} else {
-		apiPath = "/v3/pay/transactions/jsapi"
-		payload["payer"] = map[string]any{
-			"openid": strings.TrimSpace(req.PayerOpenID),
-		}
-	}
-
 	bodyBytes, err := json.Marshal(payload)
 	if err != nil {
-		return nil, fmt.Errorf("wechat_v3: marshal prepay body: %w", err)
+		return nil, fmt.Errorf("wechat_v3: marshal native prepay body: %w", err)
 	}
-
-	respBytes, err := g.doSignedRequest(ctx, http.MethodPost, apiPath, bodyBytes)
+	respBytes, err := g.doSignedRequest(ctx, http.MethodPost, "/v3/pay/transactions/native", bodyBytes)
 	if err != nil {
 		return nil, err
 	}
 
-	if ch == ChannelNative {
-		var resp struct {
-			CodeURL string `json:"code_url"`
-		}
-		if err := json.Unmarshal(respBytes, &resp); err != nil {
-			return nil, fmt.Errorf("wechat_v3: decode native prepay response: %w", err)
-		}
-		if strings.TrimSpace(resp.CodeURL) == "" {
-			return nil, errors.New("wechat_v3: empty code_url in native response")
-		}
-		return &PrepayResult{
-			Channel: ChannelNative,
-			PayURL:  resp.CodeURL,
-		}, nil
+	var resp struct {
+		CodeURL string `json:"code_url"`
+	}
+	if err := json.Unmarshal(respBytes, &resp); err != nil {
+		return nil, fmt.Errorf("wechat_v3: decode native prepay response: %w", err)
+	}
+	if strings.TrimSpace(resp.CodeURL) == "" {
+		return nil, errors.New("wechat_v3: empty code_url in native response")
+	}
+	return &PrepayResult{
+		Channel: ChannelNative,
+		PayURL:  resp.CodeURL,
+	}, nil
+}
+
+// CreateJSAPIOrder 使用 jsapiAppID 发起微信支付 V3 小程序 JSAPI 预下单并生成二次签名参数。
+func (g *WeChatPayV3Gateway) CreateJSAPIOrder(ctx context.Context, req PrepayRequest) (*PrepayResult, error) {
+	if strings.TrimSpace(req.PayerOpenID) == "" {
+		return nil, ErrMissingMPOpenID
+	}
+	if g.jsapiAppID == "" {
+		return nil, errors.New("wechat_v3: missing WECHAT_PAY_JSAPI_APP_ID, WECHAT_MP_APP_ID, or WECHAT_PAY_APP_ID")
+	}
+	notifyURL := strings.TrimSpace(req.NotifyURL)
+	if notifyURL == "" {
+		notifyURL = g.notifyURL
+	}
+	if notifyURL == "" {
+		return nil, errors.New("wechat_v3: missing WECHAT_PAY_NOTIFY_URL")
+	}
+
+	currency := req.Currency
+	if currency == "" {
+		currency = CurrencyCNY
+	}
+	payload := map[string]any{
+		"appid":        g.jsapiAppID,
+		"mchid":        g.mchID,
+		"description":  req.Title,
+		"out_trade_no": req.OrderNo,
+		"notify_url":   notifyURL,
+		"amount": map[string]any{
+			"total":    req.AmountFen,
+			"currency": currency,
+		},
+		"payer": map[string]any{
+			"openid": strings.TrimSpace(req.PayerOpenID),
+		},
+	}
+	if !req.ExpiresAt.IsZero() {
+		payload["time_expire"] = req.ExpiresAt.In(beijingLoc).Format(time.RFC3339)
+	}
+
+	bodyBytes, err := json.Marshal(payload)
+	if err != nil {
+		return nil, fmt.Errorf("wechat_v3: marshal jsapi prepay body: %w", err)
+	}
+	respBytes, err := g.doSignedRequest(ctx, http.MethodPost, "/v3/pay/transactions/jsapi", bodyBytes)
+	if err != nil {
+		return nil, err
 	}
 
 	var resp struct {
@@ -227,7 +300,7 @@ func (g *WeChatPayV3Gateway) CreatePrepay(ctx context.Context, req PrepayRequest
 	}, nil
 }
 
-// buildJSAPIPrepayParams 使用商户私钥为小程序 wx.requestPayment 生成 RSA 二次签名参数。
+// buildJSAPIPrepayParams 使用商户私钥和 jsapiAppID 为小程序 wx.requestPayment 生成 RSA 二次签名参数。
 func (g *WeChatPayV3Gateway) buildJSAPIPrepayParams(prepayID string) (*JSAPIPrepayParams, error) {
 	ts := strconv.FormatInt(g.now().Unix(), 10)
 	nonce, err := randomHex(16)
@@ -235,7 +308,7 @@ func (g *WeChatPayV3Gateway) buildJSAPIPrepayParams(prepayID string) (*JSAPIPrep
 		return nil, fmt.Errorf("wechat_v3: generate jsapi nonce: %w", err)
 	}
 	pkg := "prepay_id=" + prepayID
-	signMsg := fmt.Sprintf("%s\n%s\n%s\n%s\n", g.appID, ts, nonce, pkg)
+	signMsg := fmt.Sprintf("%s\n%s\n%s\n%s\n", g.jsapiAppID, ts, nonce, pkg)
 	sigB64, err := signRSASHA256(g.privKey, []byte(signMsg))
 	if err != nil {
 		return nil, fmt.Errorf("wechat_v3: sign jsapi prepay params: %w", err)
@@ -314,7 +387,7 @@ func (g *WeChatPayV3Gateway) VerifyAndParseNotify(r *http.Request, rawBody []byt
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrNotifyMismatch, err)
 	}
-	if tx.AppID != g.appID || tx.MchID != g.mchID {
+	if !g.isAllowedAppID(tx.AppID) || tx.MchID != g.mchID {
 		return nil, fmt.Errorf("%w: appid/mchid mismatch", ErrNotifyMismatch)
 	}
 
@@ -351,7 +424,7 @@ func (g *WeChatPayV3Gateway) QueryOrder(ctx context.Context, orderNo string) (*Q
 	if err != nil {
 		return nil, fmt.Errorf("wechat_v3: decode query order response: %w", err)
 	}
-	if tx.AppID != g.appID || tx.MchID != g.mchID {
+	if !g.isAllowedAppID(tx.AppID) || tx.MchID != g.mchID {
 		return nil, fmt.Errorf("%w: query response appid/mchid mismatch", ErrNotifyMismatch)
 	}
 

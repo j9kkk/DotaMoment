@@ -1,8 +1,20 @@
-import { Check, Copy, Crown, Gift, ShieldCheck, Sparkles, Zap } from 'lucide-react';
+import {
+  AlertTriangle,
+  ArrowLeft,
+  Check,
+  Copy,
+  Crown,
+  Gift,
+  RefreshCw,
+  ShieldCheck,
+  Sparkles,
+  Zap,
+} from 'lucide-react';
 import React, { useCallback, useEffect, useState } from 'react';
-import { useSearchParams } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import { bindReferral, getReferralInfo } from '../api/auth';
 import {
+  cancelOrder,
   createOrder,
   getBillingBalance,
   getBillingLedger,
@@ -21,17 +33,77 @@ import type {
   SKU,
 } from '../types/api';
 import {
-  LEDGER_KIND_TEXT,
   ORDER_STATUS_TEXT,
   PLAN_NAME_TEXT,
   copyText,
   fmtISOTime,
   fmtYuan,
+  formatLedgerEntry,
 } from '../utils/format';
+
+interface BenefitCompareRow {
+  feature: string;
+  guest: string;
+  credits: string;
+  creatorSub: string;
+  admin: string;
+  highlight?: boolean;
+}
+
+const BENEFIT_COMPARE_ROWS: BenefitCompareRow[] = [
+  {
+    feature: '模板权限',
+    guest: '基础免费模板',
+    credits: '全模板（PRO 模板按次加收积分）',
+    creatorSub: '全模板免扣点（含所有 PRO 高阶模板）',
+    admin: '全部解锁 · 0 扣点',
+  },
+  {
+    feature: '画质档位（1080p60）',
+    guest: '仅社交版（720p30）',
+    credits: '支持 1080p60 原画（按次加收积分）',
+    creatorSub: '1080p60 原画免扣点畅享',
+    admin: '1080p60 原画无限免扣',
+  },
+  {
+    feature: '去水印 & 主播角标',
+    guest: '默认带品牌水印',
+    credits: '支持去水印 / 自定义角标（按次加收）',
+    creatorSub: '默认免费无水印 + 自定义主播角标',
+    admin: '默认免费无水印 + 自定义主播角标',
+  },
+  {
+    feature: '剪映多轨草稿 (.zip)',
+    guest: '不支持',
+    credits: '不支持（请勿为此购买积分包）',
+    creatorSub: '专属解锁（完整母带包 / 轻量时间轴）',
+    admin: '专属解锁',
+    highlight: true,
+  },
+  {
+    feature: '赛后高光自动监测',
+    guest: '不支持',
+    credits: '不支持（仅会员专属）',
+    creatorSub: '专属解锁（高杀/高 KDA 胜局自动发现提醒）',
+    admin: '专属解锁',
+    highlight: true,
+  },
+  {
+    feature: '计费与排队优先级',
+    guest: '每日有限免费体验额度',
+    credits: '积分长期有效 · 母带复用 3 折 · 失败全额退还',
+    creatorSub: '周期内全特效免扣点 · 超额 5 折 · VIP 优先插队',
+    admin: '无限额度 · 最高渲染优先级 · 限流豁免',
+  },
+];
 
 export function Billing() {
   const { auth, openAuthModal, refreshAuth } = useAuth();
   const [searchParams, setSearchParams] = useSearchParams();
+
+  const fromStudio = searchParams.get('from') === 'studio';
+  const rawNeed = Number(searchParams.get('need') || 0);
+  const needCredits = Number.isFinite(rawNeed) && rawNeed > 0 ? Math.ceil(rawNeed) : 0;
 
   const [plans, setPlans] = useState<SKU[]>([]);
   const [pricing, setPricing] = useState<PricingSummary | null>(null);
@@ -41,9 +113,12 @@ export function Billing() {
   const [referral, setReferral] = useState<ReferralInfoResponse | null>(null);
 
   const [loading, setLoading] = useState(true);
+  const [loadErrors, setLoadErrors] = useState<string[]>([]);
   const [buyingSku, setBuyingSku] = useState<string>('');
+  const [cancellingOrderNo, setCancellingOrderNo] = useState<string>('');
   const [checkoutOrder, setCheckoutOrder] = useState<Order | null>(null);
   const [checkoutPayUrl, setCheckoutPayUrl] = useState<string>('');
+  const [paidInSession, setPaidInSession] = useState<Order | null>(null);
 
   const [bindCodeInput, setBindCodeInput] = useState('');
   const [bindingRef, setBindingRef] = useState(false);
@@ -57,12 +132,14 @@ export function Billing() {
   }, []);
 
   const loadBillingData = useCallback(async () => {
+    const errors: string[] = [];
+    setLoading(true);
     try {
       const plansRes = await getBillingPlans();
       setPlans(plansRes.plans || []);
       setPricing(plansRes.pricing || null);
     } catch (e) {
-      showNotice(`加载商品目录失败：${e instanceof Error ? e.message : '未知错误'}`, 'error');
+      errors.push(`商品目录加载失败：${e instanceof Error ? e.message : '未知错误'}`);
     }
 
     if (auth.authenticated) {
@@ -73,18 +150,35 @@ export function Billing() {
         getReferralInfo(),
       ]);
 
-      if (balRes.status === 'fulfilled') setBalanceInfo(balRes.value);
-      if (ordRes.status === 'fulfilled') setOrders(ordRes.value.items || []);
-      if (ledRes.status === 'fulfilled') setLedger(ledRes.value.items || []);
-      if (refRes.status === 'fulfilled') setReferral(refRes.value);
+      if (balRes.status === 'fulfilled') {
+        setBalanceInfo(balRes.value);
+      } else {
+        errors.push(`账户余额加载失败：${balRes.reason instanceof Error ? balRes.reason.message : '未知错误'}`);
+      }
+      if (ordRes.status === 'fulfilled') {
+        setOrders(ordRes.value.items || []);
+      } else {
+        errors.push(`订单记录加载失败：${ordRes.reason instanceof Error ? ordRes.reason.message : '未知错误'}`);
+      }
+      if (ledRes.status === 'fulfilled') {
+        setLedger(ledRes.value.items || []);
+      } else {
+        errors.push(`积分流水加载失败：${ledRes.reason instanceof Error ? ledRes.reason.message : '未知错误'}`);
+      }
+      if (refRes.status === 'fulfilled') {
+        setReferral(refRes.value);
+      } else {
+        errors.push(`邀请信息加载失败：${refRes.reason instanceof Error ? refRes.reason.message : '未知错误'}`);
+      }
     } else {
       setBalanceInfo(null);
       setOrders([]);
       setLedger([]);
       setReferral(null);
     }
+    setLoadErrors(errors);
     setLoading(false);
-  }, [auth.authenticated, showNotice]);
+  }, [auth.authenticated]);
 
   useEffect(() => {
     void loadBillingData();
@@ -107,6 +201,10 @@ export function Billing() {
   }, [searchParams, setSearchParams, auth.authenticated]);
 
   const handleBuy = async (sku: SKU) => {
+    if (!auth.auth_enabled) {
+      showNotice('当前站点处于本地开放模式（AUTH_ENABLED=0），全功能免费可用，无需充值或开通订阅。', 'ok');
+      return;
+    }
     if (!auth.authenticated) {
       openAuthModal('login');
       return;
@@ -126,9 +224,36 @@ export function Billing() {
     }
   };
 
+  const handleCancelPendingOrder = async (order: Order) => {
+    if (cancellingOrderNo) return;
+    setCancellingOrderNo(order.order_no);
+    try {
+      await cancelOrder(order.order_no);
+      showNotice(`订单 ${order.order_no} 已取消`, 'ok');
+      await loadBillingData();
+    } catch (e) {
+      showNotice(`取消订单失败：${e instanceof Error ? e.message : '未知错误'}`, 'error');
+    } finally {
+      setCancellingOrderNo('');
+    }
+  };
+
   const handleOrderPaid = useCallback(
     async (paidOrder: Order) => {
+      setPaidInSession(paidOrder);
       showNotice(`订单 ${paidOrder.order_no}（${paidOrder.title}）支付成功，权益已到账！`, 'ok');
+      await Promise.all([refreshAuth(), loadBillingData()]);
+    },
+    [refreshAuth, loadBillingData, showNotice],
+  );
+
+  const handleOrderUpdated = useCallback(
+    async (updatedOrder: Order) => {
+      if (updatedOrder.status === 'closed') {
+        showNotice(`订单 ${updatedOrder.order_no} 已取消或超时关闭`, '');
+      } else if (updatedOrder.status === 'refunded') {
+        showNotice(`订单 ${updatedOrder.order_no} 已退款`, '');
+      }
       await Promise.all([refreshAuth(), loadBillingData()]);
     },
     [refreshAuth, loadBillingData, showNotice],
@@ -165,6 +290,7 @@ export function Billing() {
     auth.user?.role === 'admin' || auth.unlimited_credits || balanceInfo?.unlimited_credits,
   );
   const sub = balanceInfo?.subscription || auth.subscription;
+  const hasActiveSub = Boolean(sub && sub.status === 'active');
   const subPlans = plans.filter((p) => p.kind === 'subscription');
   const creditPlans = plans.filter((p) => p.kind !== 'subscription');
 
@@ -190,18 +316,87 @@ export function Billing() {
           )}
         </div>
 
+        {/* 创作台充值回流提示条 */}
+        {fromStudio && (
+          <div
+            className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#f0b849]/40 bg-gradient-to-r from-[#261d0e]/90 via-[#151822] to-[#0f121a] px-4 py-3 text-sm"
+            data-testid="studio-return-banner"
+          >
+            <div className="flex flex-wrap items-center gap-2 text-white">
+              <Sparkles className="h-4 w-4 shrink-0 text-[#f0b849]" />
+              {paidInSession ? (
+                <span>
+                  充值已完成！权益已实时到账，点击右侧按钮立即返回创作台继续制作。
+                </span>
+              ) : needCredits > 0 ? (
+                <span>
+                  当前创作还差 <strong className="text-[#f0b849] dm-tnum">{needCredits} 积分</strong>
+                  ，完成充值或开通创作者月卡后即可继续制作。
+                </span>
+              ) : (
+                <span>从高光创作台跳转而来，完成充值或开通会员后可一键返回继续创作。</span>
+              )}
+            </div>
+            <Link
+              to="/studio"
+              className={paidInSession ? 'btn gold sm' : 'btn secondary sm'}
+              data-testid={paidInSession ? 'return-studio-after-pay' : 'return-studio-link'}
+            >
+              <ArrowLeft className="h-3.5 w-3.5" />
+              {paidInSession ? '返回继续创作' : '返回创作台'}
+            </Link>
+          </div>
+        )}
+
         {notice && (
           <div className={`notice${noticeKind ? ` ${noticeKind}` : ''}`} role="status">
             <span>{notice}</span>
-            <button type="button" className="dm-btn secondary sm" onClick={() => setNotice('')}>
-              关闭
+            <div className="flex shrink-0 items-center gap-2">
+              {paidInSession && fromStudio && (
+                <Link to="/studio" className="btn gold sm" data-testid="notice-return-studio-btn">
+                  返回继续创作
+                </Link>
+              )}
+              <button type="button" className="dm-btn secondary sm" onClick={() => setNotice('')}>
+                关闭
+              </button>
+            </div>
+          </div>
+        )}
+
+        {loadErrors.length > 0 && (
+          <div className="notice error" role="alert" data-testid="billing-load-error">
+            <div className="flex items-start gap-2">
+              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+              <div>
+                <strong>部分账单数据加载失败：</strong>
+                <span>{loadErrors.join('；')}</span>
+              </div>
+            </div>
+            <button
+              type="button"
+              className="dm-btn secondary sm shrink-0"
+              disabled={loading}
+              onClick={() => void loadBillingData()}
+            >
+              <RefreshCw className={`h-3.5 w-3.5${loading ? ' animate-spin' : ''}`} />
+              重试加载
             </button>
           </div>
         )}
 
         {!auth.auth_enabled && (
-          <div className="notice ok">
-            当前站点处于本地开放模式（AUTH_ENABLED=0），无需登录与扣点即可体验全部功能；以下为商业化商品与定价预览。
+          <div className="notice ok" data-testid="billing-open-mode-notice">
+            当前站点处于本地开放模式（AUTH_ENABLED=0），无需登录与扣点即可体验全部功能；以下为商业化商品与定价预览，无需下单购买。
+          </div>
+        )}
+
+        {isAdminUnlimited && auth.authenticated && (
+          <div className="notice ok" data-testid="admin-unlimited-hint">
+            <span>
+              <strong>管理员无限额度生效中：</strong>
+              当前账号已自动解锁全模板 1080p60 无水印、VIP 最高优先级、剪映多轨草稿与赛后自动监测，所有渲染 0 扣点，无需重复购买积分包或订阅。
+            </span>
           </div>
         )}
 
@@ -241,14 +436,14 @@ export function Billing() {
               <div className="kpi-value text-xl text-[#f0b849]">
                 {isAdminUnlimited
                   ? '管理员全特权'
-                  : sub && sub.status === 'active'
+                  : hasActiveSub && sub
                     ? PLAN_NAME_TEXT[sub.plan_code] || sub.plan_code
                     : '未开通'}
               </div>
               <div className="kpi-sub">
                 {isAdminUnlimited
                   ? '自动解锁创作者月卡 / VIP 插队 / 剪映草稿 / 赛后监测 / 豁免限流'
-                  : sub && sub.status === 'active'
+                  : hasActiveSub && sub
                     ? `本期剩余 ${sub.quota_remaining}/${sub.monthly_quota} 次 · 到期 ${fmtISOTime(sub.expires_at)}`
                     : '开通即享 VIP 优先插队 + 剪映草稿'}
               </div>
@@ -266,6 +461,48 @@ export function Billing() {
           </section>
         )}
 
+        {/* 权益对比表：访客 / 按需积分 / 创作者月卡 / 管理员 */}
+        <section className="card" data-testid="benefits-comparison-table" aria-label="方案权益对比">
+          <div className="card-title">
+            <span className="inline-flex items-center gap-2">
+              <Crown className="h-4 w-4 text-[#f0b849]" />
+              方案权益对比（访客 / 按需积分 / 创作者月卡 / 管理员）
+            </span>
+            <span className="hint">购买前先看差异，按需选择最划算方案</span>
+          </div>
+          <div className="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>核心能力</th>
+                  <th>访客体验</th>
+                  <th>按需积分</th>
+                  <th className="text-[#f0b849]">创作者月卡 / 季卡</th>
+                  <th>管理员</th>
+                </tr>
+              </thead>
+              <tbody>
+                {BENEFIT_COMPARE_ROWS.map((row) => (
+                  <tr key={row.feature}>
+                    <td className="font-semibold text-white">{row.feature}</td>
+                    <td className="text-white/60">{row.guest}</td>
+                    <td className={row.highlight ? 'text-[#ff9390]' : 'text-white/75'}>
+                      {row.credits}
+                    </td>
+                    <td className="font-semibold text-[#f0b849]">{row.creatorSub}</td>
+                    <td className="text-[#30d18d]">{row.admin}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          <div className="mt-3 rounded-xl border border-[#f0b849]/25 bg-[#1b160b]/70 px-3.5 py-2.5 text-xs text-white/75">
+            <strong className="text-[#f0b849]">选型提示：</strong>
+            「剪映专业版多轨草稿 (.zip)」与「赛后高光自动监测」为<strong>创作者月卡 / 季卡专属权益</strong>
+            ，仅充值按需积分包不会解锁上述功能，避免误买。
+          </div>
+        </section>
+
         {/* 创作者会员订阅 */}
         {subPlans.length > 0 && (
           <section className="mb-6">
@@ -275,54 +512,87 @@ export function Billing() {
                 创作者会员订阅
               </h2>
               <span className="text-xs text-white/55">
-                全特效免扣点 · VIP 优先队列 · 剪映多轨草稿 · 赛后自动监测
+                全特效免扣点 · 超额享 5 折积分 · VIP 优先队列 · 剪映多轨草稿 · 赛后自动监测
               </span>
             </div>
 
             <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-              {subPlans.map((sku) => (
-                <div
-                  key={sku.sku}
-                  data-sku={sku.sku}
-                  className="relative flex flex-col justify-between gap-4 overflow-hidden rounded-2xl border border-[#f0b849]/45 bg-gradient-to-br from-[#231b0e]/90 via-[#12151f] to-[#0b0d13] p-6 shadow-[0_14px_40px_rgba(0,0,0,0.45)]"
-                >
-                  <div>
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-base font-extrabold text-white">{sku.name}</span>
-                      {sku.badge && <span className="pill gold">{sku.badge}</span>}
-                    </div>
-                    <div className="mt-3 text-3xl font-black tracking-tight text-[#f0b849] dm-tnum">
-                      {fmtYuan(sku.amount_fen)}
-                    </div>
-                    <p className="mt-2 mb-0 text-xs leading-relaxed text-white/70">
-                      {sku.description}
-                    </p>
-                    <ul className="mt-4 mb-0 space-y-1.5 pl-0 list-none text-xs text-white/75">
-                      <li className="flex items-center gap-2">
-                        <Check className="h-3.5 w-3.5 text-[#f0b849]" />
-                        全模板 1080p60 无水印原画 + 自定义主播角标
-                      </li>
-                      <li className="flex items-center gap-2">
-                        <Check className="h-3.5 w-3.5 text-[#f0b849]" />
-                        VIP 高优先级渲染队列插队 + 剪映多轨草稿 .zip
-                      </li>
-                      <li className="flex items-center gap-2">
-                        <Check className="h-3.5 w-3.5 text-[#f0b849]" />
-                        后台赛后高杀局自动巡检提醒
-                      </li>
-                    </ul>
-                  </div>
-
-                  <button
-                    type="button"
-                    className="dm-btn gold w-full py-2.5"
-                    disabled={buyingSku === sku.sku}
-                    onClick={() => void handleBuy(sku)}
+              {subPlans.map((sku) => {
+                const isCurrentPlan = Boolean(
+                  hasActiveSub && sub && sku.plan_code && sub.plan_code === sku.plan_code,
+                );
+                const durationDays = sku.duration_days ?? 30;
+                const monthlyQuota = sku.monthly_quota ?? 60;
+                return (
+                  <div
+                    key={sku.sku}
+                    data-sku={sku.sku}
+                    className="relative flex flex-col justify-between gap-4 overflow-hidden rounded-2xl border border-[#f0b849]/45 bg-gradient-to-br from-[#231b0e]/90 via-[#12151f] to-[#0b0d13] p-6 shadow-[0_14px_40px_rgba(0,0,0,0.45)]"
                   >
-                    {buyingSku === sku.sku ? '下单中…' : `立即开通 ${fmtYuan(sku.amount_fen)}`}
-                  </button>
-                </div>
-              ))}
+                    <div>
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="text-base font-extrabold text-white">{sku.name}</span>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          {isCurrentPlan && (
+                            <span className="pill ok" data-testid="current-plan-badge">
+                              当前方案 · 续费顺延
+                            </span>
+                          )}
+                          {!isCurrentPlan && hasActiveSub && (
+                            <span className="pill info">续费/升级时长顺延</span>
+                          )}
+                          {sku.badge && <span className="pill gold">{sku.badge}</span>}
+                        </div>
+                      </div>
+                      <div className="mt-3 flex flex-wrap items-baseline gap-2.5">
+                        <span className="text-3xl font-black tracking-tight text-[#f0b849] dm-tnum">
+                          {fmtYuan(sku.amount_fen)}
+                        </span>
+                        <span className="text-xs font-semibold text-white/65 dm-tnum">
+                          / {durationDays} 天 · 每周期 {monthlyQuota} 次免扣点
+                        </span>
+                      </div>
+                      <p className="mt-2 mb-0 text-xs leading-relaxed text-white/70">
+                        {sku.description}
+                      </p>
+                      <ul className="mt-4 mb-0 space-y-1.5 pl-0 list-none text-xs text-white/75">
+                        <li className="flex items-center gap-2">
+                          <Check className="h-3.5 w-3.5 shrink-0 text-[#f0b849]" />
+                          有效时长 <strong>{durationDays} 天</strong>，每周期含{' '}
+                          <strong>{monthlyQuota} 次</strong>全模板 1080p60 无水印免扣点
+                        </li>
+                        <li className="flex items-center gap-2">
+                          <Check className="h-3.5 w-3.5 shrink-0 text-[#f0b849]" />
+                          超出当期免扣配额后，继续使用积分渲染自动享 <strong>5 折优惠</strong>
+                        </li>
+                        <li className="flex items-center gap-2">
+                          <Check className="h-3.5 w-3.5 shrink-0 text-[#f0b849]" />
+                          VIP 高优先级渲染队列插队 + 剪映多轨草稿 .zip + 赛后高光自动监测
+                        </li>
+                      </ul>
+                    </div>
+
+                    <button
+                      type="button"
+                      className="dm-btn gold w-full py-2.5"
+                      disabled={
+                        buyingSku === sku.sku || !auth.auth_enabled || isAdminUnlimited
+                      }
+                      onClick={() => void handleBuy(sku)}
+                    >
+                      {!auth.auth_enabled
+                        ? '开放模式免费畅享'
+                        : isAdminUnlimited
+                          ? '管理员已享全特权（无需重复购买）'
+                          : buyingSku === sku.sku
+                            ? '下单中…'
+                            : hasActiveSub
+                              ? `续费顺延 ${fmtYuan(sku.amount_fen)}`
+                              : `立即开通 ${fmtYuan(sku.amount_fen)}`}
+                    </button>
+                  </div>
+                );
+              })}
             </div>
           </section>
         )}
@@ -362,10 +632,16 @@ export function Billing() {
                   <button
                     type="button"
                     className="dm-btn w-full"
-                    disabled={buyingSku === sku.sku}
+                    disabled={buyingSku === sku.sku || !auth.auth_enabled || isAdminUnlimited}
                     onClick={() => void handleBuy(sku)}
                   >
-                    {buyingSku === sku.sku ? '下单中…' : `立即购买 ${fmtYuan(sku.amount_fen)}`}
+                    {!auth.auth_enabled
+                      ? '开放模式免费畅享'
+                      : isAdminUnlimited
+                        ? '管理员无限额度（无需购买）'
+                        : buyingSku === sku.sku
+                          ? '下单中…'
+                          : `立即购买 ${fmtYuan(sku.amount_fen)}`}
                   </button>
                 </div>
               ))}
@@ -483,16 +759,27 @@ export function Billing() {
                           <td className="num">{fmtISOTime(o.created_at)}</td>
                           <td>
                             {o.status === 'pending' ? (
-                              <button
-                                type="button"
-                                className="dm-btn sm"
-                                onClick={() => {
-                                  setCheckoutOrder(o);
-                                  setCheckoutPayUrl(o.pay_url || '');
-                                }}
-                              >
-                                继续支付
-                              </button>
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <button
+                                  type="button"
+                                  className="dm-btn sm"
+                                  disabled={cancellingOrderNo === o.order_no}
+                                  onClick={() => {
+                                    setCheckoutOrder(o);
+                                    setCheckoutPayUrl(o.pay_url || '');
+                                  }}
+                                >
+                                  继续支付
+                                </button>
+                                <button
+                                  type="button"
+                                  className="dm-btn secondary sm"
+                                  disabled={cancellingOrderNo === o.order_no}
+                                  onClick={() => void handleCancelPendingOrder(o)}
+                                >
+                                  {cancellingOrderNo === o.order_no ? '取消中…' : '取消订单'}
+                                </button>
+                              </div>
                             ) : (
                               '—'
                             )}
@@ -505,7 +792,7 @@ export function Billing() {
               )}
             </section>
 
-            <section className="card !mb-0">
+            <section className="card !mb-0" data-testid="billing-ledger-section">
               <div className="card-title">
                 <span>积分明细流水</span>
                 <span className="hint">最近 {ledger.length} 条账本记录</span>
@@ -518,38 +805,37 @@ export function Billing() {
                     <thead>
                       <tr>
                         <th>时间</th>
-                        <th>类型</th>
-                        <th>可用变动</th>
-                        <th>冻结变动</th>
-                        <th>变动后余额</th>
-                        <th>备注</th>
+                        <th>事项</th>
+                        <th>积分变动</th>
+                        <th>变动后可用余额</th>
+                        <th>说明</th>
                       </tr>
                     </thead>
                     <tbody>
-                      {ledger.map((item) => (
-                        <tr key={item.id}>
-                          <td className="num">{fmtISOTime(item.created_at)}</td>
-                          <td>{LEDGER_KIND_TEXT[item.kind] || item.kind}</td>
-                          <td
-                            className="num font-bold"
-                            style={{
-                              color:
-                                item.delta_balance > 0
-                                  ? 'var(--ok)'
-                                  : item.delta_balance < 0
-                                    ? 'var(--bad)'
-                                    : 'var(--muted)',
-                            }}
-                          >
-                            {item.delta_balance > 0 ? `+${item.delta_balance}` : item.delta_balance}
-                          </td>
-                          <td className="num">
-                            {item.delta_frozen > 0 ? `+${item.delta_frozen}` : item.delta_frozen}
-                          </td>
-                          <td className="num">{item.balance_after}</td>
-                          <td>{item.note || item.ref_id || '—'}</td>
-                        </tr>
-                      ))}
+                      {ledger.map((item) => {
+                        const friendly = formatLedgerEntry(item);
+                        return (
+                          <tr key={item.id}>
+                            <td className="num">{fmtISOTime(item.created_at)}</td>
+                            <td>{friendly.label}</td>
+                            <td
+                              className="num font-bold"
+                              style={{
+                                color:
+                                  friendly.tone === 'positive'
+                                    ? 'var(--ok)'
+                                    : friendly.tone === 'negative'
+                                      ? 'var(--bad)'
+                                      : 'var(--warn, #f0b849)',
+                              }}
+                            >
+                              {friendly.amountText}
+                            </td>
+                            <td className="num">{friendly.balanceText}</td>
+                            <td>{friendly.detail}</td>
+                          </tr>
+                        );
+                      })}
                     </tbody>
                   </table>
                 </div>
@@ -561,11 +847,13 @@ export function Billing() {
         <CheckoutModal
           order={checkoutOrder}
           payUrl={checkoutPayUrl}
+          fromStudio={fromStudio}
           onClose={() => {
             setCheckoutOrder(null);
             setCheckoutPayUrl('');
           }}
           onPaid={handleOrderPaid}
+          onOrderUpdated={handleOrderUpdated}
         />
       </main>
     </div>

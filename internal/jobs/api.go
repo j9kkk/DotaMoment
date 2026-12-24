@@ -73,6 +73,8 @@ type Server struct {
 	Storage storage.Provider
 	// StorageConfig 保存存储装配参数（如 KeepLocalCopy / PresignTTL / CDN 域名）。
 	StorageConfig storage.Config
+	// OutputsTTLDays 控制 local 模式下为已完成且未过期的任务填充 media_expires_at 的天数（0 表示不计算）。
+	OutputsTTLDays int
 	// PublicBaseURL 是分享页 OG meta 使用的站点基址（为空时按请求 Host 推断）。
 	PublicBaseURL string
 	// Alerter 是可选的 Webhook 告警器。
@@ -119,9 +121,15 @@ type Server struct {
 	PreviewCacheTTL time.Duration
 	// PreviewTimeout 控制单次 POST /api/matches/{match_id}/preview 等待槽位及解析超时（默认 120 秒）。
 	PreviewTimeout time.Duration
+	// ETA 负责实时排队位置与等待时间预估。
+	ETA *ETACalculator
 	// previewMu 与 previewFlights 实现 per-(match_id, steam32_id) singleflight 并发合并。
 	previewMu      sync.Mutex
 	previewFlights map[[2]int64]*previewCall
+	// downloadMu / downloadFlights / downloadSlots 实现回放拉取并发控制（与内存密集型解析槽解耦）与同局下载去重。
+	downloadMu      sync.Mutex
+	downloadFlights map[int64]*downloadCall
+	downloadSlots   chan struct{}
 	// analyzeSlots 限制同时进行的回放解析数（每个解析约占数百 MB 内存）。
 	analyzeSlots chan struct{}
 	// finishMu 串行化「状态复核 → 本地 rename → Finish」临界区（与 Reaper 共享，绝不跨 S3 上传持锁）：
@@ -145,9 +153,117 @@ func NewServer(store *Store, web func() []byte) *Server {
 		TemplatesDir:       TemplatesDirFromEnv(),
 		Workers:            NewWorkerRegistry(),
 		WorkerOfflineAfter: time.Duration(defaultWorkerOfflineSec) * time.Second,
+		ETA:                NewETACalculator(store),
 		previewFlights:     make(map[[2]int64]*previewCall),
+		downloadFlights:    make(map[int64]*downloadCall),
+		downloadSlots:      make(chan struct{}, 3),
 		analyzeSlots:       make(chan struct{}, 1),
 	}
+}
+
+type downloadCall struct {
+	done      chan struct{}
+	mu        sync.Mutex
+	listeners []replay.FetchProgressFunc
+	replayURL string
+	demPath   string
+	size      int64
+	err       error
+}
+
+func (c *downloadCall) addListener(fn replay.FetchProgressFunc) {
+	if fn == nil {
+		return
+	}
+	c.mu.Lock()
+	c.listeners = append(c.listeners, fn)
+	c.mu.Unlock()
+}
+
+func (c *downloadCall) notify(stage string, pct int, detail string) {
+	c.mu.Lock()
+	ls := append([]replay.FetchProgressFunc(nil), c.listeners...)
+	c.mu.Unlock()
+	for _, fn := range ls {
+		fn(stage, pct, detail)
+	}
+}
+
+// fetchReplayDedup 在 downloadSlots（默认 3 并发）保护下按 matchID 合并并发回放下载与解压，
+// 绝不占用内存密集型的 analyzeSlots。
+func (s *Server) fetchReplayDedup(matchID int64, onProgress replay.FetchProgressFunc) (string, string, int64, error) {
+	// 本地已有完整 .dem 时直接零阻塞返回
+	demPath := s.Store.DemPath(matchID)
+	if ok, sz := replay.IsCompleteDem(demPath); ok {
+		if onProgress != nil {
+			onProgress(replay.StageDownloading, 100, fmt.Sprintf("命中本地回放缓存（%s），跳过下载", replay.HumanSize(sz)))
+		}
+		return replay.FetchReplayWithProgress(s.OpenDota, matchID, s.Store.ReplayDir(), nil)
+	}
+
+	s.downloadMu.Lock()
+	if s.downloadFlights == nil {
+		s.downloadFlights = make(map[int64]*downloadCall)
+	}
+	if s.downloadSlots == nil {
+		s.downloadSlots = make(chan struct{}, 3)
+	}
+	call, ok := s.downloadFlights[matchID]
+	if !ok {
+		call = &downloadCall{done: make(chan struct{})}
+		call.addListener(onProgress)
+		s.downloadFlights[matchID] = call
+		go func() {
+			defer func() {
+				s.downloadMu.Lock()
+				if s.downloadFlights[matchID] == call {
+					delete(s.downloadFlights, matchID)
+				}
+				s.downloadMu.Unlock()
+				close(call.done)
+			}()
+			s.downloadSlots <- struct{}{}
+			defer func() { <-s.downloadSlots }()
+			call.replayURL, call.demPath, call.size, call.err = replay.FetchReplayWithProgress(
+				s.OpenDota, matchID, s.Store.ReplayDir(), call.notify,
+			)
+		}()
+	} else {
+		call.addListener(onProgress)
+	}
+	s.downloadMu.Unlock()
+
+	<-call.done
+	return call.replayURL, call.demPath, call.size, call.err
+}
+
+func (s *Server) etaCalc() *ETACalculator {
+	if s == nil {
+		return nil
+	}
+	if s.ETA == nil && s.Store != nil {
+		s.ETA = NewETACalculator(s.Store)
+	}
+	return s.ETA
+}
+
+func (s *Server) populateQueueInfo(list ...*Job) {
+	if calc := s.etaCalc(); calc != nil {
+		calc.PopulateJobs(list, s.Workers, s.workerOfflineWindow(), s.ReadyRequireWorker)
+	}
+}
+
+// EstimateQueueForBilling 供 billing.Handlers 在 /api/billing/estimate 中附带实时排队与等待时间预估。
+func (s *Server) EstimateQueueForBilling(priority int, matchID, steam32ID int64, templateID string, hasMasterTape bool) *billing.QueueEstimate {
+	calc := s.etaCalc()
+	if calc == nil {
+		return nil
+	}
+	tpls := []string{templateID}
+	if strings.TrimSpace(templateID) == "" {
+		tpls = []string{DefaultTemplateID}
+	}
+	return calc.EstimateBeforeSubmit(priority, matchID, steam32ID, tpls, hasMasterTape, s.Workers, s.workerOfflineWindow(), s.ReadyRequireWorker)
 }
 
 // FinishMutex 返回与后台 Reaper 共享的收尾互斥锁。
@@ -172,6 +288,12 @@ func (s *Server) workerOfflineWindow() time.Duration {
 func (s *Server) touchWorker(workerID string) {
 	if s.Workers != nil {
 		s.Workers.Touch(workerID, time.Now())
+	}
+}
+
+func (s *Server) recordWorkerClaim(workerID string) {
+	if s.Workers != nil {
+		s.Workers.RecordClaim(workerID, time.Now())
 	}
 }
 
@@ -261,12 +383,24 @@ func NewBillingLifecycleHooks(authStore *auth.Store, billingStore *billing.Store
 	}
 }
 
-// decorateJobMediaURLs 为已完成任务填充对外展示的 video_url / poster_url / cover_url：
+// decorateJobMediaURLs 为已完成任务填充对外展示的 video_url / poster_url / cover_url 以及本地过期态元数据：
 // local 模式与预签名 S3 模式输出控制面端点（302 跳转避免过期）；配置固定 CDN 域名时直接输出 CDN URL。
 // 当 shareToken 非空时，仅对控制面相对路径（/api/jobs/...）自动附加 ?share_token=<token>，绝不污染外链 CDN URL。
 func (s *Server) decorateJobMediaURLs(job *Job, shareToken string) {
 	if job == nil || job.Status != StatusDone {
 		return
+	}
+	if strings.TrimSpace(job.MediaExpiredAt) != "" {
+		job.MediaExpired = true
+	}
+	if !s.isS3Mode() && s.OutputsTTLDays > 0 && !job.MediaExpired && strings.TrimSpace(job.MediaExpiredAt) == "" {
+		baseTime := job.UpdatedAt
+		if baseTime.IsZero() {
+			baseTime = job.CreatedAt
+		}
+		if !baseTime.IsZero() {
+			job.MediaExpiresAt = baseTime.UTC().Add(time.Duration(s.OutputsTTLDays) * 24 * time.Hour).Format(time.RFC3339)
+		}
 	}
 	job.VideoURL = fmt.Sprintf("/api/jobs/%s/video", job.ID)
 	if job.PosterKey != "" {
@@ -351,6 +485,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /share/{id}", s.handleShare)
 	mux.HandleFunc("GET /healthz", s.handleHealthz)
 	mux.HandleFunc("GET /readyz", s.handleReadyz)
+	mux.HandleFunc("GET /api/queue/status", s.handleQueueStatus)
 	mux.HandleFunc("GET /api/templates", s.handleListTemplates)
 	mux.HandleFunc("GET /api/templates/{id}/sample", s.handleTemplateSample)
 	mux.HandleFunc("GET /api/templates/{id}/poster", s.handleTemplatePoster)
@@ -359,6 +494,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/players/{steam32_id}/recent-matches", s.handleRecentMatches)
 	mux.HandleFunc("POST /api/players/{steam32_id}/refresh", s.handleRefreshPlayer)
 	mux.HandleFunc("POST /api/matches/{match_id}/preview", s.handleMatchPreview)
+	mux.HandleFunc("GET /api/matches/{match_id}/preview/status", s.handleMatchPreviewStatus)
 	mux.HandleFunc("POST /api/jobs/batch/estimate", s.handleEstimateBatch)
 	mux.HandleFunc("POST /api/jobs/batch", s.handleCreateBatch)
 	mux.HandleFunc("POST /api/jobs", s.handleCreateJob)
@@ -402,11 +538,9 @@ func (s *Server) Handler() http.Handler {
 
 	if s.WebFS != nil {
 		mux.HandleFunc("GET /assets/{path...}", s.handleAsset)
-		mux.HandleFunc("GET /studio", s.handleSPAIndex)
-		mux.HandleFunc("GET /jobs", s.handleSPAIndex)
-		mux.HandleFunc("GET /billing", s.handleSPAIndex)
-		mux.HandleFunc("GET /settings", s.handleSPAIndex)
-		mux.HandleFunc("GET /admin", s.handleSPAIndex)
+		// SPA 通配兜底：使用无方法通配 "/" 避免与无方法 "/api/" 及具体 "GET /{$}"、"GET /share/{id}" 产生 Go 1.22 ServeMux 优先级冲突，
+		// 在 handler 内将非 /api/、非 /assets/ 的 GET/HEAD 路径统一返回 index.html，使 React <Route path="*"> 可达。
+		mux.HandleFunc("/", s.handleSPAFallback)
 	}
 
 	// 任意 HTTP Method 的未知 /api/* 路由一律返回 404 JSON，绝不回落 SPA HTML。
@@ -499,6 +633,33 @@ func (s *Server) handleReadyz(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, code, resp)
 }
 
+func (s *Server) handleQueueStatus(w http.ResponseWriter, r *http.Request) {
+	priority := 0
+	if s.AuthEnabled {
+		id := auth.IdentityFromContext(r.Context())
+		if id.IsAdmin() {
+			priority = billing.PriorityAdmin
+		} else if id.Authenticated && id.User != nil {
+			priority = billing.PriorityCredits
+			if s.BillingStore != nil {
+				if sub, err := s.BillingStore.GetActiveSubscription(id.User.ID); err == nil && sub != nil && sub.IsActive(time.Now()) {
+					priority = billing.PriorityCreatorSub
+				}
+			}
+		}
+	}
+	templateID := strings.TrimSpace(r.URL.Query().Get("template_id"))
+	est := s.EstimateQueueForBilling(priority, 0, 0, templateID, false)
+	if est == nil {
+		writeJSON(w, http.StatusOK, &billing.QueueEstimate{
+			LoadLevel:    "idle",
+			WorkerOnline: true,
+		})
+		return
+	}
+	writeJSON(w, http.StatusOK, est)
+}
+
 func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Path != "/" {
 		http.NotFound(w, r)
@@ -515,6 +676,23 @@ func (s *Server) handleSPAIndex(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-cache")
 	_, _ = w.Write(s.Web())
+}
+
+func (s *Server) handleSPAFallback(w http.ResponseWriter, r *http.Request) {
+	p := r.URL.Path
+	if p == "/api" || strings.HasPrefix(p, "/api/") {
+		writeErr(w, http.StatusNotFound, "接口不存在")
+		return
+	}
+	if p == "/assets" || strings.HasPrefix(p, "/assets/") {
+		http.NotFound(w, r)
+		return
+	}
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		http.NotFound(w, r)
+		return
+	}
+	s.handleSPAIndex(w, r)
 }
 
 func (s *Server) handleAsset(w http.ResponseWriter, r *http.Request) {
@@ -749,6 +927,13 @@ type createJobReq struct {
 }
 
 func (s *Server) handleCreateJob(w http.ResponseWriter, r *http.Request) {
+	if auth.AuthErrorFromContext(r.Context()) == auth.AuthErrorUserBanned {
+		writeJSON(w, http.StatusForbidden, map[string]string{
+			"code":  auth.AuthErrorUserBanned,
+			"error": "账号已被封禁，无法继续操作",
+		})
+		return
+	}
 	var req createJobReq
 	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req); err != nil {
 		writeErr(w, http.StatusBadRequest, "请求体不是合法 JSON")
@@ -1211,6 +1396,7 @@ func (s *Server) handleListJobs(w http.ResponseWriter, r *http.Request) {
 	for _, job := range list {
 		s.decorateJobMediaURLs(job, "")
 	}
+	s.populateQueueInfo(list...)
 	writeJSON(w, http.StatusOK, list)
 }
 
@@ -1233,6 +1419,7 @@ func (s *Server) handleGetJob(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.decorateJobMediaURLs(job, shareTok)
+	s.populateQueueInfo(job)
 	if isShareVisitor {
 		job.CostCredits = 0
 		job.BillingState = ""
@@ -1347,6 +1534,13 @@ func (s *Server) handleVideo(w http.ResponseWriter, r *http.Request) {
 	}
 	if job.Status != StatusDone {
 		writeErr(w, http.StatusNotFound, "成片尚未生成")
+		return
+	}
+	if job.MediaExpired || strings.TrimSpace(job.MediaExpiredAt) != "" {
+		writeJSON(w, http.StatusGone, map[string]string{
+			"code":  "MEDIA_EXPIRED",
+			"error": "成片文件已超过本地保留期限，可点击重新渲染",
+		})
 		return
 	}
 	path := s.Store.VideoPath(id)
@@ -1489,6 +1683,7 @@ func (s *Server) handleClaim(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
+	s.recordWorkerClaim(workerID)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"job_id":              job.ID,
 		"match_id":            job.MatchID,
@@ -1536,16 +1731,17 @@ func (s *Server) handleHeartbeat(w http.ResponseWriter, r *http.Request) {
 	s.touchWorker(workerID)
 
 	var req struct {
-		Stage    string `json:"stage"`
-		Progress int    `json:"progress"`
-		Message  string `json:"message"`
+		Stage        string `json:"stage"`
+		Progress     int    `json:"progress"`
+		Message      string `json:"message"`
+		MasterReused *bool  `json:"master_reused,omitempty"`
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req); err != nil {
 		writeErr(w, http.StatusBadRequest, "请求体不是合法 JSON")
 		return
 	}
 	id := r.PathValue("id")
-	if err := s.Store.UpdateWorkerWithID(id, workerID, req.Stage, req.Progress); err != nil {
+	if err := s.Store.UpdateWorkerWithMeta(id, workerID, req.Stage, req.Progress, req.Message, req.MasterReused); err != nil {
 		switch {
 		case errors.Is(err, ErrNotFound):
 			writeErr(w, http.StatusNotFound, "任务不存在")
@@ -1733,6 +1929,7 @@ func (s *Server) handleResult(w http.ResponseWriter, r *http.Request) {
 
 	var (
 		status, reason string
+		masterReused   *bool
 		written        int64
 		posterWritten  int64
 		coverWritten   int64
@@ -1758,6 +1955,15 @@ func (s *Server) handleResult(w http.ResponseWriter, r *http.Request) {
 			status = readField(part)
 		case "reason":
 			reason = readField(part)
+		case "master_reused":
+			rawMR := strings.ToLower(readField(part))
+			if rawMR == "1" || rawMR == "true" {
+				v := true
+				masterReused = &v
+			} else if rawMR == "0" || rawMR == "false" {
+				v := false
+				masterReused = &v
+			}
 		case "video":
 			if hasVideo {
 				part.Close()
@@ -1979,7 +2185,7 @@ func (s *Server) handleResult(w http.ResponseWriter, r *http.Request) {
 					keptCover = true
 				}
 			}
-			ferr := s.Store.FinishWithAllMedia(id, workerID, StatusDone, "", videoKey, posterKey, coverKey)
+			ferr := s.Store.FinishWithResultMeta(id, workerID, StatusDone, "", videoKey, posterKey, coverKey, masterReused)
 			s.finishMu.Unlock()
 			if ferr != nil {
 				if keptVideo {
@@ -1996,6 +2202,7 @@ func (s *Server) handleResult(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 
+			s.etaCalc().Invalidate()
 			s.recordRenderSuccess()
 			s.emitJobTerminal(id, StatusDone, "")
 			doneJob := &Job{ID: id, Status: StatusDone, VideoKey: videoKey, PosterKey: posterKey, CoverKey: coverKey}
@@ -2068,7 +2275,7 @@ func (s *Server) handleResult(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
-		ferr := s.Store.FinishWithAllMedia(id, workerID, StatusDone, "", videoKey, posterKey, coverKey)
+		ferr := s.Store.FinishWithResultMeta(id, workerID, StatusDone, "", videoKey, posterKey, coverKey, masterReused)
 		s.finishMu.Unlock()
 		if ferr != nil {
 			// 持锁期间已完成状态复核，dest/posterDest/coverDest 一定是本次 rename 出来的，删掉不涉及已发布产物。
@@ -2082,6 +2289,7 @@ func (s *Server) handleResult(w http.ResponseWriter, r *http.Request) {
 			writeFinishErr(w, ferr)
 			return
 		}
+		s.etaCalc().Invalidate()
 		s.recordRenderSuccess()
 		s.emitJobTerminal(id, StatusDone, "")
 		resp := map[string]any{
@@ -2142,10 +2350,21 @@ func (s *Server) analyze(jobID string, matchID, steam32ID int64, opts *RenderOpt
 	s.analyzeWithForce(jobID, matchID, steam32ID, opts, false)
 }
 
-func (s *Server) analyzeWithForce(jobID string, matchID, steam32ID int64, opts *RenderOptions, force bool) {
-	s.analyzeSlots <- struct{}{}
-	defer func() { <-s.analyzeSlots }()
+func mapFetchProgressToAnalyzePct(stage string, subPct int) int {
+	p := clampPct(subPct)
+	switch stage {
+	case replay.StageSyncingMeta:
+		return 3 + p*7/100 // 3..10
+	case replay.StageDownloading:
+		return 10 + p*25/100 // 10..35
+	case replay.StageDecompressing:
+		return 35 + p*8/100 // 35..43
+	default:
+		return 5 + p*35/100
+	}
+}
 
+func (s *Server) analyzeWithForce(jobID string, matchID, steam32ID int64, opts *RenderOptions, force bool) {
 	fail := func(msg string) {
 		s.logger().Warn("job analyze failed", "job_id", jobID, "reason", msg)
 		if err := s.Store.SetError(jobID, msg); err != nil {
@@ -2163,7 +2382,7 @@ func (s *Server) analyzeWithForce(jobID string, matchID, steam32ID int64, opts *
 		usedPreviewCache bool
 	)
 
-	// 预览缓存直通加速（自动检测模式且非 force，且本地 .dem 完整）
+	// 1. 预览缓存直通加速：无需竞争 downloadSlots / analyzeSlots，毫秒级直达 ready_to_render。
 	if !force && (opts == nil || len(opts.CustomClips) == 0) {
 		if prev, perr := s.Store.GetValidPreview(matchID, steam32ID, time.Now()); perr == nil && prev != nil && prev.Highlights != nil {
 			candDem := prev.ReplayPath
@@ -2184,11 +2403,14 @@ func (s *Server) analyzeWithForce(jobID string, matchID, steam32ID int64, opts *
 	}
 
 	if !usedPreviewCache {
-		if err := s.Store.SetStage(jobID, "fetching_replay", 5); errors.Is(err, ErrNotAnalyzing) {
+		if err := s.Store.SetStageWithDetail(jobID, "fetching_replay", 3, "准备拉取官方回放"); errors.Is(err, ErrNotAnalyzing) {
 			s.logger().Warn("job left analyzing state before fetch", "job_id", jobID)
 			return
 		}
-		replayURL, fetchedPath, size, err := replay.FetchReplay(s.OpenDota, matchID, s.Store.ReplayDir())
+		// 2. 下载与解压走独立 downloadSlots（3 并发 + 同局去重），不阻塞内存密集型的回放解析槽。
+		replayURL, fetchedPath, size, err := s.fetchReplayDedup(matchID, func(stage string, subPct int, detail string) {
+			_ = s.Store.SetStageWithDetail(jobID, stage, mapFetchProgressToAnalyzePct(stage, subPct), detail)
+		})
 		if err != nil {
 			fail("拉取回放失败: " + err.Error())
 			return
@@ -2196,25 +2418,45 @@ func (s *Server) analyzeWithForce(jobID string, matchID, steam32ID int64, opts *
 		demPath = fetchedPath
 		s.logger().Info("job replay ready", "job_id", jobID, "dem_path", demPath, "size", replay.HumanSize(size))
 
-		if err := s.Store.SetStage(jobID, analyzer.StageParsing, 40); errors.Is(err, ErrNotAnalyzing) {
-			s.logger().Warn("job left analyzing state before parse", "job_id", jobID)
+		// 3. 若解析槽正忙，先显式更新为 analyze_queued 让前端准确告知用户正在排队解析。
+		if len(s.analyzeSlots) >= cap(s.analyzeSlots) {
+			_ = s.Store.SetStageWithDetail(jobID, "analyze_queued", 43, "回放已下载就绪，排队等待解析战斗日志")
+		}
+		s.analyzeSlots <- struct{}{}
+		parsed, parseErr := func() (*analyzer.Highlights, error) {
+			defer func() { <-s.analyzeSlots }()
+			if err := s.Store.SetStageWithDetail(jobID, analyzer.StageParsing, 45, "正在解析整场战斗日志"); errors.Is(err, ErrNotAnalyzing) {
+				s.logger().Warn("job left analyzing state before parse", "job_id", jobID)
+				return nil, ErrNotAnalyzing
+			}
+			parseFn := s.parseFile
+			if parseFn == nil {
+				parseFn = analyzer.ParseFile
+			}
+			return parseFn(demPath, analyzer.Options{
+				MatchID:     matchID,
+				Steam32ID:   steam32ID,
+				ReplayURL:   replayURL,
+				CustomClips: customClips,
+				Progress: func(stage string, pct int) {
+					detail := ""
+					switch stage {
+					case analyzer.StageOpening:
+						detail = "正在打开回放文件"
+					case analyzer.StageParsing:
+						detail = fmt.Sprintf("正在逐帧解析战斗日志（%d%%）", pct)
+					case analyzer.StageDetecting:
+						detail = "正在筛选高光时刻并生成镜头计划"
+					}
+					_ = s.Store.SetStageWithDetail(jobID, stage, 45+pct*50/100, detail)
+				},
+			})
+		}()
+		if errors.Is(parseErr, ErrNotAnalyzing) {
 			return
 		}
-		parseFn := s.parseFile
-		if parseFn == nil {
-			parseFn = analyzer.ParseFile
-		}
-		parsed, err := parseFn(demPath, analyzer.Options{
-			MatchID:     matchID,
-			Steam32ID:   steam32ID,
-			ReplayURL:   replayURL,
-			CustomClips: customClips,
-			Progress: func(stage string, pct int) {
-				_ = s.Store.SetStage(jobID, stage, 40+pct*55/100)
-			},
-		})
-		if err != nil {
-			fail("解析回放失败: " + err.Error())
+		if parseErr != nil {
+			fail("解析回放失败: " + parseErr.Error())
 			return
 		}
 		h = parsed
@@ -2451,8 +2693,18 @@ func (s *Server) buildCreatorJobSnapshot(r *http.Request, job *Job, isShareVisit
 	if !isShareVisitor && tok == "" {
 		tok = strings.TrimSpace(job.ShareToken)
 	}
-	if tok != "" && shareURL != "" {
-		shareURL += "?t=" + url.QueryEscape(tok)
+	refCode := s.resolveJobAuthorReferralCode(r, job)
+	if shareURL != "" {
+		var queryParts []string
+		if tok != "" {
+			queryParts = append(queryParts, "t="+url.QueryEscape(tok))
+		}
+		if refCode != "" {
+			queryParts = append(queryParts, "ref="+url.QueryEscape(refCode))
+		}
+		if len(queryParts) > 0 {
+			shareURL += "?" + strings.Join(queryParts, "&")
+		}
 	}
 
 	snap := &creator.JobSnapshot{
@@ -2497,6 +2749,29 @@ func (s *Server) buildCreatorJobSnapshot(r *http.Request, job *Job, isShareVisit
 		}
 	}
 	return snap
+}
+
+func (s *Server) resolveJobAuthorReferralCode(r *http.Request, job *Job) string {
+	if s == nil || job == nil {
+		return ""
+	}
+	ownerUID := strings.TrimSpace(job.UserID)
+	if ownerUID == "" || strings.HasPrefix(ownerUID, "guest:") {
+		return ""
+	}
+	if r != nil {
+		if id := auth.IdentityFromContext(r.Context()); id.Authenticated && id.User != nil && id.User.ID == ownerUID {
+			if code := strings.TrimSpace(id.User.ReferralCode); code != "" {
+				return code
+			}
+		}
+	}
+	if s.AuthStore != nil {
+		if u, err := s.AuthStore.GetUserByID(ownerUID); err == nil && u != nil {
+			return strings.TrimSpace(u.ReferralCode)
+		}
+	}
+	return ""
 }
 
 func resolveAnalyticsSource(r *http.Request) string {

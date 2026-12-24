@@ -1,7 +1,9 @@
 import type {
   AdminCreditAdjustRequest,
   AdminCreditAdjustResult,
+  AdminJobCancelResult,
   AdminJobItem,
+  AdminOrderRefundResult,
   AdminOverview,
   AdminUserItem,
   AuditLogEntry,
@@ -70,12 +72,15 @@ export function adjustAdminUserCredits(
 export function updateAdminUserStatus(
   userId: string,
   status: 'active' | 'banned',
+  reason?: string,
 ): Promise<{ ok: boolean; user_id: string; status: string; revoked_sessions: number }> {
+  const cleanReason = typeof reason === 'string' ? reason.trim() : '';
+  const body = cleanReason ? { status, reason: cleanReason } : { status };
   return apiRequest<{ ok: boolean; user_id: string; status: string; revoked_sessions: number }>(
     `/api/admin/users/${encodeURIComponent(userId)}/status`,
     {
       method: 'PATCH',
-      body: JSON.stringify({ status }),
+      body: JSON.stringify(body),
     },
   );
 }
@@ -83,12 +88,43 @@ export function updateAdminUserStatus(
 export function updateAdminUserRole(
   userId: string,
   role: 'user' | 'admin',
+  reason?: string,
 ): Promise<{ ok: boolean; user_id: string; role: string }> {
+  const cleanReason = typeof reason === 'string' ? reason.trim() : '';
+  const body = cleanReason ? { role, reason: cleanReason } : { role };
   return apiRequest<{ ok: boolean; user_id: string; role: string }>(
     `/api/admin/users/${encodeURIComponent(userId)}/role`,
     {
       method: 'PATCH',
-      body: JSON.stringify({ role }),
+      body: JSON.stringify(body),
+    },
+  );
+}
+
+export function refundAdminOrder(
+  orderNo: string,
+  reason: string,
+): Promise<AdminOrderRefundResult> {
+  return apiRequest<AdminOrderRefundResult>(
+    `/api/admin/orders/${encodeURIComponent(orderNo)}/refund`,
+    {
+      method: 'POST',
+      body: JSON.stringify({ reason: reason.trim() }),
+    },
+  );
+}
+
+export function cancelAdminJob(
+  jobId: string,
+  reason?: string,
+): Promise<AdminJobCancelResult> {
+  const cleanReason = typeof reason === 'string' ? reason.trim() : '';
+  const body = cleanReason ? { reason: cleanReason } : {};
+  return apiRequest<AdminJobCancelResult>(
+    `/api/admin/jobs/${encodeURIComponent(jobId)}/cancel`,
+    {
+      method: 'POST',
+      body: JSON.stringify(body),
     },
   );
 }

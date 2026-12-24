@@ -1,6 +1,7 @@
 import type {
   BillingBalanceResponse,
   BillingPlansResponse,
+  CancelOrderResponse,
   CreateOrderRequest,
   CreateOrderResponse,
   EstimateRequest,
@@ -57,6 +58,13 @@ export function getOrder(orderNo: string, sync = false): Promise<OrderDetailResp
 export function sandboxPayOrder(orderNo: string): Promise<SandboxPayResponse> {
   return apiRequest<SandboxPayResponse>(
     `/api/billing/sandbox/pay/${encodeURIComponent(orderNo)}`,
+    { method: 'POST' },
+  );
+}
+
+export function cancelOrder(orderNo: string): Promise<CancelOrderResponse> {
+  return apiRequest<CancelOrderResponse>(
+    `/api/billing/orders/${encodeURIComponent(orderNo)}/cancel`,
     { method: 'POST' },
   );
 }

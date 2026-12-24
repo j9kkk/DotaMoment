@@ -82,6 +82,7 @@ type Identity struct {
 	GuestID       string // 访客标识（无前导 "guest:"）
 	User          *User  // Authenticated=true 时非 nil
 	TokenHash     string // 当前会话哈希（供 logout 销毁）
+	AuthError     string // 会话校验失败原因（如 "USER_BANNED" / "SESSION_EXPIRED"）
 }
 
 // OwnerKey 返回用于 jobs.user_id 多租户隔离的稳定归属键：
@@ -140,6 +141,34 @@ type Config struct {
 // EmailAuthEnabled 返回邮箱注册与密码登录是否开启（默认开启）。
 func (c Config) EmailAuthEnabled() bool {
 	return !c.DisableEmailAuth
+}
+
+// ValidateRuntimeConfig 校验运行期鉴权配置是否存在生产自锁风险：
+// 当 AUTH_ENABLED=1 且强制邮箱验证（AUTH_EMAIL_VERIFY_REQUIRED=1）且关闭开发登录（AUTH_DEV_LOGIN=0）时，
+// 必须配置真实可用的 SMTP 邮件服务，否则拒绝启动。
+func ValidateRuntimeConfig(cfg Config) error {
+	if !cfg.Enabled || !cfg.EmailVerifyRequired || cfg.DevLoginEnabled {
+		return nil
+	}
+	provider := strings.ToLower(strings.TrimSpace(cfg.EmailProvider))
+	host := strings.TrimSpace(cfg.SMTPHost)
+	from := strings.TrimSpace(cfg.SMTPFrom)
+	if from == "" {
+		from = strings.TrimSpace(cfg.SMTPUsername)
+	}
+	if provider == EmailProviderSandbox || (provider != EmailProviderSMTP && host == "") {
+		return errors.New("auth config invalid: AUTH_EMAIL_VERIFY_REQUIRED=1 with AUTH_ENABLED=1 and AUTH_DEV_LOGIN=0 requires a real SMTP email provider (configure EMAIL_PROVIDER=smtp, SMTP_HOST, and SMTP_FROM/SMTP_USERNAME)")
+	}
+	if provider != "" && provider != EmailProviderSMTP {
+		return fmt.Errorf("auth config invalid: unsupported EMAIL_PROVIDER %q when AUTH_EMAIL_VERIFY_REQUIRED=1 (expected %q)", provider, EmailProviderSMTP)
+	}
+	if host == "" {
+		return errors.New("auth config invalid: EMAIL_PROVIDER=smtp requires non-empty SMTP_HOST when AUTH_EMAIL_VERIFY_REQUIRED=1")
+	}
+	if from == "" {
+		return errors.New("auth config invalid: EMAIL_PROVIDER=smtp requires non-empty SMTP_FROM or SMTP_USERNAME when AUTH_EMAIL_VERIFY_REQUIRED=1")
+	}
+	return nil
 }
 
 // ConfigFromEnv 从环境变量加载鉴权配置（全部具备安全默认值）。
@@ -1044,6 +1073,10 @@ func (s *Store) BindWeChatMP(userID, unionID, mpOpenID, nickname, avatarURL stri
 		if !errors.Is(qerr, sql.ErrNoRows) {
 			return nil, qerr
 		}
+	}
+	if (u.WeChatMPOpenID != "" && mpOpenID != "" && u.WeChatMPOpenID != mpOpenID) ||
+		(u.WeChatUnionID != "" && unionID != "" && u.WeChatUnionID != unionID) {
+		return nil, ErrAccountWeChatBound
 	}
 
 	if unionID != "" {

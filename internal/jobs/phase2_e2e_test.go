@@ -970,8 +970,13 @@ func TestPhase2E2E_SPAAndAssetsAnd404JSON(t *testing.T) {
 		t.Fatal("web.DistFS() 应已构建并嵌入")
 	}
 
-	// 1. SPA 页面路由均返回 200 HTML + Cache-Control: no-cache
-	for _, route := range []string{"/", "/studio", "/jobs", "/billing", "/admin"} {
+	// 1. SPA 页面路由（含尾斜杠与任意未知前端路由）均返回 200 HTML + Cache-Control: no-cache，
+	//    同时验证 Go 1.22 ServeMux 通配兜底不与 /{$}、/api/、/assets/、/share/{id} 冲突 panic。
+	for _, route := range []string{
+		"/", "/studio", "/studio/", "/jobs", "/jobs/",
+		"/billing", "/billing/", "/settings", "/settings/", "/admin", "/admin/",
+		"/unknown-spa-page", "/nested/unknown/route/", "/share/extra/segment",
+	} {
 		resp, err := http.Get(env.ts.URL + route)
 		if err != nil {
 			t.Fatal(err)
@@ -990,6 +995,26 @@ func TestPhase2E2E_SPAAndAssetsAnd404JSON(t *testing.T) {
 		if !strings.Contains(string(raw), `id="root"`) {
 			t.Fatalf("GET %s 应返回 React SPA 入口 HTML", route)
 		}
+	}
+
+	// 1b. /healthz 与 /readyz 仍优先命中健康检查 JSON，不被 SPA 兜底吞掉；非 GET 未知路径返回 404
+	for _, hp := range []string{"/healthz", "/readyz"} {
+		r, err := http.Get(env.ts.URL + hp)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.Body.Close()
+		if r.StatusCode != http.StatusOK || !strings.HasPrefix(r.Header.Get("Content-Type"), "application/json") {
+			t.Fatalf("GET %s 应返回 200 JSON，实际 status=%d ct=%q", hp, r.StatusCode, r.Header.Get("Content-Type"))
+		}
+	}
+	postUnknown, err := http.Post(env.ts.URL+"/unknown-spa-page", "application/json", strings.NewReader(`{}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	postUnknown.Body.Close()
+	if postUnknown.StatusCode != http.StatusNotFound {
+		t.Fatalf("POST /unknown-spa-page 应返回 404，实际 %d", postUnknown.StatusCode)
 	}
 
 	// 2. 探测 web.DistFS() 中的真实构建资源文件，验证 200 + immutable 强缓存头（且不含 Set-Cookie）

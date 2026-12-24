@@ -2,6 +2,8 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   ArrowRightLeft,
   Bell,
+  ChevronDown,
+  ChevronUp,
   Crown,
   Film,
   Hash,
@@ -10,19 +12,21 @@ import {
   Plus,
   RefreshCw,
   Search,
+  SlidersHorizontal,
   Sparkles,
   Trash2,
 } from 'lucide-react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { trackEvent } from '../api/analytics';
 import { estimateJobCost, getBillingPlans } from '../api/billing';
-import { ApiError } from '../api/client';
+import { ApiError, setTrafficSource } from '../api/client';
 import {
   createBatchJobs,
   createPreset,
   deletePreset,
   dismissWatchAlert,
   estimateBatchJobs,
+  getPreviewStatus,
   listPresets,
   listWatchAlerts,
   previewMatch,
@@ -37,9 +41,12 @@ import {
   refreshPlayer,
 } from '../api/jobs';
 import { BgmPicker } from '../components/BgmPicker';
-import { CostPreviewBar } from '../components/CostPreviewBar';
+import { CostPreviewBar, QueueEstimateStrip } from '../components/CostPreviewBar';
 import { HeroPortrait } from '../components/HeroPortrait';
-import { HighlightPreviewModal } from '../components/HighlightPreviewModal';
+import {
+  HighlightPreviewModal,
+  type PreviewSubmitError,
+} from '../components/HighlightPreviewModal';
 import { JobCard } from '../components/JobCard';
 import { PublishKitModal } from '../components/PublishKitModal';
 import { ReRenderModal } from '../components/ReRenderModal';
@@ -52,6 +59,8 @@ import type {
   Job,
   PolicyDecision,
   PreviewResponse,
+  PreviewStatusResponse,
+  PricingSummary,
   RecentMatch,
   Template,
   WatchAlert,
@@ -59,8 +68,11 @@ import type {
 import { cn } from '../utils/cn';
 import {
   ACTIVE_JOB_STATUSES,
+  BGM_TEXT,
   FALLBACK_TEMPLATE,
+  QUALITY_TEXT,
   STORAGE_STEAM_KEY,
+  buildBillingHref,
   fmtExactTime,
   formatMatchMode,
   fmtRelativeTime,
@@ -72,6 +84,8 @@ import {
   statusText,
   templateOptionLabel,
 } from '../utils/format';
+
+const TERMINAL_JOB_STATUSES = new Set(['done', 'failed', 'cancelled']);
 
 interface ClipDraft {
   key: number;
@@ -89,18 +103,22 @@ function pickComplementaryTemplate(primaryId: string, list: Template[]): string 
 }
 
 export function Studio() {
-  const { auth, openAuthModal, refreshAuth, referralBanner, clearReferralBanner } = useAuth();
+  const { auth, authStatus, openAuthModal, refreshAuth, referralBanner, clearReferralBanner } =
+    useAuth();
   const [searchParams, setSearchParams] = useSearchParams();
 
   const initialSteamFromQuery = searchParams.get('steam32')?.trim() || '';
   const initialTemplateFromQuery = searchParams.get('template')?.trim() || '';
+  const initialMatchFromQuery = searchParams.get('match_id')?.trim() || '';
 
   // 模板与定价
   const [templates, setTemplates] = useState<Template[]>([FALLBACK_TEMPLATE]);
+  const [templatesLoaded, setTemplatesLoaded] = useState<boolean>(false);
   const [templateId, setTemplateId] = useState<string>(
     initialTemplateFromQuery || FALLBACK_TEMPLATE.id,
   );
-  const [premiumTemplateIds, setPremiumTemplateIds] = useState<string[]>(['phonk-montage-9x16']);
+  const [pricing, setPricing] = useState<PricingSummary | null>(null);
+  const [planPremiumIds, setPlanPremiumIds] = useState<string[]>(['phonk-montage-9x16']);
 
   // Phase 4: 横竖屏双出
   const [dualExport, setDualExport] = useState<boolean>(false);
@@ -112,6 +130,12 @@ export function Studio() {
   const [customTag, setCustomTag] = useState<string>('');
   const [customTagWarning, setCustomTagWarning] = useState<string>('');
   const [removeWatermark, setRemoveWatermark] = useState<boolean>(false);
+  const userModifiedDraftRef = useRef<boolean>(false);
+  const watermarkTouchedRef = useRef<boolean>(false);
+  const defaultPresetAppliedRef = useRef<boolean>(false);
+
+  // 移动端顶部摘要折叠态
+  const [mobileQuickConfigOpen, setMobileQuickConfigOpen] = useState<boolean>(false);
 
   // Phase 4: 创作者模板预设
   const [presets, setPresets] = useState<CreatorPreset[]>([]);
@@ -129,6 +153,9 @@ export function Studio() {
     () => initialSteamFromQuery || safeLocalStorageGet(STORAGE_STEAM_KEY),
   );
   const [matches, setMatches] = useState<RecentMatch[]>([]);
+  const [playerName, setPlayerName] = useState<string>('');
+  const [cacheStale, setCacheStale] = useState<boolean>(false);
+  const [selectedMatchId, setSelectedMatchId] = useState<number | null>(null);
   const [matchesLoaded, setMatchesLoaded] = useState(false);
   const [matchesMsg, setMatchesMsg] = useState('');
   const [matchesError, setMatchesError] = useState(false);
@@ -139,8 +166,10 @@ export function Studio() {
   const autoLookupDoneRef = useRef(false);
 
   // 选局方式：按玩家查近期战绩 | 指定比赛 ID（消除重复入口）
-  const [matchInputMode, setMatchInputMode] = useState<'recent' | 'manual'>('recent');
-  const [manualMatch, setManualMatch] = useState('');
+  const [matchInputMode, setMatchInputMode] = useState<'recent' | 'manual'>(
+    initialMatchFromQuery ? 'manual' : 'recent',
+  );
+  const [manualMatch, setManualMatch] = useState(initialMatchFromQuery);
   const [manualSteam, setManualSteam] = useState<string>(
     () => initialSteamFromQuery || safeLocalStorageGet(STORAGE_STEAM_KEY),
   );
@@ -154,15 +183,18 @@ export function Studio() {
   const [batchEstimate, setBatchEstimate] = useState<BatchEstimateResponse | null>(null);
   const [estimateLoading, setEstimateLoading] = useState(false);
   const [estimateError, setEstimateError] = useState('');
+  const estimateSeqRef = useRef(0);
 
   // 弹窗状态
   const [previewTarget, setPreviewTarget] = useState<{ matchId: number; steam32Id: number } | null>(
     null,
   );
   const [previewData, setPreviewData] = useState<PreviewResponse | null>(null);
+  const [previewStatus, setPreviewStatus] = useState<PreviewStatusResponse | null>(null);
   const [previewLoading, setPreviewLoading] = useState(false);
   const [previewError, setPreviewError] = useState('');
   const [previewSubmitting, setPreviewSubmitting] = useState(false);
+  const [previewSubmitError, setPreviewSubmitError] = useState<PreviewSubmitError | null>(null);
   const previewAbortRef = useRef<AbortController | null>(null);
 
   const [publishKitJob, setPublishKitJob] = useState<Job | null>(null);
@@ -181,9 +213,54 @@ export function Studio() {
   const [jobs, setJobs] = useState<Job[]>([]);
   const [notice, setNotice] = useState('');
   const [noticeKind, setNoticeKind] = useState<'' | 'ok' | 'error'>('');
+  const [noticeCode, setNoticeCode] = useState<string>('');
+  const [noticeNeedCredits, setNoticeNeedCredits] = useState<number | null>(null);
   const [pollError, setPollError] = useState('');
+  const prevJobStatusesRef = useRef<Map<string, string>>(new Map());
 
-  const canAccessPersonalCreatorApis = !auth.auth_enabled || auth.authenticated;
+  const canAccessPersonalCreatorApis =
+    authStatus === 'ready' && (!auth.auth_enabled || auth.authenticated);
+  const isVipOrAdmin =
+    authStatus === 'ready' &&
+    auth.authenticated &&
+    (auth.user?.role === 'admin' ||
+      Boolean(auth.unlimited_credits) ||
+      auth.subscription?.status === 'active');
+
+  const premiumTemplateIds = useMemo(() => {
+    const set = new Set<string>(planPremiumIds);
+    for (const tpl of templates) {
+      if (tpl.is_premium) set.add(tpl.id);
+    }
+    return Array.from(set);
+  }, [templates, planPremiumIds]);
+
+  const getTemplateExtraCredits = useCallback(
+    (tpl: Template | undefined): number => {
+      if (!tpl) return 0;
+      if (typeof tpl.extra_credits === 'number') return tpl.extra_credits;
+      if (tpl.is_premium || planPremiumIds.includes(tpl.id)) {
+        return pricing?.premium_template_credits ?? 0;
+      }
+      return 0;
+    },
+    [planPremiumIds, pricing],
+  );
+
+  // 捕获 ?src= 渠道来源（如 ?src=share）并写入 sessionStorage，提交任务时自动透传 X-DM-Source
+  useEffect(() => {
+    const src = (searchParams.get('src') || '').trim();
+    if (src) {
+      setTrafficSource(src);
+    }
+  }, [searchParams]);
+
+  // 有效会员 / 管理员默认勾选去水印（用户未手动切换过且未被预设覆盖时）
+  useEffect(() => {
+    if (isVipOrAdmin && !watermarkTouchedRef.current && !defaultPresetAppliedRef.current) {
+      setRemoveWatermark(true);
+    }
+  }, [isVipOrAdmin]);
 
   useEffect(() => {
     trackEvent({ event_name: 'page_view', source: 'web' });
@@ -208,19 +285,24 @@ export function Studio() {
             ? res.templates
             : [FALLBACK_TEMPLATE];
         setTemplates(list);
+        setTemplatesLoaded(true);
         const defId = res.default_template_id || list[0].id;
         setTemplateId((prev) => (list.some((t) => t.id === prev) ? prev : defId));
       })
       .catch(() => {
         if (!cancelled) {
           setTemplates([FALLBACK_TEMPLATE]);
+          setTemplatesLoaded(true);
         }
       });
 
     getBillingPlans()
       .then((res) => {
-        if (!cancelled && res.pricing && Array.isArray(res.pricing.premium_template_ids)) {
-          setPremiumTemplateIds(res.pricing.premium_template_ids);
+        if (!cancelled && res.pricing) {
+          setPricing(res.pricing);
+          if (Array.isArray(res.pricing.premium_template_ids)) {
+            setPlanPremiumIds(res.pricing.premium_template_ids);
+          }
         }
       })
       .catch(() => {
@@ -274,6 +356,43 @@ export function Studio() {
     void refreshCreatorMeta();
   }, [refreshCreatorMeta, auth.subscription?.status]);
 
+  // 默认预设（★）自动生效：无 URL ?template= 覆盖且用户尚未手改配置时自动应用
+  useEffect(() => {
+    if (
+      !templatesLoaded ||
+      presets.length === 0 ||
+      defaultPresetAppliedRef.current ||
+      Boolean(initialTemplateFromQuery) ||
+      userModifiedDraftRef.current
+    ) {
+      return;
+    }
+    const defPreset = presets.find((p) => p.is_default);
+    if (!defPreset) return;
+    defaultPresetAppliedRef.current = true;
+    const validIds = (defPreset.template_ids || []).filter((id) =>
+      templates.some((t) => t.id === id),
+    );
+    if (validIds.length >= 2) {
+      setTemplateId(validIds[0]);
+      setSecondaryTemplateId(validIds[1]);
+      setDualExport(true);
+    } else if (validIds.length === 1) {
+      setTemplateId(validIds[0]);
+      setDualExport(false);
+    }
+    if (defPreset.quality === 'social' || defPreset.quality === 'high') {
+      setQuality(defPreset.quality);
+    }
+    setBgm(typeof defPreset.bgm === 'string' ? defPreset.bgm : '');
+    if (typeof defPreset.watermark === 'boolean') {
+      setRemoveWatermark(defPreset.watermark === false);
+    } else if (isVipOrAdmin) {
+      setRemoveWatermark(true);
+    }
+    setCustomTag(defPreset.custom_tag || '');
+  }, [templatesLoaded, presets, templates, initialTemplateFromQuery, isVipOrAdmin]);
+
   const parsedCustomClipsForEstimate = useMemo<CustomClipReq[]>(() => {
     const out: CustomClipReq[] = [];
     for (const row of clipDrafts) {
@@ -302,74 +421,112 @@ export function Studio() {
   }, [dualExport, templateId, secondaryTemplateId]);
 
   useEffect(() => {
+    if (authStatus !== 'ready') {
+      return;
+    }
+
+    const reqSeq = ++estimateSeqRef.current;
     const controller = new AbortController();
-    const matchNum = Number(manualMatch.trim());
-    const steamNum = Number((manualSteam || steamQuery).trim());
+    const isManualMode = matchInputMode === 'manual';
+    const rawMatchNum = isManualMode ? Number(manualMatch.trim()) : Number(selectedMatchId || 0);
+    const effectiveMatchId =
+      Number.isInteger(rawMatchNum) && rawMatchNum > 0 ? rawMatchNum : undefined;
+    const rawSteamNum = Number(
+      (isManualMode ? manualSteam || steamQuery : currentQueriedSteam || steamQuery).trim(),
+    );
+    const effectiveSteamId =
+      Number.isInteger(rawSteamNum) && rawSteamNum > 0 ? rawSteamNum : undefined;
     const trimmedTag = Array.from(customTag.trim()).slice(0, 32).join('');
+    // 作用域隔离：recent 模式下估价绝不携带 manual Tab 的 clipDrafts
+    const scopedCustomClips =
+      isManualMode && parsedCustomClipsForEstimate.length > 0
+        ? parsedCustomClipsForEstimate
+        : undefined;
 
     setEstimateLoading(true);
     setEstimateError('');
 
-    if (activeTemplateIds.length >= 2) {
-      setEstimate(null);
-      estimateBatchJobs(
-        {
-          match_id: Number.isInteger(matchNum) && matchNum > 0 ? matchNum : undefined,
-          steam32_id: Number.isInteger(steamNum) && steamNum > 0 ? steamNum : undefined,
-          template_ids: activeTemplateIds,
-          quality,
-          bgm,
-          watermark: removeWatermark ? false : undefined,
-          custom_tag: trimmedTag || undefined,
-          custom_clips:
-            parsedCustomClipsForEstimate.length > 0 ? parsedCustomClipsForEstimate : undefined,
-        },
-        controller.signal,
-      )
-        .then((res) => setBatchEstimate(res))
-        .catch((e) => {
-          if (e instanceof Error && e.name === 'AbortError') return;
-          setEstimateError(e instanceof Error ? e.message : '批量计费预估失败');
-        })
-        .finally(() => {
-          if (!controller.signal.aborted) setEstimateLoading(false);
-        });
-    } else {
-      setBatchEstimate(null);
-      estimateJobCost(
-        {
-          match_id: Number.isInteger(matchNum) && matchNum > 0 ? matchNum : undefined,
-          steam32_id: Number.isInteger(steamNum) && steamNum > 0 ? steamNum : undefined,
-          template_id: templateId,
-          quality,
-          bgm,
-          watermark: removeWatermark ? false : undefined,
-          custom_tag: trimmedTag || undefined,
-          custom_clips:
-            parsedCustomClipsForEstimate.length > 0 ? parsedCustomClipsForEstimate : undefined,
-        },
-        controller.signal,
-      )
-        .then((res) => setEstimate(res))
-        .catch((e) => {
-          if (e instanceof Error && e.name === 'AbortError') return;
-          setEstimateError(e instanceof Error ? e.message : '计费预估失败');
-        })
-        .finally(() => {
-          if (!controller.signal.aborted) setEstimateLoading(false);
-        });
-    }
+    const timer = window.setTimeout(() => {
+      if (activeTemplateIds.length >= 2) {
+        setEstimate(null);
+        estimateBatchJobs(
+          {
+            match_id: effectiveMatchId,
+            steam32_id: effectiveSteamId,
+            template_ids: activeTemplateIds,
+            force: force || undefined,
+            quality,
+            bgm,
+            watermark: removeWatermark ? false : undefined,
+            custom_tag: trimmedTag || undefined,
+            custom_clips: scopedCustomClips,
+          },
+          controller.signal,
+        )
+          .then((res) => {
+            if (reqSeq !== estimateSeqRef.current) return;
+            setBatchEstimate(res);
+          })
+          .catch((e) => {
+            if (reqSeq !== estimateSeqRef.current) return;
+            if (e instanceof Error && e.name === 'AbortError') return;
+            setEstimateError(e instanceof Error ? e.message : '批量计费预估失败');
+          })
+          .finally(() => {
+            if (reqSeq === estimateSeqRef.current && !controller.signal.aborted) {
+              setEstimateLoading(false);
+            }
+          });
+      } else {
+        setBatchEstimate(null);
+        estimateJobCost(
+          {
+            match_id: effectiveMatchId,
+            steam32_id: effectiveSteamId,
+            template_id: templateId,
+            quality,
+            bgm,
+            watermark: removeWatermark ? false : undefined,
+            custom_tag: trimmedTag || undefined,
+            custom_clips: scopedCustomClips,
+          },
+          controller.signal,
+        )
+          .then((res) => {
+            if (reqSeq !== estimateSeqRef.current) return;
+            setEstimate(res);
+          })
+          .catch((e) => {
+            if (reqSeq !== estimateSeqRef.current) return;
+            if (e instanceof Error && e.name === 'AbortError') return;
+            setEstimateError(e instanceof Error ? e.message : '计费预估失败');
+          })
+          .finally(() => {
+            if (reqSeq === estimateSeqRef.current && !controller.signal.aborted) {
+              setEstimateLoading(false);
+            }
+          });
+      }
+    }, 300);
 
-    return () => controller.abort();
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
   }, [
+    authStatus,
+    matchInputMode,
+    selectedMatchId,
     activeTemplateIds,
     templateId,
+    force,
     quality,
     bgm,
     customTag,
     removeWatermark,
     manualMatch,
     manualSteam,
+    currentQueriedSteam,
     steamQuery,
     parsedCustomClipsForEstimate,
     auth.authenticated,
@@ -379,20 +536,43 @@ export function Studio() {
     auth.guest_quota.remaining,
   ]);
 
-  const showNotice = useCallback((msg: string, kind: '' | 'ok' | 'error' = '') => {
-    setNotice(msg);
-    setNoticeKind(kind);
-  }, []);
+  const showNotice = useCallback(
+    (msg: string, kind: '' | 'ok' | 'error' = '', code = '', needCredits: number | null = null) => {
+      setNotice(msg);
+      setNoticeKind(kind);
+      setNoticeCode(code);
+      setNoticeNeedCredits(needCredits);
+    },
+    [],
+  );
 
   const fetchJobsList = useCallback(async () => {
     try {
       const data = await listJobs(10);
-      setJobs(Array.isArray(data) ? data : []);
+      const list = Array.isArray(data) ? data : [];
+      let anyEnteredTerminal = false;
+      const nextMap = new Map<string, string>();
+      for (const item of list) {
+        nextMap.set(item.job_id, item.status);
+        const prevStatus = prevJobStatusesRef.current.get(item.job_id);
+        if (
+          prevStatus &&
+          ACTIVE_JOB_STATUSES.has(prevStatus) &&
+          TERMINAL_JOB_STATUSES.has(item.status)
+        ) {
+          anyEnteredTerminal = true;
+        }
+      }
+      prevJobStatusesRef.current = nextMap;
+      setJobs(list);
       setPollError('');
+      if (anyEnteredTerminal) {
+        void refreshAuth();
+      }
     } catch (e) {
       setPollError(`读取任务列表失败：${e instanceof Error ? e.message : '网络异常'}`);
     }
-  }, []);
+  }, [refreshAuth]);
 
   useEffect(() => {
     void fetchJobsList();
@@ -422,61 +602,80 @@ export function Studio() {
     [templates, templateId],
   );
 
-  const handleLookupMatches = useCallback(async (rawSteam: string) => {
-    const clean = rawSteam.trim();
-    const steam32 = Number(clean);
-    if (!clean || !Number.isInteger(steam32) || steam32 <= 0) {
-      setMatchesMsg('请输入有效的数字好友代码（Steam32 ID），例如 172287252。');
-      setMatchesError(true);
-      setMatchesLoaded(false);
-      return;
-    }
-
-    safeLocalStorageSet(STORAGE_STEAM_KEY, clean);
-    setCurrentQueriedSteam(clean);
-    setManualSteam((prev) => prev.trim() || clean);
-
-    setLookupLoading(true);
-    setShowEmptyActions(false);
-    setMatchesError(false);
-    setMatchesMsg('正在拉取近期 20 场常规战绩（天梯/普通/快速等）…');
-
-    try {
-      const res = await getRecentMatches(steam32);
-      setMatches(res.matches);
-      setMatchesLoaded(true);
-      trackEvent({
-        event_name: 'recent_lookup',
-        source: 'web',
-        meta: { match_count: res.matches.length },
-      });
-
-      if (res.matches.length === 0) {
-        if (res.historyUnavailable) {
-          const who = res.playerName ? `「${res.playerName}」` : String(steam32);
-          setMatchesMsg(
-            `已找到玩家 ${who}，但 OpenDota 暂未获取到公开对局记录。请在 Dota 2「设置 → 社交」开启“公开比赛数据”后点击刷新同步，或切换至「指定比赛 ID」直接生成。`,
-          );
-        } else {
-          setMatchesMsg(
-            '未查到近期对局：请确认好友代码正确并已开启“公开比赛数据”，或点击下方同步战绩重试。',
-          );
-        }
-        setShowEmptyActions(true);
-      } else {
-        setShowEmptyActions(false);
-        setMatchesMsg(`已加载最近 ${res.matches.length} 场对局，点一下即可出片`);
+  const handleLookupMatches = useCallback(
+    async (rawSteam: string) => {
+      const clean = rawSteam.trim();
+      const steam32 = Number(clean);
+      if (!clean || !Number.isInteger(steam32) || steam32 <= 0) {
+        setMatchesMsg('请输入有效的数字好友代码（Steam32 ID），例如 172287252。');
+        setMatchesError(true);
+        setMatchesLoaded(false);
+        return;
       }
-    } catch (e) {
-      setMatches([]);
-      setMatchesLoaded(false);
+
+      safeLocalStorageSet(STORAGE_STEAM_KEY, clean);
+      setCurrentQueriedSteam(clean);
+      setManualSteam((prev) => prev.trim() || clean);
+      setSelectedMatchId(null);
+      setSearchParams(
+        (prev) => {
+          const next = new URLSearchParams(prev);
+          next.set('steam32', clean);
+          return next;
+        },
+        { replace: true },
+      );
+
+      setLookupLoading(true);
       setShowEmptyActions(false);
-      setMatchesError(true);
-      setMatchesMsg(`查询战绩失败：${e instanceof Error ? e.message : '未知错误'}`);
-    } finally {
-      setLookupLoading(false);
-    }
-  }, []);
+      setMatchesError(false);
+      setPlayerName('');
+      setCacheStale(false);
+      setMatchesMsg('正在拉取近期 20 场常规战绩（天梯/普通/快速等）…');
+
+      try {
+        const res = await getRecentMatches(steam32);
+        setMatches(res.matches);
+        setPlayerName(res.playerName || '');
+        setCacheStale(Boolean(res.cacheStale));
+        setMatchesLoaded(true);
+        trackEvent({
+          event_name: 'recent_lookup',
+          source: 'web',
+          meta: { match_count: res.matches.length },
+        });
+
+        if (res.matches.length === 0) {
+          if (res.historyUnavailable) {
+            const who = res.playerName ? `「${res.playerName}」` : String(steam32);
+            setMatchesMsg(
+              `已找到玩家 ${who}，但 OpenDota 暂未获取到公开对局记录。请在 Dota 2「设置 → 社交」开启“公开比赛数据”后点击刷新同步，或切换至「指定比赛 ID」直接生成。`,
+            );
+          } else {
+            setMatchesMsg(
+              '未查到近期对局：请确认好友代码正确并已开启“公开比赛数据”，或点击下方同步战绩重试。',
+            );
+          }
+          setShowEmptyActions(true);
+        } else {
+          setShowEmptyActions(false);
+          const who = res.playerName ? `玩家「${res.playerName}」` : `玩家 #${steam32}`;
+          setMatchesMsg(`已加载 ${who} 最近 ${res.matches.length} 场对局，点一下即可出片`);
+        }
+      } catch (e) {
+        setMatches([]);
+        setPlayerName('');
+        setCacheStale(false);
+        setMatchesLoaded(false);
+        setShowEmptyActions(false);
+        setMatchesError(true);
+        setMatchesMsg(`查询战绩失败：${e instanceof Error ? e.message : '未知错误'}`);
+      } finally {
+        setLookupLoading(false);
+      }
+    },
+    [setSearchParams],
+  );
 
   useEffect(() => {
     if (autoLookupDoneRef.current) return;
@@ -521,23 +720,32 @@ export function Studio() {
         showNotice(
           `${prefix}自定义角标内容安全审核未通过：${detail}（请修改或清空自定义角标后重试）`,
           'error',
+          err.code,
         );
         return;
       }
       if (err.code === 'FEATURE_REQUIRES_LOGIN' || err.code === 'GUEST_QUOTA_EXCEEDED') {
-        showNotice(`${prefix}${err.message}（请登录后继续）`, 'error');
+        showNotice(`${prefix}${err.message}（请登录后继续）`, 'error', err.code);
         return;
       }
       if (err.code === 'INSUFFICIENT_CREDITS') {
+        const need =
+          err.requiredCredits != null && err.availableCredits != null
+            ? Math.max(1, err.requiredCredits - err.availableCredits)
+            : null;
         const detail =
           err.requiredCredits != null && err.availableCredits != null
             ? `（需 ${err.requiredCredits} 积分，当前可用 ${err.availableCredits} 积分）`
             : '';
-        showNotice(`${prefix}${err.message}${detail}`, 'error');
+        showNotice(`${prefix}${err.message}${detail}`, 'error', err.code, need);
         return;
       }
       if (err.code === 'SUBSCRIPTION_REQUIRED') {
-        showNotice(`${prefix}${err.message || '该功能为创作者月卡/季卡专属权益'}`, 'error');
+        showNotice(`${prefix}${err.message || '该功能为创作者月卡/季卡专属权益'}`, 'error', err.code);
+        return;
+      }
+      if (err.retryAfterSec && !err.message.includes(String(err.retryAfterSec))) {
+        showNotice(`${prefix}${err.message}（约 ${err.retryAfterSec} 秒后重试）`, 'error', err.code);
         return;
       }
     }
@@ -617,6 +825,7 @@ export function Studio() {
   };
 
   const handleOneClickMatch = async (matchId: number, steam32: number) => {
+    setSelectedMatchId(matchId);
     setSubmittingMatchId(matchId);
     setCustomTagWarning('');
     try {
@@ -637,6 +846,8 @@ export function Studio() {
       setPreviewTarget({ matchId, steam32Id });
       setPreviewLoading(true);
       setPreviewError('');
+      setPreviewStatus(null);
+      setPreviewSubmitError(null);
       if (!forceReparse) setPreviewData(null);
 
       try {
@@ -650,15 +861,38 @@ export function Studio() {
         if (e instanceof Error && e.name === 'AbortError') return;
         setPreviewError(e instanceof Error ? e.message : '预览解析失败');
       } finally {
-        if (!controller.signal.aborted) setPreviewLoading(false);
+        if (!controller.signal.aborted) {
+          setPreviewLoading(false);
+          setPreviewStatus(null);
+        }
       }
     },
     [],
   );
 
+  useEffect(() => {
+    if (!previewTarget || !previewLoading) return;
+    let disposed = false;
+    const poll = () => {
+      getPreviewStatus(previewTarget.matchId, previewTarget.steam32Id)
+        .then((st) => {
+          if (!disposed) setPreviewStatus(st);
+        })
+        .catch(() => {
+          // 轮询状态失败不影响主预览请求
+        });
+    };
+    const timer = window.setInterval(poll, 1200);
+    return () => {
+      disposed = true;
+      window.clearInterval(timer);
+    };
+  }, [previewTarget, previewLoading]);
+
   const handleSubmitFromPreview = async (selectedClips: CustomClipReq[]) => {
     if (!previewTarget) return;
     setPreviewSubmitting(true);
+    setPreviewSubmitError(null);
     setCustomTagWarning('');
     try {
       await submitSingleOrBatch({
@@ -668,14 +902,60 @@ export function Studio() {
         clipSource: 'preview',
       });
       setPreviewTarget(null);
+      setPreviewSubmitError(null);
     } catch (e) {
-      handleJobSubmitError('预览选片提交失败：', e);
+      if (e instanceof ApiError) {
+        if (e.code === 'CONTENT_UNSAFE') {
+          const detail = e.message || '自定义角标包含违规内容，请修改后重试';
+          setCustomTagWarning(detail);
+          setPreviewSubmitError({
+            code: e.code,
+            message: `自定义角标内容安全审核未通过：${detail}`,
+          });
+        } else if (e.code === 'INSUFFICIENT_CREDITS') {
+          const needCredits =
+            e.requiredCredits != null && e.availableCredits != null
+              ? Math.max(1, e.requiredCredits - e.availableCredits)
+              : undefined;
+          const detail =
+            e.requiredCredits != null && e.availableCredits != null
+              ? `（需 ${e.requiredCredits} 积分，当前可用 ${e.availableCredits} 积分）`
+              : '';
+          setPreviewSubmitError({
+            code: e.code,
+            message: `${e.message || '当前积分余额不足'}${detail}`,
+            needCredits,
+          });
+        } else if (e.code === 'FEATURE_REQUIRES_LOGIN' || e.code === 'GUEST_QUOTA_EXCEEDED') {
+          setPreviewSubmitError({
+            code: e.code,
+            message: e.message || '请登录后继续使用该功能',
+          });
+        } else if (e.code === 'SUBSCRIPTION_REQUIRED') {
+          setPreviewSubmitError({
+            code: e.code,
+            message: e.message || '该功能为创作者月卡/季卡专属权益',
+          });
+        } else {
+          setPreviewSubmitError({
+            code: e.code,
+            message: e.message || '预览选片提交失败',
+          });
+        }
+      } else {
+        setPreviewSubmitError({
+          message: `预览选片提交失败：${e instanceof Error ? e.message : '未知错误'}`,
+        });
+      }
     } finally {
       setPreviewSubmitting(false);
     }
   };
 
   const handleApplyPreset = (preset: CreatorPreset) => {
+    userModifiedDraftRef.current = true;
+    watermarkTouchedRef.current = true;
+    defaultPresetAppliedRef.current = true;
     const validIds = (preset.template_ids || []).filter((id) =>
       templates.some((t) => t.id === id),
     );
@@ -895,42 +1175,76 @@ export function Studio() {
 
   const handleReRenderJob = async (job: Job, targetTemplateId: string) => {
     setCustomTagWarning('');
+    const ro = job.render_options;
+    const res = await createJob({
+      match_id: job.match_id,
+      steam32_id: job.steam32_id,
+      template_id: targetTemplateId,
+      quality: ro?.quality || 'social',
+      bgm: typeof ro?.bgm === 'string' ? ro.bgm : '',
+      watermark: typeof ro?.watermark === 'boolean' ? ro.watermark : undefined,
+      custom_tag: ro?.custom_tag || undefined,
+      custom_clips: ro?.custom_clips && ro.custom_clips.length > 0 ? ro.custom_clips : undefined,
+      clip_source: ro?.clip_source || undefined,
+    });
+    const targetName = templates.find((t) => t.id === targetTemplateId)?.name || targetTemplateId;
+    if (res.reused) {
+      showNotice(`已复用该模板任务 ${res.job_id}（${statusText(res.status)}）`, '');
+    } else {
+      showNotice(`已提交换模板重剪：${targetName}`, 'ok');
+    }
+    await Promise.all([fetchJobsList(), refreshAuth()]);
+  };
+
+  const handleRetryRenderJob = async (job: Job) => {
+    setCustomTagWarning('');
     try {
       const ro = job.render_options;
       const res = await createJob({
         match_id: job.match_id,
         steam32_id: job.steam32_id,
-        template_id: targetTemplateId,
-        quality: ro?.quality || quality,
-        bgm: typeof ro?.bgm === 'string' ? ro.bgm : bgm,
-        watermark:
-          typeof ro?.watermark === 'boolean' ? ro.watermark : removeWatermark ? false : undefined,
-        custom_tag:
-          ro?.custom_tag || Array.from(customTag.trim()).slice(0, 32).join('') || undefined,
-        custom_clips:
-          ro?.custom_clips && ro.custom_clips.length > 0 ? ro.custom_clips : undefined,
+        template_id: job.template_id,
+        force: true,
+        quality: ro?.quality || 'social',
+        bgm: typeof ro?.bgm === 'string' ? ro.bgm : '',
+        watermark: typeof ro?.watermark === 'boolean' ? ro.watermark : undefined,
+        custom_tag: ro?.custom_tag || undefined,
+        custom_clips: ro?.custom_clips && ro.custom_clips.length > 0 ? ro.custom_clips : undefined,
+        clip_source: ro?.clip_source || undefined,
       });
-      const targetName = templates.find((t) => t.id === targetTemplateId)?.name || targetTemplateId;
-      if (res.reused) {
-        showNotice(`已复用该模板任务 ${res.job_id}（${statusText(res.status)}）`, '');
-      } else {
-        showNotice(`已提交换模板重剪：${targetName}`, 'ok');
-      }
+      showNotice(`已提交重新渲染任务 ${res.job_id}`, 'ok');
       await Promise.all([fetchJobsList(), refreshAuth()]);
     } catch (e) {
-      handleJobSubmitError('换模板重剪失败：', e);
+      handleJobSubmitError('重新渲染提交失败：', e);
     }
   };
 
-  const isGuestLocked = auth.auth_enabled && !auth.authenticated;
+  const isGuestLocked = authStatus === 'ready' && auth.auth_enabled && !auth.authenticated;
   const secondaryOptions = useMemo(
     () => templates.filter((t) => t.id !== templateId),
     [templates, templateId],
   );
+  const secondaryTemplate = useMemo(
+    () =>
+      secondaryOptions.find((t) => t.id === secondaryTemplateId) || secondaryOptions[0] || null,
+    [secondaryOptions, secondaryTemplateId],
+  );
+  const isCrossAspectDual = Boolean(
+    secondaryTemplate && secondaryTemplate.aspect !== selectedTemplate.aspect,
+  );
+  const dualModeLabel = isCrossAspectDual
+    ? '横竖屏双出联剪（16:9 + 9:16）'
+    : '双模板联剪（同比例双风格）';
   const activeCount = useMemo(
     () => jobs.filter((j) => ACTIVE_JOB_STATUSES.has(j.status)).length,
     [jobs],
   );
+  const primaryExtraCredits = getTemplateExtraCredits(selectedTemplate);
+  const secondaryExtraCredits = getTemplateExtraCredits(secondaryTemplate || undefined);
+  const previewModeSummary =
+    activeTemplateIds.length >= 2 && secondaryTemplate
+      ? `当前模式：${isCrossAspectDual ? '横竖屏双出' : '双模板联剪'}（${selectedTemplate.name} + ${secondaryTemplate.name}）`
+      : `当前模式：单模板出片（${selectedTemplate.name}）`;
 
   return (
     <div className="dm-shell-bg">
@@ -982,9 +1296,40 @@ export function Studio() {
             data-testid="notice-bar"
           >
             <span>{notice}</span>
-            <button type="button" className="dm-btn secondary sm" onClick={() => setNotice('')}>
-              关闭
-            </button>
+            <div className="flex shrink-0 items-center gap-2">
+              {(noticeCode === 'INSUFFICIENT_CREDITS' ||
+                noticeCode === 'SUBSCRIPTION_REQUIRED') && (
+                <Link
+                  to={buildBillingHref({ from: 'studio', need: noticeNeedCredits })}
+                  className="btn gold sm"
+                  data-testid="notice-topup-cta"
+                >
+                  去充值
+                </Link>
+              )}
+              {(noticeCode === 'FEATURE_REQUIRES_LOGIN' ||
+                noticeCode === 'GUEST_QUOTA_EXCEEDED') && (
+                <button
+                  type="button"
+                  className="dm-btn sm"
+                  data-testid="notice-login-cta"
+                  onClick={() => openAuthModal('login')}
+                >
+                  立即登录
+                </button>
+              )}
+              <button
+                type="button"
+                className="dm-btn secondary sm"
+                onClick={() => {
+                  setNotice('');
+                  setNoticeCode('');
+                  setNoticeNeedCredits(null);
+                }}
+              >
+                关闭
+              </button>
+            </div>
           </div>
         )}
 
@@ -1161,7 +1506,12 @@ export function Studio() {
                 <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
                   <span className="text-xs text-white/55">
                     自定义片段时间段（可选，1–4 条，单段 ≤ 120 秒；留空则自动识别高光
-                    {isGuestLocked ? ' · 需登录' : ''}）
+                    {isGuestLocked
+                      ? ' · 需登录'
+                      : !isVipOrAdmin && pricing?.custom_clips_credits
+                        ? ` · +${pricing.custom_clips_credits} 积分`
+                        : ''}
+                    ）
                   </span>
                   <button
                     type="button"
@@ -1216,16 +1566,9 @@ export function Studio() {
               </div>
 
               <div className="flex flex-wrap items-center justify-between gap-3">
-                <label className="check text-xs" htmlFor="force">
-                  <input
-                    id="force"
-                    name="force"
-                    type="checkbox"
-                    checked={force}
-                    onChange={(e) => setForce(e.target.checked)}
-                  />
-                  <span>强制重录（忽略已缓存的同参数任务与母带）</span>
-                </label>
+                <span className="text-[11px] text-white/45">
+                  如需忽略缓存重录，可在右侧「高级选项」开启强制重录
+                </span>
                 <div className="flex gap-2">
                   <button
                     type="button"
@@ -1323,6 +1666,116 @@ export function Studio() {
           </section>
         )}
 
+        {/* 移动端顶部制片参数摘要与快捷折叠/跳转（避免翻过 20 条战绩才看到参数配置） */}
+        <section
+          className="mb-5 rounded-2xl border border-white/10 bg-[#0d1018]/95 p-3.5 lg:hidden"
+          data-testid="mobile-render-summary"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="min-w-0 flex-1">
+              <div className="flex flex-wrap items-center gap-1.5 text-xs font-bold text-white">
+                <SlidersHorizontal className="h-3.5 w-3.5 text-[#f0b849]" />
+                <span className="truncate">{selectedTemplate.name}</span>
+                {dualExport && secondaryTemplate && (
+                  <span className="pill purple !px-1.5 !py-0 !text-[10px]">
+                    {isCrossAspectDual ? '横竖双出' : '双模板联剪'}
+                  </span>
+                )}
+              </div>
+              <div className="mt-1 flex flex-wrap items-center gap-2 text-[11px] text-white/55">
+                <span>{QUALITY_TEXT[quality] || quality}</span>
+                <span>·</span>
+                <span>BGM: {BGM_TEXT[bgm] || bgm || '跟随模板'}</span>
+                {authStatus === 'ready' && auth.auth_enabled && (
+                  <>
+                    <span>·</span>
+                    <span className="text-[#f0b849] dm-tnum">
+                      {activeTemplateIds.length >= 2
+                        ? batchEstimate
+                          ? `预计 ${batchEstimate.total_cost_credits} 积分`
+                          : '核算中…'
+                        : estimate
+                          ? estimate.plan_used === 'admin' || estimate.unlimited_credits
+                            ? '0 积分'
+                            : estimate.billing_mode === 'sub_quota'
+                              ? '月卡免扣'
+                              : `预计 ${estimate.cost_credits} 积分`
+                          : '核算中…'}
+                    </span>
+                  </>
+                )}
+              </div>
+            </div>
+            <div className="flex shrink-0 items-center gap-1.5">
+              <button
+                type="button"
+                className="dm-btn secondary sm"
+                onClick={() => setMobileQuickConfigOpen((v) => !v)}
+              >
+                {mobileQuickConfigOpen ? (
+                  <>
+                    收起
+                    <ChevronUp className="h-3 w-3" />
+                  </>
+                ) : (
+                  <>
+                    快捷设置
+                    <ChevronDown className="h-3 w-3" />
+                  </>
+                )}
+              </button>
+              <button
+                type="button"
+                className="dm-btn secondary sm"
+                onClick={() => {
+                  document
+                    .getElementById('studio-render-panel')
+                    ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                }}
+              >
+                全部参数
+              </button>
+            </div>
+          </div>
+
+          {mobileQuickConfigOpen && (
+            <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-white/10 pt-3">
+              <button
+                type="button"
+                className="dm-btn secondary sm"
+                onClick={() => {
+                  setTemplatePickerTarget('primary');
+                  setTemplatePreviewId(undefined);
+                  setTemplatePickerOpen(true);
+                }}
+              >
+                切换模板
+              </button>
+              <button
+                type="button"
+                className="dm-btn secondary sm"
+                disabled={templates.length < 2}
+                onClick={() => {
+                  userModifiedDraftRef.current = true;
+                  setDualExport((v) => !v);
+                }}
+              >
+                {dualExport ? '关闭双出' : '开启双出'}
+              </button>
+              <button
+                type="button"
+                className="dm-btn secondary sm"
+                onClick={() => {
+                  userModifiedDraftRef.current = true;
+                  setQuality((q) => (q === 'high' ? 'social' : 'high'));
+                }}
+              >
+                画质：{quality === 'high' ? '1080p60 原画' : '社交版'}
+              </button>
+            </div>
+          )}
+        </section>
+
         {/* ==================== STEP 2 & 3: 黄金双栏核心创作区 ==================== */}
         <div className="grid grid-cols-1 items-start gap-6 lg:grid-cols-[minmax(0,1.35fr)_390px]">
           {/* 左栏：选对局 + 最近成片 */}
@@ -1330,15 +1783,40 @@ export function Studio() {
             {/* 战绩列表 / 新手引导空态 */}
             {matchesLoaded && matches.length > 0 ? (
               <section>
-                <div className="mb-3 flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-2">
+                <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
                     <span className="inline-flex h-5 w-5 items-center justify-center rounded-md bg-[#30d18d]/18 text-[11px] font-black text-[#30d18d]">
                       2
                     </span>
                     <h2 className="m-0 text-base font-extrabold text-white">选择一场对局出片</h2>
+                    {playerName && (
+                      <span className="pill info" data-testid="player-name-badge">
+                        玩家：{playerName}
+                      </span>
+                    )}
                     <span className="pill neutral">最近 {matches.length} 场</span>
+                    {cacheStale && (
+                      <span
+                        className="pill warn"
+                        data-testid="cache-stale-badge"
+                        title="当前展示的是本地缓存战绩，可点击右侧按钮向 OpenDota 触发同步"
+                      >
+                        缓存数据 · 建议同步
+                      </span>
+                    )}
                   </div>
-                  <span className="text-[11px] text-white/45">免费预览选片 · 或直接一键生成</span>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      className="dm-btn secondary sm"
+                      disabled={refreshingPlayer}
+                      data-testid="refresh-opendota-btn"
+                      onClick={() => void handleRefreshPlayer()}
+                    >
+                      <RefreshCw className={cn('h-3 w-3', refreshingPlayer && 'animate-spin')} />
+                      {refreshingPlayer ? '同步中…' : '刷新 OpenDota 同步'}
+                    </button>
+                  </div>
                 </div>
 
                 <div className="max-h-[480px] space-y-2 overflow-y-auto pr-1">
@@ -1346,11 +1824,22 @@ export function Studio() {
                     const hName = m.hero_cn?.trim() ? m.hero_cn.trim() : `英雄 #${m.hero_id}`;
                     const modeName = formatMatchMode(m.game_mode, m.lobby_type);
                     const isSubmitting = submittingMatchId === m.match_id;
+                    const isSelectedMatch = selectedMatchId === m.match_id;
                     const matchSteam = Number(currentQueriedSteam || steamQuery);
                     return (
                       <div
                         key={m.match_id}
-                        className="relative flex flex-wrap items-center justify-between gap-3 overflow-hidden rounded-xl border border-white/[0.08] bg-[#0c0e15] py-3 pl-4 pr-3.5 transition hover:border-white/20 hover:bg-[#121520]"
+                        tabIndex={0}
+                        data-match-id={m.match_id}
+                        data-selected={isSelectedMatch ? 'true' : 'false'}
+                        onClick={() => setSelectedMatchId(m.match_id)}
+                        onFocus={() => setSelectedMatchId(m.match_id)}
+                        className={cn(
+                          'relative flex flex-wrap items-center justify-between gap-3 overflow-hidden rounded-xl border py-3 pl-4 pr-3.5 transition cursor-pointer outline-none',
+                          isSelectedMatch
+                            ? 'border-[#f0b849]/55 bg-[#151826] shadow-[0_0_0_1px_rgba(240,184,73,0.28)]'
+                            : 'border-white/[0.08] bg-[#0c0e15] hover:border-white/20 hover:bg-[#121520]',
+                        )}
                       >
                         <span
                           className={cn(
@@ -1367,6 +1856,11 @@ export function Studio() {
                               <span className={`pill ${m.win ? 'win' : 'loss'}`}>
                                 {m.win ? '胜' : '负'}
                               </span>
+                              {isSelectedMatch && (
+                                <span className="pill gold !px-1.5 !py-0 !text-[10px]">
+                                  已选定 · 估价已联动
+                                </span>
+                              )}
                               {m.lobby_type === 7 && <span className="pill neutral">天梯</span>}
                               {m.game_mode === 23 && <span className="pill neutral">快速</span>}
                               {m.lobby_type === 9 && <span className="pill neutral">勇士联赛</span>}
@@ -1408,7 +1902,11 @@ export function Studio() {
                                 ? '回放可能已过期'
                                 : '0 积分免费解析并勾选高光片段'
                             }
-                            onClick={() => void openHighlightPreview(m.match_id, matchSteam)}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setSelectedMatchId(m.match_id);
+                              void openHighlightPreview(m.match_id, matchSteam);
+                            }}
                           >
                             预览高光
                           </button>
@@ -1416,7 +1914,10 @@ export function Studio() {
                             type="button"
                             className={cn('dm-btn sm', m.replay_expired && 'secondary')}
                             disabled={isSubmitting}
-                            onClick={() => void handleOneClickMatch(m.match_id, matchSteam)}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              void handleOneClickMatch(m.match_id, matchSteam);
+                            }}
                           >
                             {isSubmitting
                               ? '提交中…'
@@ -1481,6 +1982,7 @@ export function Studio() {
                       onDelete={handleDeleteJob}
                       onCancel={handleCancelJob}
                       onOpenReRender={(item) => setReRenderJob(item)}
+                      onRetryRender={handleRetryRenderJob}
                       onOpenPublishKit={(item) => setPublishKitJob(item)}
                       onNotify={showNotice}
                     />
@@ -1490,9 +1992,10 @@ export function Studio() {
             </section>
           </div>
 
-          {/* 右栏：极简制片控制面板（桌面端吸顶） */}
+          {/* 右栏：极简制片控制面板（桌面端吸顶且可独立滚动防裁切 CostPreviewBar） */}
           <aside
-            className="card !mb-0 min-w-0 space-y-4 lg:sticky lg:top-20"
+            id="studio-render-panel"
+            className="card !mb-0 min-w-0 space-y-4 lg:sticky lg:top-20 lg:max-h-[calc(100vh-5.5rem)] lg:overflow-y-auto"
             aria-label="全局渲染设置"
           >
             <div className="flex items-center justify-between gap-2">
@@ -1527,7 +2030,10 @@ export function Studio() {
                 id="template"
                 name="template_id"
                 value={templateId}
-                onChange={(e) => setTemplateId(e.target.value)}
+                onChange={(e) => {
+                  userModifiedDraftRef.current = true;
+                  setTemplateId(e.target.value);
+                }}
                 className="sr-only"
               >
                 {templates.map((t) => (
@@ -1582,8 +2088,8 @@ export function Studio() {
                       {selectedTemplate.name}
                     </span>
                     {premiumTemplateIds.includes(selectedTemplate.id) && (
-                      <span className="rounded bg-[#f0b849]/20 px-1.5 py-0.5 text-[9px] font-extrabold text-[#f0b849]">
-                        PRO
+                      <span className="shrink-0 rounded bg-[#f0b849]/20 px-1.5 py-0.5 text-[9px] font-extrabold text-[#f0b849]">
+                        PRO{primaryExtraCredits > 0 ? ` +${primaryExtraCredits}积分` : ''}
                       </span>
                     )}
                   </div>
@@ -1623,9 +2129,17 @@ export function Studio() {
             </div>
 
             {/* 2. 背景音乐 BGM（支持实时音频试听） */}
-            <BgmPicker value={bgm} selectedTemplateId={templateId} onChange={setBgm} />
+            <BgmPicker
+              value={bgm}
+              selectedTemplateId={templateId}
+              defaultBgm={selectedTemplate.default_bgm}
+              onChange={(nextBgm) => {
+                userModifiedDraftRef.current = true;
+                setBgm(nextBgm);
+              }}
+            />
 
-            {/* 3. 核心竞争力：横竖屏双出开关 */}
+            {/* 3. 核心竞争力：横竖屏双出 / 双模板联剪开关 */}
             <div className="rounded-xl border border-[#a78bfa]/25 bg-[#121020]/70 p-3">
               <label className="check text-xs" htmlFor="dual-export">
                 <input
@@ -1633,12 +2147,15 @@ export function Studio() {
                   type="checkbox"
                   disabled={templates.length < 2}
                   checked={dualExport}
-                  onChange={(e) => setDualExport(e.target.checked)}
+                  onChange={(e) => {
+                    userModifiedDraftRef.current = true;
+                    setDualExport(e.target.checked);
+                  }}
                 />
                 <span className="flex flex-col">
                   <span className="inline-flex items-center gap-1 font-bold text-white">
                     <Layers className="h-3.5 w-3.5 text-[#a78bfa]" />
-                    横竖屏双出联剪（16:9 + 9:16）
+                    {dualModeLabel}
                   </span>
                   <span className="text-[10px] text-white/55">
                     一次录制双端交付，第二套自动享 3 折母带价
@@ -1647,27 +2164,80 @@ export function Studio() {
               </label>
 
               {dualExport && secondaryOptions.length > 0 && (
-                <div className="mt-2.5 border-t border-white/10 pt-2.5" data-testid="dual-export-panel">
-                  <label htmlFor="secondary-template">副模板（双出第二套）</label>
+                <div className="mt-2.5 space-y-2 border-t border-white/10 pt-2.5" data-testid="dual-export-panel">
+                  <div className="flex items-center justify-between gap-2">
+                    <label htmlFor="secondary-template" className="!mb-0">
+                      副模板（双出第二套）
+                    </label>
+                    <button
+                      type="button"
+                      data-testid="open-secondary-template-picker"
+                      onClick={() => {
+                        setTemplatePickerTarget('secondary');
+                        setTemplatePreviewId(undefined);
+                        setTemplatePickerOpen(true);
+                      }}
+                      className="inline-flex items-center gap-1 border-0 bg-transparent p-0 text-xs font-semibold text-[#a78bfa] hover:text-white cursor-pointer"
+                    >
+                      <ArrowRightLeft className="h-3 w-3" />
+                      选副模板
+                    </button>
+                  </div>
+
+                  {secondaryTemplate && (
+                    <button
+                      type="button"
+                      data-testid="secondary-template-card"
+                      onClick={() => {
+                        setTemplatePickerTarget('secondary');
+                        setTemplatePreviewId(undefined);
+                        setTemplatePickerOpen(true);
+                      }}
+                      className="flex w-full items-center gap-2.5 rounded-lg border border-white/10 bg-[#08090e] p-2 text-left transition hover:border-[#a78bfa]/50 cursor-pointer"
+                    >
+                      <span className="shrink-0 rounded bg-[#a78bfa]/20 px-1.5 py-0.5 text-[10px] font-bold text-[#c4b5fd]">
+                        {secondaryTemplate.aspect}
+                      </span>
+                      <span className="min-w-0 flex-1 truncate text-xs font-semibold text-white">
+                        {secondaryTemplate.name}
+                      </span>
+                      {premiumTemplateIds.includes(secondaryTemplate.id) && (
+                        <span className="shrink-0 rounded bg-[#f0b849]/20 px-1.5 py-0.5 text-[9px] font-extrabold text-[#f0b849]">
+                          PRO{secondaryExtraCredits > 0 ? ` +${secondaryExtraCredits}积分` : ''}
+                        </span>
+                      )}
+                    </button>
+                  )}
+
                   <select
                     id="secondary-template"
                     aria-label="副模板（双出）"
                     value={secondaryTemplateId}
-                    onChange={(e) => setSecondaryTemplateId(e.target.value)}
+                    onChange={(e) => {
+                      userModifiedDraftRef.current = true;
+                      setSecondaryTemplateId(e.target.value);
+                    }}
                     className="!py-1.5 text-xs"
                   >
-                    {secondaryOptions.map((t) => (
-                      <option key={t.id} value={t.id}>
-                        {templateOptionLabel(t)}
-                        {premiumTemplateIds.includes(t.id) ? ' [高级]' : ''}
-                      </option>
-                    ))}
+                    {secondaryOptions.map((t) => {
+                      const extra = getTemplateExtraCredits(t);
+                      return (
+                        <option key={t.id} value={t.id}>
+                          {templateOptionLabel(t)}
+                          {premiumTemplateIds.includes(t.id)
+                            ? extra > 0
+                              ? ` [PRO +${extra}积分]`
+                              : ' [高级]'
+                            : ''}
+                        </option>
+                      );
+                    })}
                   </select>
                 </div>
               )}
             </div>
 
-            {/* 4. 清晰收口的进阶选项（画质 / 水印 / 角标 / 预设） */}
+            {/* 4. 清晰收口的进阶选项（画质 / 水印 / 角标 / 预设 / 高级选项） */}
             <div className="space-y-3 rounded-xl border border-white/[0.08] bg-[#08090e] p-3">
               <div className="grid grid-cols-1 gap-2.5">
                 <div>
@@ -1676,19 +2246,33 @@ export function Studio() {
                     id="quality"
                     name="quality"
                     value={quality}
-                    onChange={(e) => setQuality(e.target.value as 'social' | 'high')}
+                    onChange={(e) => {
+                      userModifiedDraftRef.current = true;
+                      setQuality(e.target.value as 'social' | 'high');
+                    }}
                     className="!py-1.5 text-xs"
                   >
                     <option value="social">社交分享版（微信秒发推荐）</option>
                     <option value="high">
-                      1080p60 原画版{isGuestLocked ? '（需登录）' : ''}
+                      1080p60 原画版
+                      {isGuestLocked
+                        ? '（需登录）'
+                        : !isVipOrAdmin && pricing?.quality_high_credits
+                          ? `（+${pricing.quality_high_credits} 积分）`
+                          : ''}
                     </option>
                   </select>
                 </div>
 
                 <div>
                   <label htmlFor="custom-tag">
-                    主播自定义角标（可选{isGuestLocked ? ' · 需登录' : ''}）
+                    主播自定义角标（可选
+                    {isGuestLocked
+                      ? ' · 需登录'
+                      : !isVipOrAdmin && pricing?.custom_tag_credits
+                        ? ` · +${pricing.custom_tag_credits} 积分`
+                        : ''}
+                    ）
                   </label>
                   <input
                     id="custom-tag"
@@ -1697,6 +2281,7 @@ export function Studio() {
                     aria-invalid={Boolean(customTagWarning)}
                     value={customTag}
                     onChange={(e) => {
+                      userModifiedDraftRef.current = true;
                       setCustomTag(e.target.value);
                       if (customTagWarning) setCustomTagWarning('');
                     }}
@@ -1715,18 +2300,54 @@ export function Studio() {
                     id="no-watermark"
                     type="checkbox"
                     checked={removeWatermark}
-                    onChange={(e) => setRemoveWatermark(e.target.checked)}
+                    onChange={(e) => {
+                      userModifiedDraftRef.current = true;
+                      watermarkTouchedRef.current = true;
+                      setRemoveWatermark(e.target.checked);
+                    }}
                   />
                   <span>
                     去除品牌水印
                     {isGuestLocked
                       ? '（登录后解锁）'
-                      : auth.subscription?.status === 'active'
-                        ? '（会员默认无水印）'
-                        : ''}
+                      : isVipOrAdmin
+                        ? '（会员默认免费无水印）'
+                        : pricing?.no_watermark_credits
+                          ? `（+${pricing.no_watermark_credits} 积分）`
+                          : ''}
                   </span>
                 </label>
               </div>
+
+              {/* 全局高级选项折叠区（force 覆盖全部选局模式） */}
+              <details
+                className="border-t border-white/[0.08] pt-2.5"
+                data-testid="global-advanced-options"
+              >
+                <summary className="cursor-pointer select-none text-[11px] font-semibold text-white/65 hover:text-white">
+                  高级选项{force ? '（已开启强制重录）' : ''}
+                </summary>
+                <div className="mt-2 space-y-2">
+                  <label className="check text-xs" htmlFor="force">
+                    <input
+                      id="force"
+                      name="force"
+                      type="checkbox"
+                      checked={force}
+                      onChange={(e) => setForce(e.target.checked)}
+                    />
+                    <span>强制重录（忽略已缓存的同参数任务与母带）</span>
+                  </label>
+                  {force && (
+                    <div
+                      className="rounded-lg border border-[#f0b849]/35 bg-[#f0b849]/10 px-2.5 py-1.5 text-[11px] text-[#f6d383]"
+                      data-testid="force-warning-hint"
+                    >
+                      已开启强制重录：将跳过同参数缓存与母带复用，按全新录制任务重新计费并执行。
+                    </div>
+                  )}
+                </div>
+              </details>
 
               {/* 创作者预设 */}
               {canAccessPersonalCreatorApis && (
@@ -1817,15 +2438,21 @@ export function Studio() {
                 data-testid="batch-cost-preview-bar"
               >
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className="pill purple">横竖屏双出 · 2 套模板</span>
-                  {auth.auth_enabled && batchEstimate && (
+                  <span className="pill purple">
+                    {isCrossAspectDual ? '横竖屏双出 · 2 套模板' : '双模板联剪 · 2 套模板'}
+                  </span>
+                  {authStatus === 'ready' && auth.auth_enabled && batchEstimate && (
                     <span className="text-[11px] text-white/60 dm-tnum">
                       当前可用 {batchEstimate.available_credits} 积分
                     </span>
                   )}
                 </div>
 
-                {estimateLoading && !batchEstimate ? (
+                {authStatus === 'loading' ? (
+                  <div className="mt-2 text-xs text-white/60">正在同步账号状态与计费模式…</div>
+                ) : authStatus === 'error' ? (
+                  <div className="mt-2 text-xs text-[#ffb3b1]">账号服务连接异常，请点击顶部横幅重试。</div>
+                ) : estimateLoading && !batchEstimate ? (
                   <div className="mt-2 text-xs text-white/60">正在计算双出批量预估…</div>
                 ) : batchEstimate ? (
                   <>
@@ -1863,6 +2490,11 @@ export function Studio() {
                       </div>
                     )}
 
+                    <QueueEstimateStrip
+                      queueEstimate={batchEstimate.queue_estimate}
+                      showVipUpsell={!auth.subscription && auth.user?.role !== 'admin'}
+                    />
+
                     {!batchEstimate.allowed && (
                       <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 border-t border-white/10 pt-2">
                         <span className="text-xs text-[#ff9390]">
@@ -1879,7 +2511,17 @@ export function Studio() {
                           </button>
                         )}
                         {batchEstimate.denial_code === 'INSUFFICIENT_CREDITS' && (
-                          <Link to="/billing" className="btn gold sm">
+                          <Link
+                            to={buildBillingHref({
+                              from: 'studio',
+                              need:
+                                batchEstimate.total_cost_credits > batchEstimate.available_credits
+                                  ? batchEstimate.total_cost_credits -
+                                    batchEstimate.available_credits
+                                  : undefined,
+                            })}
+                            className="btn gold sm"
+                          >
                             前往充值 / 开月卡
                           </Link>
                         )}
@@ -1893,6 +2535,7 @@ export function Studio() {
             ) : (
               <CostPreviewBar
                 authEnabled={auth.auth_enabled}
+                authStatus={authStatus}
                 decision={estimate}
                 loading={estimateLoading}
                 error={estimateError}
@@ -1909,7 +2552,19 @@ export function Studio() {
           selectedId={templatePickerTarget === 'secondary' ? secondaryTemplateId : templateId}
           premiumTemplateIds={premiumTemplateIds}
           initialPreviewId={templatePreviewId}
+          preferredAspect={
+            templatePickerTarget === 'secondary'
+              ? selectedTemplate.aspect === '16:9'
+                ? '9:16'
+                : selectedTemplate.aspect === '9:16'
+                  ? '16:9'
+                  : undefined
+              : undefined
+          }
+          defaultPremiumCredits={pricing?.premium_template_credits ?? 0}
+          title={templatePickerTarget === 'secondary' ? '选择双出副模板' : '选择视频包装模板'}
           onSelect={(tid) => {
+            userModifiedDraftRef.current = true;
             if (templatePickerTarget === 'secondary') {
               setSecondaryTemplateId(tid);
               const tpl = templates.find((x) => x.id === tid);
@@ -1929,13 +2584,17 @@ export function Studio() {
           matchId={previewTarget?.matchId || 0}
           steam32Id={previewTarget?.steam32Id || 0}
           preview={previewData}
+          previewStatus={previewStatus}
           loading={previewLoading}
           error={previewError}
+          submitError={previewSubmitError}
           dualExport={activeTemplateIds.length >= 2}
+          modeSummary={previewModeSummary}
           submitting={previewSubmitting}
           onClose={() => {
             previewAbortRef.current?.abort();
             setPreviewTarget(null);
+            setPreviewSubmitError(null);
           }}
           onRefresh={() => {
             if (previewTarget) {
@@ -1943,6 +2602,13 @@ export function Studio() {
             }
           }}
           onSubmitSelected={handleSubmitFromPreview}
+          onClearSubmitError={() => setPreviewSubmitError(null)}
+          onOpenLogin={() => {
+            previewAbortRef.current?.abort();
+            setPreviewTarget(null);
+            setPreviewSubmitError(null);
+            openAuthModal('login');
+          }}
           onManualFallback={() => {
             if (previewTarget) {
               setManualMatch(String(previewTarget.matchId));

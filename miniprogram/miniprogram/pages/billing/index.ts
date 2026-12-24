@@ -3,26 +3,41 @@ import type {
   AuthMeResponse,
   LedgerEntry,
   Order,
+  PricingSummary,
   ReferralInfoResponse,
   SKU,
   Subscription,
+  User,
+  WatchStatusResponse,
 } from '../../types/api';
 import {
+  cancelOrder,
+  checkWatchNow,
   getBillingBalance,
   getBillingLedger,
   getBillingPlans,
+  getOrder,
+  getWatchConfig,
   listOrders,
+  updateWatchConfig,
 } from '../../services/api';
 import {
+  bindMiniprogramToCurrentAccount,
   bindReferral,
   devLogin,
   ensureLogin,
   getPendingRefCode,
   getReferralInfo,
+  loginWithEmail,
+  logout,
 } from '../../services/auth';
+import { ApiError } from '../../services/request';
+import { isPlaceholderApiBaseUrl } from '../../services/config';
 import {
+  fmtDateTimeValue,
   fmtISOTime,
   fmtYuan,
+  formatLedgerEntry,
   ledgerKindText,
   orderStatusText,
   planNameText,
@@ -34,8 +49,17 @@ interface PlanViewItem extends SKU {
   priceText: string;
 }
 
+interface PricingItem {
+  label: string;
+  value: string;
+}
+
 interface LedgerViewItem extends LedgerEntry {
   kindLabel: string;
+  displayTitle: string;
+  deltaText: string;
+  deltaTone: 'ok' | 'bad' | 'warn' | 'muted';
+  balanceSummary: string;
   createdLabel: string;
 }
 
@@ -43,14 +67,92 @@ interface OrderViewItem extends Order {
   amountText: string;
   statusLabel: string;
   createdLabel: string;
+  isPending: boolean;
+}
+
+const WATCH_MIN_KILLS_MIN = 5;
+const WATCH_MIN_KILLS_MAX = 30;
+const WATCH_QUICK_KILLS = [8, 10, 12, 15];
+
+function clampMinKills(val: number): number {
+  const n = Math.round(Number(val) || 10);
+  return Math.max(WATCH_MIN_KILLS_MIN, Math.min(WATCH_MIN_KILLS_MAX, n));
+}
+
+function buildPricingItems(pricing?: PricingSummary | null): PricingItem[] {
+  if (!pricing || typeof pricing.base_render_credits !== 'number') {
+    return [];
+  }
+  const items: PricingItem[] = [
+    { label: '基础高光出片', value: `${pricing.base_render_credits} 积分/次` },
+    { label: '同局母带复用', value: `${pricing.master_reuse_credits} 积分/次` },
+  ];
+  if (typeof pricing.premium_template_credits === 'number') {
+    items.push({ label: '精品模板加价', value: `+${pricing.premium_template_credits} 积分` });
+  }
+  if (typeof pricing.quality_high_credits === 'number') {
+    items.push({ label: '1080p60 原画', value: `+${pricing.quality_high_credits} 积分` });
+  }
+  if (typeof pricing.no_watermark_credits === 'number') {
+    items.push({ label: '去除官方水印', value: `+${pricing.no_watermark_credits} 积分` });
+  }
+  if (typeof pricing.custom_tag_credits === 'number') {
+    items.push({ label: '自定义角标', value: `+${pricing.custom_tag_credits} 积分` });
+  }
+  if (typeof pricing.custom_clips_credits === 'number') {
+    items.push({ label: '手动/自定义选片', value: `+${pricing.custom_clips_credits} 积分` });
+  }
+  return items;
+}
+
+function resolveWatchDisabledState(params: {
+  watcherServiceEnabled: boolean;
+  eligible: boolean;
+  boundSteam32: number;
+}): { reason: string; action: '' | 'bind_steam' | 'upgrade' } {
+  if (!params.watcherServiceEnabled) {
+    return {
+      reason: '当前服务未开启赛后自动监测，开关与立即检测暂不可用，请联系管理员开启。',
+      action: '',
+    };
+  }
+  if (!params.eligible) {
+    return {
+      reason: '赛后高光自动监测为创作者月卡/季卡专属权益，开通会员后即可开启。',
+      action: 'upgrade',
+    };
+  }
+  if (params.boundSteam32 <= 0) {
+    return {
+      reason: '请先前往工作台查询并绑定 Dota 2 Steam32 ID，绑定后即可开启自动监测。',
+      action: 'bind_steam',
+    };
+  }
+  return { reason: '', action: '' };
 }
 
 Page({
   data: {
+    authEnabled: true,
     authenticated: false,
+    isBanned: false,
     canDevLoginFallback: false,
+    wechatMpEnabled: false,
+    emailAuthEnabled: true,
     paymentProvider: 'sandbox',
     loggingIn: false,
+    loadingPlans: false,
+    loadError: '',
+
+    user: null as User | null,
+    isAdmin: false,
+    unlimitedCredits: false,
+    emailFormExpanded: false,
+    emailInput: '',
+    passwordInput: '',
+    emailSubmitting: false,
+    bindingWechat: false,
+    loggingOut: false,
 
     balance: 0,
     frozen: 0,
@@ -59,7 +161,27 @@ Page({
     subExpiresText: '',
 
     plans: [] as PlanViewItem[],
+    pricing: null as PricingSummary | null,
+    pricingItems: [] as PricingItem[],
     payingSku: '',
+
+    // Phase 3 / Phase 4: Watcher 赛后高光自动监测配置
+    watchConfigured: false,
+    watchEnabled: false,
+    watchSavedEnabled: false,
+    watchMinKills: 10,
+    watchQuickKills: WATCH_QUICK_KILLS,
+    watchEligible: false,
+    watcherServiceEnabled: true,
+    watchBoundSteam32: 0,
+    watchUnreadCount: 0,
+    watchLastCheckedLabel: '',
+    watchDisabledReason: '',
+    watchDisabledAction: '' as '' | 'bind_steam' | 'upgrade',
+    watchSaving: false,
+    watchChecking: false,
+    watchError: '',
+    watchCheckResultText: '',
 
     referral: null as ReferralInfoResponse | null,
     bindRefInput: '',
@@ -68,16 +190,22 @@ Page({
     historyTab: 'ledger' as 'ledger' | 'orders',
     ledger: [] as LedgerViewItem[],
     orders: [] as OrderViewItem[],
+    syncingOrderNo: '',
+    cancellingOrderNo: '',
   },
 
   onShow() {
-    void this.loadAll();
+    void this.loadAll(false);
   },
 
   onPullDownRefresh() {
-    void this.loadAll().finally(() => {
+    void this.loadAll(true).finally(() => {
       wx.stopPullDownRefresh();
     });
+  },
+
+  handleRetryLoad() {
+    void this.loadAll(true);
   },
 
   onShareAppMessage(): WechatMiniprogram.CustomShareContent {
@@ -89,18 +217,40 @@ Page({
     };
   },
 
-  async loadAll(): Promise<void> {
+  async loadAll(force = false): Promise<void> {
     const adapter = getDefaultAdapter();
+    if (isPlaceholderApiBaseUrl(adapter)) {
+      this.setData({
+        loadingPlans: false,
+        loadError: '后端服务地址尚未配置（当前仍为占位域名），请配置真实 API 域名后重试。',
+      });
+      return;
+    }
+
+    this.setData({ loadingPlans: true, loadError: '' });
     try {
-      const loginRes = await ensureLogin(adapter, getPendingRefCode(adapter));
+      const loginRes = await ensureLogin({
+        adapter,
+        pendingRefCode: getPendingRefCode(adapter),
+        force,
+      });
       const me: AuthMeResponse = loginRes.me;
       const app = getApp<DotaMomentGlobalData>();
-      app.globalData.me = me;
+      if (app?.globalData) {
+        app.globalData.me = me.auth_error === 'SESSION_EXPIRED' && !me.authenticated ? null : me;
+      }
 
       this.setData({
+        authEnabled: me.auth_enabled !== false,
         authenticated: Boolean(me.authenticated),
+        isBanned: me.auth_error === 'USER_BANNED',
         canDevLoginFallback: loginRes.canDevLoginFallback,
+        wechatMpEnabled: Boolean(me.features?.wechat_mp_enabled),
+        emailAuthEnabled: me.features?.email_auth_enabled !== false,
         paymentProvider: me.features?.payment_provider || 'sandbox',
+        user: me.user,
+        isAdmin: me.user?.role === 'admin',
+        unlimitedCredits: Boolean(me.unlimited_credits),
         balance: me.balance || 0,
         frozen: me.frozen || 0,
         subscription: me.subscription,
@@ -109,53 +259,163 @@ Page({
       });
 
       const plansRes = await getBillingPlans(adapter);
+      const pricing = plansRes.pricing || null;
       this.setData({
         plans: (plansRes.plans || []).map((p) => ({
           ...p,
           priceText: fmtYuan(p.amount_fen),
         })),
+        pricing,
+        pricingItems: buildPricingItems(pricing),
       });
 
       if (me.authenticated) {
-        const [bal, refInfo, ledgerRes, ordersRes] = await Promise.all([
+        const [bal, refInfo, ledgerRes, ordersRes, watchRes] = await Promise.all([
           getBillingBalance(adapter),
           getReferralInfo(adapter).catch(() => null),
           getBillingLedger(30, 0, adapter).catch(() => ({ items: [], total: 0, limit: 30, offset: 0 })),
           listOrders(20, 0, adapter).catch(() => ({ items: [], total: 0 })),
+          getWatchConfig(adapter).catch(() => null),
         ]);
 
         this.setData({
           balance: bal.balance,
           frozen: bal.frozen,
+          unlimitedCredits: Boolean(bal.unlimited_credits ?? me.unlimited_credits),
           subscription: bal.subscription,
           planName: bal.subscription ? planNameText(bal.subscription.plan_code) : '',
           subExpiresText: bal.subscription ? fmtISOTime(bal.subscription.expires_at) : '',
           referral: refInfo,
-          ledger: (ledgerRes.items || []).map((item) => ({
-            ...item,
-            kindLabel: ledgerKindText(item.kind),
-            createdLabel: fmtISOTime(item.created_at),
-          })),
+          ledger: (ledgerRes.items || []).map((item) => {
+            const formatted = formatLedgerEntry(item);
+            return {
+              ...item,
+              kindLabel: ledgerKindText(item.kind),
+              displayTitle: formatted.title,
+              deltaText: formatted.deltaText,
+              deltaTone: formatted.tone,
+              balanceSummary: formatted.balanceSummary,
+              createdLabel: fmtISOTime(item.created_at),
+            };
+          }),
           orders: (ordersRes.items || []).map((o) => ({
             ...o,
             amountText: fmtYuan(o.amount_fen),
             statusLabel: orderStatusText(o.status),
             createdLabel: fmtISOTime(o.created_at),
+            isPending: o.status === 'pending',
           })),
         });
+        this.applyWatchStatus(watchRes, me);
+      } else {
+        const watchRes =
+          me.auth_enabled === false ? await getWatchConfig(adapter).catch(() => null) : null;
+        this.setData({
+          referral: null,
+          ledger: [],
+          orders: [],
+        });
+        if (watchRes) {
+          this.applyWatchStatus(watchRes, me);
+        } else {
+          this.resetWatchState();
+        }
       }
-    } catch {
-      // ignore offline error
+    } catch (err) {
+      this.setData({
+        loadError: err instanceof Error ? err.message : '网络异常，加载套餐失败，请点击重试',
+      });
+    } finally {
+      this.setData({ loadingPlans: false });
     }
   },
 
+  applyWatchStatus(watchRes: WatchStatusResponse | null, me?: AuthMeResponse | null) {
+    if (!watchRes) {
+      this.resetWatchState();
+      return;
+    }
+    const watcherServiceEnabled =
+      typeof watchRes.watcher_enabled === 'boolean'
+        ? watchRes.watcher_enabled
+        : me?.features?.watcher_enabled !== false;
+    const boundSteam32 =
+      Number(watchRes.bound_steam32_id || 0) ||
+      Number(watchRes.watch?.steam32_id || 0) ||
+      Number(me?.user?.steam32_id || 0) ||
+      Number(this.data.user?.steam32_id || 0);
+    const eligible = Boolean(watchRes.eligible);
+    const disabledState = resolveWatchDisabledState({
+      watcherServiceEnabled,
+      eligible,
+      boundSteam32,
+    });
+    const lastCheckedRaw = watchRes.watch?.last_checked_at ?? watchRes.last_checked_at ?? null;
+    const savedEnabled = Boolean(watchRes.watch?.enabled);
+
+    this.setData({
+      watchConfigured: Boolean(watchRes.watch),
+      watchEnabled: savedEnabled,
+      watchSavedEnabled: savedEnabled,
+      watchMinKills: clampMinKills(watchRes.watch?.min_kills ?? 10),
+      watchEligible: eligible,
+      watcherServiceEnabled,
+      watchBoundSteam32: boundSteam32,
+      watchUnreadCount: Number(watchRes.unread_count || 0),
+      watchLastCheckedLabel: lastCheckedRaw ? fmtDateTimeValue(lastCheckedRaw) : '',
+      watchDisabledReason: disabledState.reason,
+      watchDisabledAction: disabledState.action,
+      watchError: '',
+    });
+  },
+
+  resetWatchState() {
+    this.setData({
+      watchConfigured: false,
+      watchEnabled: false,
+      watchSavedEnabled: false,
+      watchMinKills: 10,
+      watchEligible: false,
+      watcherServiceEnabled: true,
+      watchBoundSteam32: 0,
+      watchUnreadCount: 0,
+      watchLastCheckedLabel: '',
+      watchDisabledReason: '',
+      watchDisabledAction: '',
+      watchSaving: false,
+      watchChecking: false,
+      watchError: '',
+      watchCheckResultText: '',
+    });
+  },
+
   async handleRetryLogin() {
+    const adapter = getDefaultAdapter();
+    if (!this.data.wechatMpEnabled && !this.data.canDevLoginFallback) {
+      if (this.data.emailAuthEnabled) {
+        this.setData({ emailFormExpanded: true });
+        await adapter.showToast({
+          title: '当前环境未开启微信登录，请使用邮箱账号登录',
+          icon: 'none',
+        });
+      } else {
+        await adapter.showToast({
+          title: '当前环境未开启小程序微信授权登录',
+          icon: 'none',
+        });
+      }
+      return;
+    }
     this.setData({ loggingIn: true });
     try {
-      await this.loadAll();
+      await this.loadAll(true);
     } finally {
       this.setData({ loggingIn: false });
     }
+  },
+
+  handleOpenEmailLogin() {
+    this.setData({ emailFormExpanded: true });
   },
 
   async handleDevLogin() {
@@ -170,7 +430,7 @@ Page({
         },
         adapter,
       );
-      await this.loadAll();
+      await this.loadAll(true);
       await adapter.showToast({ title: '沙箱登录成功', icon: 'success' });
     } catch (err) {
       await adapter.showToast({
@@ -179,6 +439,136 @@ Page({
       });
     } finally {
       this.setData({ loggingIn: false });
+    }
+  },
+
+  onToggleEmailForm() {
+    this.setData({ emailFormExpanded: !this.data.emailFormExpanded });
+  },
+
+  onEmailInput(e: WechatMiniprogram.CustomEvent<{ value: string }>) {
+    this.setData({ emailInput: e.detail.value || '' });
+  },
+
+  onPasswordInput(e: WechatMiniprogram.CustomEvent<{ value: string }>) {
+    this.setData({ passwordInput: e.detail.value || '' });
+  },
+
+  async handleEmailLoginAndBind() {
+    const adapter = getDefaultAdapter();
+    const email = this.data.emailInput.trim();
+    const password = this.data.passwordInput;
+    if (!email) {
+      await adapter.showToast({ title: '请输入 Web 端注册邮箱', icon: 'none' });
+      return;
+    }
+    if (!password) {
+      await adapter.showToast({ title: '请输入登录密码', icon: 'none' });
+      return;
+    }
+
+    this.setData({ emailSubmitting: true });
+    try {
+      const loginRes = await loginWithEmail(email, password, adapter);
+      let toastTitle = 'Web 邮箱账号登录成功';
+      let bindWarning = '';
+
+      if (loginRes.me.features?.wechat_mp_enabled && !loginRes.me.user?.wechat_bound) {
+        try {
+          await bindMiniprogramToCurrentAccount(adapter);
+          toastTitle = '已登录并绑定当前微信，双端权益已打通';
+        } catch (bindErr) {
+          if (bindErr instanceof ApiError && bindErr.code === 'WECHAT_ALREADY_BOUND') {
+            bindWarning = '当前微信已绑定其他账号，已为您切换登录邮箱账号（如需换绑请先在 Web 端解绑微信）。';
+          } else {
+            bindWarning =
+              bindErr instanceof Error
+                ? `邮箱已登录，但绑定微信失败：${bindErr.message}`
+                : '邮箱已登录，绑定微信暂未成功，可稍后重试。';
+          }
+        }
+      }
+
+      this.setData({
+        emailFormExpanded: false,
+        passwordInput: '',
+      });
+      await this.loadAll(true);
+
+      if (bindWarning) {
+        await adapter.showModal({
+          title: '邮箱账号已登录',
+          content: bindWarning,
+          showCancel: false,
+          confirmText: '我知道了',
+        });
+      } else {
+        await adapter.showToast({ title: toastTitle, icon: 'success' });
+      }
+    } catch (err) {
+      await adapter.showToast({
+        title: err instanceof Error ? err.message : '邮箱登录失败，请检查账号密码',
+        icon: 'none',
+      });
+    } finally {
+      this.setData({ emailSubmitting: false });
+    }
+  },
+
+  async handleBindCurrentWechat() {
+    const adapter = getDefaultAdapter();
+    if (!this.data.authenticated || this.data.bindingWechat) return;
+    this.setData({ bindingWechat: true });
+    try {
+      await bindMiniprogramToCurrentAccount(adapter);
+      await this.loadAll(true);
+      await adapter.showToast({ title: '已绑定当前小程序微信', icon: 'success' });
+    } catch (err) {
+      await adapter.showToast({
+        title: err instanceof Error ? err.message : '绑定微信失败',
+        icon: 'none',
+      });
+    } finally {
+      this.setData({ bindingWechat: false });
+    }
+  },
+
+  async handleLogout() {
+    const adapter = getDefaultAdapter();
+    if (this.data.loggingOut) return;
+
+    const modal = await adapter.showModal({
+      title: '退出/切换账号',
+      content: '确认退出当前账号？退出后可重新使用微信登录或关联其他 Web 邮箱账号。',
+      confirmText: '确认退出',
+      cancelText: '取消',
+    });
+    if (!modal.confirm) return;
+
+    this.setData({ loggingOut: true });
+    try {
+      await logout(adapter).catch(() => ({ ok: false }));
+      this.setData({
+        authenticated: false,
+        isBanned: false,
+        user: null,
+        isAdmin: false,
+        unlimitedCredits: false,
+        balance: 0,
+        frozen: 0,
+        subscription: null,
+        planName: '',
+        subExpiresText: '',
+        referral: null,
+        ledger: [],
+        orders: [],
+        emailFormExpanded: true,
+        passwordInput: '',
+      });
+      this.resetWatchState();
+      await adapter.showToast({ title: '已退出当前账号', icon: 'success' });
+    } finally {
+      this.setData({ loggingOut: false });
     }
   },
 
@@ -207,12 +597,12 @@ Page({
 
       if (result.paid) {
         await adapter.showToast({ title: '支付成功，权益已到账', icon: 'success' });
-        await this.loadAll();
+        await this.loadAll(true);
       } else if (result.cancelled) {
         await adapter.showToast({ title: result.message || '已取消支付', icon: 'none' });
       } else {
         await adapter.showToast({ title: result.message || '订单确认中', icon: 'none' });
-        await this.loadAll();
+        await this.loadAll(true);
       }
     } catch (err) {
       await adapter.showToast({
@@ -249,7 +639,7 @@ Page({
         icon: 'success',
       });
       this.setData({ bindRefInput: '' });
-      await this.loadAll();
+      await this.loadAll(true);
     } catch (err) {
       await adapter.showToast({
         title: err instanceof Error ? err.message : '绑定失败',
@@ -262,5 +652,220 @@ Page({
 
   onSwitchHistoryTab(e: WechatMiniprogram.CustomEvent<unknown, { tab: 'ledger' | 'orders' }>) {
     this.setData({ historyTab: e.currentTarget.dataset.tab });
+  },
+
+  async handleSyncOrder(e: WechatMiniprogram.CustomEvent<unknown, { orderNo: string }>) {
+    const adapter = getDefaultAdapter();
+    const orderNo = (e.currentTarget.dataset.orderNo || '').trim();
+    if (!orderNo || this.data.syncingOrderNo || this.data.cancellingOrderNo) return;
+
+    this.setData({ syncingOrderNo: orderNo });
+    try {
+      const res = await getOrder(orderNo, true, adapter);
+      const latest = res.order;
+      if (latest.status === 'paid') {
+        await adapter.showToast({ title: '支付已到账，权益已同步', icon: 'success' });
+        await this.loadAll(true);
+      } else if (latest.status === 'closed' || latest.status === 'refunded') {
+        await adapter.showToast({
+          title: `订单状态：${orderStatusText(latest.status)}`,
+          icon: 'none',
+        });
+        await this.loadAll(true);
+      } else {
+        this.setData({
+          orders: this.data.orders.map((o) =>
+            o.order_no === orderNo
+              ? {
+                  ...o,
+                  ...latest,
+                  amountText: fmtYuan(latest.amount_fen),
+                  statusLabel: orderStatusText(latest.status),
+                  createdLabel: fmtISOTime(latest.created_at),
+                  isPending: latest.status === 'pending',
+                }
+              : o,
+          ),
+        });
+        await adapter.showToast({ title: '订单仍在待支付状态', icon: 'none' });
+      }
+    } catch (err) {
+      await adapter.showToast({
+        title: err instanceof Error ? err.message : '查询订单结果失败',
+        icon: 'none',
+      });
+    } finally {
+      this.setData({ syncingOrderNo: '' });
+    }
+  },
+
+  async handleCancelOrder(e: WechatMiniprogram.CustomEvent<unknown, { orderNo: string }>) {
+    const adapter = getDefaultAdapter();
+    const orderNo = (e.currentTarget.dataset.orderNo || '').trim();
+    if (!orderNo || this.data.cancellingOrderNo || this.data.syncingOrderNo) return;
+
+    const modal = await adapter.showModal({
+      title: '取消待支付订单',
+      content: `确认取消订单 ${orderNo}？取消后订单将关闭。`,
+      confirmText: '确认取消',
+      cancelText: '再等等',
+    });
+    if (!modal.confirm) return;
+
+    this.setData({ cancellingOrderNo: orderNo });
+    try {
+      const res = await cancelOrder(orderNo, adapter);
+      const updated = res.order;
+      this.setData({
+        orders: this.data.orders.map((o) =>
+          o.order_no === orderNo
+            ? {
+                ...o,
+                ...updated,
+                amountText: fmtYuan(updated.amount_fen),
+                statusLabel: orderStatusText(updated.status),
+                createdLabel: fmtISOTime(updated.created_at),
+                isPending: updated.status === 'pending',
+              }
+            : o,
+        ),
+      });
+      await adapter.showToast({ title: '订单已取消', icon: 'success' });
+      await this.loadAll(true);
+    } catch (err) {
+      await adapter.showToast({
+        title: err instanceof Error ? err.message : '取消订单失败',
+        icon: 'none',
+      });
+      await this.loadAll(true).catch(() => {});
+    } finally {
+      this.setData({ cancellingOrderNo: '' });
+    }
+  },
+
+  onWatchEnabledChange(e: WechatMiniprogram.CustomEvent<{ value: boolean }>) {
+    const adapter = getDefaultAdapter();
+    const next = Boolean(e.detail.value);
+    if (next && this.data.watchDisabledReason) {
+      this.setData({ watchEnabled: false });
+      void adapter.showToast({ title: this.data.watchDisabledReason, icon: 'none' });
+      return;
+    }
+    this.setData({ watchEnabled: next, watchError: '' });
+  },
+
+  onStepWatchMinKills(e: WechatMiniprogram.CustomEvent<unknown, { delta: number | string }>) {
+    const delta = Number(e.currentTarget.dataset.delta || 0);
+    const next = clampMinKills(this.data.watchMinKills + delta);
+    this.setData({ watchMinKills: next, watchError: '' });
+  },
+
+  onSelectWatchMinKills(e: WechatMiniprogram.CustomEvent<unknown, { kills: number | string }>) {
+    const next = clampMinKills(Number(e.currentTarget.dataset.kills || 10));
+    this.setData({ watchMinKills: next, watchError: '' });
+  },
+
+  async handleSaveWatchConfig() {
+    const adapter = getDefaultAdapter();
+    if (this.data.watchSaving) return;
+
+    if (this.data.watchEnabled && this.data.watchDisabledReason) {
+      await adapter.showToast({ title: this.data.watchDisabledReason, icon: 'none' });
+      return;
+    }
+
+    const steam32 = this.data.watchBoundSteam32 || this.data.user?.steam32_id || 0;
+    if (steam32 <= 0) {
+      await adapter.showToast({ title: '请先前往工作台绑定 Steam32 ID', icon: 'none' });
+      return;
+    }
+
+    const minKills = clampMinKills(this.data.watchMinKills);
+    this.setData({ watchSaving: true, watchError: '' });
+    try {
+      const res = await updateWatchConfig(
+        {
+          steam32_id: steam32,
+          enabled: this.data.watchEnabled,
+          min_kills: minKills,
+        },
+        adapter,
+      );
+      const savedEnabled = Boolean(res.watch?.enabled);
+      const disabledState = resolveWatchDisabledState({
+        watcherServiceEnabled: this.data.watcherServiceEnabled,
+        eligible: Boolean(res.eligible),
+        boundSteam32: Number(res.watch?.steam32_id || steam32),
+      });
+      this.setData({
+        watchConfigured: true,
+        watchEnabled: savedEnabled,
+        watchSavedEnabled: savedEnabled,
+        watchMinKills: clampMinKills(res.watch?.min_kills ?? minKills),
+        watchEligible: Boolean(res.eligible),
+        watchBoundSteam32: Number(res.watch?.steam32_id || steam32),
+        watchLastCheckedLabel: res.watch?.last_checked_at
+          ? fmtDateTimeValue(res.watch.last_checked_at)
+          : this.data.watchLastCheckedLabel,
+        watchDisabledReason: disabledState.reason,
+        watchDisabledAction: disabledState.action,
+      });
+      await adapter.showToast({
+        title: savedEnabled ? '已保存并开启高光监测' : '已保存监测设置',
+        icon: 'success',
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '保存监测配置失败';
+      this.setData({ watchError: msg });
+      await adapter.showToast({ title: msg, icon: 'none' });
+    } finally {
+      this.setData({ watchSaving: false });
+    }
+  },
+
+  async handleCheckWatchNow() {
+    const adapter = getDefaultAdapter();
+    if (this.data.watchChecking) return;
+
+    if (this.data.watchDisabledReason) {
+      await adapter.showToast({ title: this.data.watchDisabledReason, icon: 'none' });
+      return;
+    }
+    if (!this.data.watchConfigured) {
+      await adapter.showToast({ title: '请先保存监测设置后再立即检测', icon: 'none' });
+      return;
+    }
+
+    this.setData({ watchChecking: true, watchError: '', watchCheckResultText: '' });
+    try {
+      const res = await checkWatchNow(adapter);
+      const newCount = Array.isArray(res.new_alerts) ? res.new_alerts.length : 0;
+      const resultText =
+        newCount > 0
+          ? `已巡检 ${res.checked_matches} 场对局，发现 ${newCount} 场新局高光，可前往工作台一键出片`
+          : `已巡检 ${res.checked_matches} 场近期对局，暂未发现新高光`;
+      this.setData({
+        watchUnreadCount: Number(res.unread_count || 0),
+        watchCheckResultText: resultText,
+      });
+      await adapter.showToast({
+        title: newCount > 0 ? `发现 ${newCount} 条新高光提醒` : '检测完成，暂无新高光',
+        icon: newCount > 0 ? 'success' : 'none',
+      });
+      const fresh = await getWatchConfig(adapter).catch(() => null);
+      if (fresh) {
+        this.applyWatchStatus(fresh, null);
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '立即检测失败';
+      this.setData({ watchError: msg });
+      await adapter.showToast({ title: msg, icon: 'none' });
+    } finally {
+      this.setData({ watchChecking: false });
+    }
+  },
+
+  goToStudioForSteam() {
+    wx.switchTab({ url: '/pages/studio/index' });
   },
 });

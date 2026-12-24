@@ -41,6 +41,39 @@ export interface RequestResultWithMeta<T> {
   headers: Record<string, string>;
 }
 
+export type UnauthorizedListener = (adapter: WxAdapter) => void;
+
+const unauthorizedListeners = new Set<UnauthorizedListener>();
+
+export function onUnauthorized(listener: UnauthorizedListener): () => void {
+  unauthorizedListeners.add(listener);
+  return () => {
+    unauthorizedListeners.delete(listener);
+  };
+}
+
+function notifyUnauthorized(adapter: WxAdapter): void {
+  adapter.removeStorageSync(STORAGE_KEYS.TOKEN);
+  for (const listener of unauthorizedListeners) {
+    try {
+      listener(adapter);
+    } catch {
+      // ignore listener errors
+    }
+  }
+  try {
+    if (typeof getApp === 'function') {
+      const app = getApp<{ me?: unknown; loginPromise?: unknown }>();
+      if (app && app.globalData) {
+        app.globalData.me = null;
+        app.globalData.loginPromise = null;
+      }
+    }
+  } catch {
+    // getApp may be unavailable in unit tests or before App() init
+  }
+}
+
 export function getHeader(headers: Record<string, string> | undefined, name: string): string {
   if (!headers) return '';
   const target = name.toLowerCase();
@@ -112,7 +145,7 @@ export async function requestWithMeta<T>(
   });
 
   if (res.statusCode === 401) {
-    adapter.removeStorageSync(STORAGE_KEYS.TOKEN);
+    notifyUnauthorized(adapter);
   }
 
   if (res.statusCode < 200 || res.statusCode >= 300) {

@@ -5,6 +5,8 @@ import type {
   BatchEstimateResponse,
   BillingBalanceResponse,
   BillingPlansResponse,
+  CancelJobResponse,
+  CancelOrderResponse,
   CreateJobRequest,
   CreateJobResponse,
   CreateOrderRequest,
@@ -20,7 +22,9 @@ import type {
   PresetsListResponse,
   PreviewRequest,
   PreviewResponse,
+  PreviewStatusResponse,
   PublishKitResponse,
+  QueueEstimate,
   RecentMatch,
   RecentMatchesResult,
   SandboxPayResponse,
@@ -136,6 +140,17 @@ export function deleteJob(
   );
 }
 
+export function cancelJob(
+  jobId: string,
+  adapter: WxAdapter = getDefaultAdapter(),
+): Promise<CancelJobResponse> {
+  return request<CancelJobResponse>(
+    `/api/jobs/${encodeURIComponent(jobId)}/cancel`,
+    { method: 'POST' },
+    adapter,
+  );
+}
+
 export function subscribeJob(
   jobId: string,
   req: SubscribeJobRequest = {},
@@ -208,6 +223,17 @@ export function getOrder(
   );
 }
 
+export function cancelOrder(
+  orderNo: string,
+  adapter: WxAdapter = getDefaultAdapter(),
+): Promise<CancelOrderResponse> {
+  return request<CancelOrderResponse>(
+    `/api/billing/orders/${encodeURIComponent(orderNo)}/cancel`,
+    { method: 'POST' },
+    adapter,
+  );
+}
+
 export function sandboxPayOrder(
   orderNo: string,
   adapter: WxAdapter = getDefaultAdapter(),
@@ -231,6 +257,26 @@ export function previewMatch(
     { method: 'POST', data: req },
     adapter,
   );
+}
+
+export function getPreviewStatus(
+  matchId: number,
+  steam32Id: number,
+  adapter: WxAdapter = getDefaultAdapter(),
+): Promise<PreviewStatusResponse> {
+  return request<PreviewStatusResponse>(
+    `/api/matches/${encodeURIComponent(String(matchId))}/preview/status?steam32_id=${encodeURIComponent(String(steam32Id))}`,
+    {},
+    adapter,
+  );
+}
+
+export function getQueueStatus(
+  templateId?: string,
+  adapter: WxAdapter = getDefaultAdapter(),
+): Promise<QueueEstimate> {
+  const qs = templateId ? `?template_id=${encodeURIComponent(templateId)}` : '';
+  return request<QueueEstimate>(`/api/queue/status${qs}`, {}, adapter);
 }
 
 export function estimateBatchJobs(

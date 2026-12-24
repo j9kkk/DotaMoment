@@ -15,11 +15,46 @@ const (
 	defaultRecentStaleGrace = 30 * time.Minute
 	// replayExpireWindow 是 Valve 回放 CDN 的近似保留窗口（超过 10 天标记可能已过期）。
 	replayExpireWindow = 10 * 24 * time.Hour
-	// openDotaMatchesLimit 是默认拉取的近期对局上限（包含快速模式 Turbo 等非 significant 模式）。
-	openDotaMatchesLimit = 20
+	// openDotaMatchesFetchLimit 向上游拉取更大的原始窗口，过滤活动/人机/自定义局后仍能尽量凑足 20 场常规对战。
+	openDotaMatchesFetchLimit = 100
+	// recentMatchesMaxReturn 对外返回的近期战绩最大条数。
+	recentMatchesMaxReturn = 20
 	// maxRecentCacheEntries 防止长期运行下缓存键无限增长。
 	maxRecentCacheEntries = 512
 )
+
+// allowedRecentLobbyTypes 定义近期战绩允许展示的大厅/队列类型白名单：
+// 0: 普通匹配（含快速模式 Turbo）
+// 2: 锦标赛 / 赛事房
+// 7: 天梯匹配
+// 9: 勇士联赛
+// 排除 12(活动对战/迷乱奇境)、1(自定义练习房)、4/10(人机)、3/14(教程/新手)、8(1v1) 等。
+var allowedRecentLobbyTypes = map[int]bool{
+	0: true,
+	2: true,
+	7: true,
+	9: true,
+}
+
+// allowedRecentGameModes 定义近期战绩允许展示的常规 5v5 玩法白名单：
+// 1: 经典全阵营选择 (All Pick)
+// 2: 队长模式 (Captains Mode)
+// 3: 随机征召 (Random Draft)
+// 22: 全阵营选择 (All Draft，现行天梯/普通匹配)
+// 23: 快速模式 (Turbo)
+// 排除 19(活动对战/迷乱奇境)、15(自定义游廊)、7/9/24(节日/活动)、18(技能征召)、4(单一征召) 等。
+var allowedRecentGameModes = map[int]bool{
+	1:  true,
+	2:  true,
+	3:  true,
+	22: true,
+	23: true,
+}
+
+// IsSupportedRecentMatch 判断 OpenDota 单场对局是否属于近期战绩允许展示的常规对战模式。
+func IsSupportedRecentMatch(gameMode, lobbyType int) bool {
+	return allowedRecentLobbyTypes[lobbyType] && allowedRecentGameModes[gameMode]
+}
 
 // PlayerProfile 是 OpenDota GET /api/players/{steam32_id} 返回的公开档案摘要。
 type PlayerProfile struct {
@@ -40,10 +75,11 @@ type RecentMatch struct {
 	Duration      int    `json:"duration"`
 	StartTime     int64  `json:"start_time"`
 	GameMode      int    `json:"game_mode"`
+	LobbyType     int    `json:"lobby_type"`
 	ReplayExpired bool   `json:"replay_expired"`
 }
 
-// openDotaRecentMatch 对应 OpenDota GET /api/players/{steam32_id}/recentMatches 的原始条目。
+// openDotaRecentMatch 对应 OpenDota GET /api/players/{steam32_id}/matches 的原始条目。
 type openDotaRecentMatch struct {
 	MatchID    int64 `json:"match_id"`
 	PlayerSlot int   `json:"player_slot"`
@@ -51,6 +87,7 @@ type openDotaRecentMatch struct {
 	Win        *bool `json:"win"`
 	Duration   int   `json:"duration"`
 	GameMode   int   `json:"game_mode"`
+	LobbyType  int   `json:"lobby_type"`
 	HeroID     int   `json:"hero_id"`
 	StartTime  int64 `json:"start_time"`
 	Kills      int   `json:"kills"`
@@ -118,9 +155,11 @@ func (c *Client) RecentMatchesWithMeta(ctx context.Context, steam32ID int64) ([]
 	reqCtx, cancel := context.WithTimeout(ctx, metadataTimeout)
 	defer cancel()
 
-	// 使用 /matches?limit=20&significant=0 而不是 /recentMatches：
-	// OpenDota 的 /recentMatches 默认只返回 significant=1 对局，会把快速模式（Turbo, game_mode=23）过滤掉。
-	u := fmt.Sprintf("%s/players/%d/matches?limit=%d&significant=0", c.baseURL(), steam32ID, openDotaMatchesLimit)
+	// 使用 /matches?limit=100&significant=0 而不是 /recentMatches：
+	// 1) OpenDota 的 /recentMatches 默认只返回 significant=1，会把快速模式（Turbo, game_mode=23）过滤掉；
+	// 2) OpenDota /matches 不支持多值 OR 筛选 game_mode/lobby_type，且玩家可能连续进行多场活动局（如迷乱奇境），
+	//    因此单次拉取 100 场并在后端按白名单过滤后截取最新 20 场。
+	u := fmt.Sprintf("%s/players/%d/matches?limit=%d&significant=0", c.baseURL(), steam32ID, openDotaMatchesFetchLimit)
 	body, err := c.getJSON(reqCtx, u, "OpenDota /matches")
 	if err != nil {
 		if errors.Is(err, ErrRateLimited) {
@@ -137,8 +176,15 @@ func (c *Client) RecentMatchesWithMeta(ctx context.Context, steam32ID int64) ([]
 	}
 
 	fetchNow := c.now()
-	matches := make([]RecentMatch, 0, len(raw))
+	capHint := len(raw)
+	if capHint > recentMatchesMaxReturn {
+		capHint = recentMatchesMaxReturn
+	}
+	matches := make([]RecentMatch, 0, capHint)
 	for _, r := range raw {
+		if !IsSupportedRecentMatch(r.GameMode, r.LobbyType) {
+			continue
+		}
 		win := (r.PlayerSlot < 128) == r.RadiantWin
 		if r.Win != nil {
 			win = *r.Win
@@ -155,8 +201,12 @@ func (c *Client) RecentMatchesWithMeta(ctx context.Context, steam32ID int64) ([]
 			Duration:      r.Duration,
 			StartTime:     r.StartTime,
 			GameMode:      r.GameMode,
+			LobbyType:     r.LobbyType,
 			ReplayExpired: expired,
 		})
+		if len(matches) >= recentMatchesMaxReturn {
+			break
+		}
 	}
 
 	// 空结果绝不写入内存或持久化缓存，避免新开公开战绩的玩家被旧空结果卡住。
@@ -253,7 +303,7 @@ func (c *Client) getRecentSQLiteCache(steam32ID int64, now time.Time) ([]RecentM
 		return nil, time.Time{}, false
 	}
 	var matches []RecentMatch
-	if err := json.Unmarshal(raw, &matches); err != nil || len(matches) == 0 {
+	if err := json.Unmarshal(raw, &matches); err != nil || len(matches) == 0 || hasUnsupportedCachedMatch(matches) {
 		return nil, time.Time{}, false
 	}
 	return refreshReplayExpired(matches, now), exp, true
@@ -286,10 +336,21 @@ func (c *Client) getStaleRecentCache(steam32ID int64, now time.Time) ([]RecentMa
 		return nil, false
 	}
 	var matches []RecentMatch
-	if err := json.Unmarshal(raw, &matches); err != nil || len(matches) == 0 {
+	if err := json.Unmarshal(raw, &matches); err != nil || len(matches) == 0 || hasUnsupportedCachedMatch(matches) {
 		return nil, false
 	}
 	return refreshReplayExpired(matches, now), true
+}
+
+// hasUnsupportedCachedMatch 检测旧版持久化缓存是否混入了已屏蔽的模式（如迷乱奇境 game_mode=19），
+// 若命中则视为缓存未命中，促使重新拉取并覆盖为过滤后的结果。
+func hasUnsupportedCachedMatch(matches []RecentMatch) bool {
+	for _, m := range matches {
+		if m.GameMode != 0 && !IsSupportedRecentMatch(m.GameMode, m.LobbyType) {
+			return true
+		}
+	}
+	return false
 }
 
 func (c *Client) putRecentCache(steam32ID int64, matches []RecentMatch, now, expiresAt time.Time) {

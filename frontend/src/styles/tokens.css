@@ -65,6 +65,7 @@
   body {
     margin: 0;
     min-height: 100%;
+    overflow-x: clip;
     background: var(--bg);
     color: var(--text);
     font-family:
@@ -207,56 +208,58 @@
 }
 
 /* ==================== 表单、输入与按钮 ==================== */
-label {
-  display: block;
-  font-size: 12px;
-  font-weight: 500;
-  color: var(--muted);
-  margin-bottom: 6px;
-}
+@layer base {
+  label {
+    display: block;
+    font-size: 12px;
+    font-weight: 500;
+    color: var(--muted);
+    margin-bottom: 6px;
+  }
 
-input:not([type='checkbox']):not([type='radio']),
-select,
-textarea {
-  background: #08090e;
-  color: var(--text);
-  border: 1px solid var(--line);
-  border-radius: var(--radius-sm);
-  padding: 9px 12px;
-  font: inherit;
-  width: 100%;
-  min-width: 0;
-  transition: border-color 0.15s, box-shadow 0.15s;
-}
+  input:not([type='checkbox']):not([type='radio']),
+  select,
+  textarea {
+    background: #08090e;
+    color: var(--text);
+    border: 1px solid var(--line);
+    border-radius: var(--radius-sm);
+    padding: 9px 12px;
+    font: inherit;
+    width: 100%;
+    min-width: 0;
+    transition: border-color 0.15s, box-shadow 0.15s;
+  }
 
-input:not([type='checkbox']):not([type='radio']):hover,
-select:hover,
-textarea:hover {
-  border-color: var(--line-strong);
-}
+  input:not([type='checkbox']):not([type='radio']):hover,
+  select:hover,
+  textarea:hover {
+    border-color: var(--line-strong);
+  }
 
-input:not([type='checkbox']):not([type='radio']):focus,
-select:focus,
-textarea:focus {
-  outline: none;
-  border-color: rgba(240, 184, 73, 0.55);
-  box-shadow: 0 0 0 3px rgba(240, 184, 73, 0.12);
-}
+  input:not([type='checkbox']):not([type='radio']):focus,
+  select:focus,
+  textarea:focus {
+    outline: none;
+    border-color: rgba(240, 184, 73, 0.55);
+    box-shadow: 0 0 0 3px rgba(240, 184, 73, 0.12);
+  }
 
-input::placeholder,
-textarea::placeholder {
-  color: #555e70;
-}
+  input::placeholder,
+  textarea::placeholder {
+    color: #555e70;
+  }
 
-input[type='checkbox'],
-input[type='radio'] {
-  width: 16px;
-  height: 16px;
-  padding: 0;
-  margin: 0;
-  flex: none;
-  accent-color: var(--accent);
-  cursor: pointer;
+  input[type='checkbox'],
+  input[type='radio'] {
+    width: 16px;
+    height: 16px;
+    padding: 0;
+    margin: 0;
+    flex: none;
+    accent-color: var(--accent);
+    cursor: pointer;
+  }
 }
 
 .check {
@@ -587,36 +590,38 @@ button.del:disabled {
   overflow-x: auto;
 }
 
-table {
-  width: 100%;
-  border-collapse: collapse;
-  font-size: 13px;
-}
+@layer base {
+  table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 13px;
+  }
 
-th,
-td {
-  text-align: left;
-  padding: 10px 12px;
-  border-bottom: 1px solid var(--line);
-}
+  th,
+  td {
+    text-align: left;
+    padding: 10px 12px;
+    border-bottom: 1px solid var(--line);
+  }
 
-th {
-  color: var(--muted);
-  font-weight: 600;
-  font-size: 11px;
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
-  white-space: nowrap;
+  th {
+    color: var(--muted);
+    font-weight: 600;
+    font-size: 11px;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    white-space: nowrap;
+  }
+
+  tbody tr:hover {
+    background: rgba(255, 255, 255, 0.02);
+  }
 }
 
 td.num {
   font-variant-numeric: tabular-nums;
   color: var(--muted);
   white-space: nowrap;
-}
-
-tbody tr:hover {
-  background: rgba(255, 255, 255, 0.02);
 }
 
 /* ==================== 弹窗通用系统 ==================== */

@@ -758,6 +758,28 @@ const GAME_MODE_TEXT = {
   23: '快速模式',
 };
 
+function formatMatchMode(gameMode, lobbyType) {
+  if (gameMode === 23) return '快速模式';
+  if (lobbyType === 7) {
+    if (gameMode === 22 || gameMode === 1) return '天梯全选';
+    if (gameMode === 3) return '天梯随机征召';
+    if (gameMode === 2) return '天梯队长模式';
+    return '天梯对战';
+  }
+  if (lobbyType === 9) {
+    return gameMode === 2 ? '勇士联赛 · 队长模式' : '勇士联赛';
+  }
+  if (lobbyType === 2) {
+    return gameMode === 2 ? '锦标赛 · 队长模式' : '锦标赛';
+  }
+  if (lobbyType === 0) {
+    if (gameMode === 22 || gameMode === 1) return '普通全选';
+    if (gameMode === 3) return '普通随机征召';
+    if (gameMode === 2) return '普通队长模式';
+  }
+  return GAME_MODE_TEXT[gameMode] || '';
+}
+
 const ACTIVE = new Set(['analyzing', 'ready_to_render', 'rendering']);
 
 let templates = [FALLBACK_TEMPLATE];
@@ -1297,15 +1319,24 @@ function initWorkspaceMode() {
       const heroTitle = el('div', 'match-hero-name');
       const hName = (m.hero_cn && String(m.hero_cn).trim()) ? String(m.hero_cn).trim() : ('英雄 #' + m.hero_id);
       heroTitle.appendChild(el('span', '', hName));
+      if (m.lobby_type === 7) {
+        heroTitle.appendChild(el('span', 'pill', '天梯'));
+      }
       if (m.game_mode === 23) {
         heroTitle.appendChild(el('span', 'pill', '快速模式'));
+      }
+      if (m.lobby_type === 9) {
+        heroTitle.appendChild(el('span', 'pill', '勇士联赛'));
+      }
+      if (m.lobby_type === 2) {
+        heroTitle.appendChild(el('span', 'pill', '锦标赛'));
       }
       if (m.replay_expired) {
         const exp = el('span', 'pill warn', '回放可能过期');
         exp.title = '超过 10 天的对局 Valve CDN 回放可能已清理';
         heroTitle.appendChild(exp);
       }
-      const modeName = GAME_MODE_TEXT[m.game_mode] || '';
+      const modeName = formatMatchMode(m.game_mode, m.lobby_type);
       const subText = '#' + m.match_id + (modeName ? ' · ' + modeName : '');
       heroCell.append(heroTitle, el('div', 'match-sub', subText));
 

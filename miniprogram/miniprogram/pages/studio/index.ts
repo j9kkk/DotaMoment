@@ -336,7 +336,7 @@ Page({
         kdaText: formatMatchKDA(m),
         durationText: fmtSec(m.duration),
         relativeTime: fmtRelativeTime(m.start_time),
-        modeText: gameModeText(m.game_mode),
+        modeText: gameModeText(m.game_mode, m.lobby_type),
         badges: getMatchHighlightBadges(m),
       }));
 

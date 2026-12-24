@@ -10,6 +10,7 @@ import {
   fmtYuan,
   formatKDA,
   formatMatchKDA,
+  gameModeText,
   getMatchHighlightBadges,
   heroDisplay,
   isHighKillMatch,
@@ -76,6 +77,13 @@ describe('services/format', () => {
     expect(ledgerKindText('referral_reward')).toBe('邀请返点');
     expect(orderStatusText('paid')).toBe('已支付');
     expect(planNameText('creator_monthly')).toBe('创作者月卡');
+    expect(gameModeText(22, 7)).toBe('天梯全选');
+    expect(gameModeText(22, 0)).toBe('普通全选');
+    expect(gameModeText(3, 7)).toBe('天梯随机征召');
+    expect(gameModeText(23, 0)).toBe('快速模式');
+    expect(gameModeText(2, 9)).toBe('勇士联赛 · 队长模式');
+    expect(gameModeText(2, 2)).toBe('锦标赛 · 队长模式');
+    expect(gameModeText(22)).toBe('天梯/全选');
   });
 
   it('parses Steam32 and auto-converts Steam64 IDs safely', () => {

@@ -60,9 +60,9 @@ import { cn } from '../utils/cn';
 import {
   ACTIVE_JOB_STATUSES,
   FALLBACK_TEMPLATE,
-  GAME_MODE_TEXT,
   STORAGE_STEAM_KEY,
   fmtExactTime,
+  formatMatchMode,
   fmtRelativeTime,
   fmtSec,
   isSafeURL,
@@ -439,7 +439,7 @@ export function Studio() {
     setLookupLoading(true);
     setShowEmptyActions(false);
     setMatchesError(false);
-    setMatchesMsg('正在拉取近期 20 场战绩（含快速模式）…');
+    setMatchesMsg('正在拉取近期 20 场常规战绩（天梯/普通/快速等）…');
 
     try {
       const res = await getRecentMatches(steam32);
@@ -1061,7 +1061,7 @@ export function Studio() {
                 }}
                 className="flex flex-col gap-2.5 sm:flex-row sm:items-center"
               >
-                <div className="flex-1 min-w-0">
+                <div className="relative flex-1 min-w-0">
                   <label htmlFor="steam-query" className="sr-only">
                     Dota 2 好友代码（Steam32）
                   </label>
@@ -1344,7 +1344,7 @@ export function Studio() {
                 <div className="max-h-[480px] space-y-2 overflow-y-auto pr-1">
                   {matches.slice(0, 20).map((m) => {
                     const hName = m.hero_cn?.trim() ? m.hero_cn.trim() : `英雄 #${m.hero_id}`;
-                    const modeName = GAME_MODE_TEXT[m.game_mode] || '';
+                    const modeName = formatMatchMode(m.game_mode, m.lobby_type);
                     const isSubmitting = submittingMatchId === m.match_id;
                     const matchSteam = Number(currentQueriedSteam || steamQuery);
                     return (
@@ -1367,7 +1367,10 @@ export function Studio() {
                               <span className={`pill ${m.win ? 'win' : 'loss'}`}>
                                 {m.win ? '胜' : '负'}
                               </span>
+                              {m.lobby_type === 7 && <span className="pill neutral">天梯</span>}
                               {m.game_mode === 23 && <span className="pill neutral">快速</span>}
+                              {m.lobby_type === 9 && <span className="pill neutral">勇士联赛</span>}
+                              {m.lobby_type === 2 && <span className="pill neutral">锦标赛</span>}
                               {m.replay_expired && (
                                 <span
                                   className="pill warn"
@@ -1489,7 +1492,7 @@ export function Studio() {
 
           {/* 右栏：极简制片控制面板（桌面端吸顶） */}
           <aside
-            className="card !mb-0 space-y-4 lg:sticky lg:top-20"
+            className="card !mb-0 min-w-0 space-y-4 lg:sticky lg:top-20"
             aria-label="全局渲染设置"
           >
             <div className="flex items-center justify-between gap-2">
@@ -1501,7 +1504,7 @@ export function Studio() {
             </div>
 
             {/* 1. 已选模板摘要卡（无冗余下拉，按需弹窗切换/看样片） */}
-            <div>
+            <div className="relative">
               <div className="mb-1.5 flex items-center justify-between">
                 <label htmlFor="template" className="!mb-0">
                   包装模板

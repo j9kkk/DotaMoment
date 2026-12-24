@@ -106,7 +106,7 @@ export function BgmPicker({ value, selectedTemplateId, onChange }: BgmPickerProp
   const templateTrack = selectedTemplateId ? TEMPLATE_DEFAULT_BGM[selectedTemplateId] || '' : '';
 
   return (
-    <div data-testid="bgm-picker">
+    <div data-testid="bgm-picker" className="relative">
       <div className="mb-1.5 flex items-center justify-between gap-2">
         <label htmlFor="bgm" className="!mb-0 inline-flex items-center gap-1.5">
           <Music className="h-3.5 w-3.5 text-[#f0b849]" />

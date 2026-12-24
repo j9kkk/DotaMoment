@@ -67,6 +67,35 @@ export const GAME_MODE_TEXT: Record<number, string> = {
   23: '快速模式',
 };
 
+export const LOBBY_TYPE_TEXT: Record<number, string> = {
+  0: '普通匹配',
+  2: '锦标赛',
+  7: '天梯',
+  9: '勇士联赛',
+};
+
+export function formatMatchMode(gameMode: number, lobbyType?: number | null): string {
+  if (gameMode === 23) return '快速模式';
+  if (lobbyType === 7) {
+    if (gameMode === 22 || gameMode === 1) return '天梯全选';
+    if (gameMode === 3) return '天梯随机征召';
+    if (gameMode === 2) return '天梯队长模式';
+    return '天梯对战';
+  }
+  if (lobbyType === 9) {
+    return gameMode === 2 ? '勇士联赛 · 队长模式' : '勇士联赛';
+  }
+  if (lobbyType === 2) {
+    return gameMode === 2 ? '锦标赛 · 队长模式' : '锦标赛';
+  }
+  if (lobbyType === 0) {
+    if (gameMode === 22 || gameMode === 1) return '普通全选';
+    if (gameMode === 3) return '普通随机征召';
+    if (gameMode === 2) return '普通队长模式';
+  }
+  return GAME_MODE_TEXT[gameMode] || '';
+}
+
 export const BILLING_STATE_TEXT: Record<string, string> = {
   none: '免费',
   guest_quota: '访客体验',

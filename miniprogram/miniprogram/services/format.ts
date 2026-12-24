@@ -195,8 +195,26 @@ export function planNameText(code?: string): string {
   return PLAN_NAME_TEXT[code] || code;
 }
 
-export function gameModeText(mode?: number): string {
+export function gameModeText(mode?: number, lobbyType?: number | null): string {
   if (mode === undefined || mode === null) return '常规对局';
+  if (mode === 23) return '快速模式';
+  if (lobbyType === 7) {
+    if (mode === 22 || mode === 1) return '天梯全选';
+    if (mode === 3) return '天梯随机征召';
+    if (mode === 2) return '天梯队长模式';
+    return '天梯对战';
+  }
+  if (lobbyType === 9) {
+    return mode === 2 ? '勇士联赛 · 队长模式' : '勇士联赛';
+  }
+  if (lobbyType === 2) {
+    return mode === 2 ? '锦标赛 · 队长模式' : '锦标赛';
+  }
+  if (lobbyType === 0) {
+    if (mode === 22 || mode === 1) return '普通全选';
+    if (mode === 3) return '普通随机征召';
+    if (mode === 2) return '普通队长模式';
+  }
   return GAME_MODE_TEXT[mode] || `模式 #${mode}`;
 }
 

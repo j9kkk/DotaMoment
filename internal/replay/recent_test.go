@@ -49,8 +49,8 @@ func TestRecentMatchesParsingAndExpiry(t *testing.T) {
 			http.NotFound(w, r)
 			return
 		}
-		if r.URL.Query().Get("significant") != "0" || r.URL.Query().Get("limit") != "20" {
-			t.Errorf("查询参数应包含 limit=20&significant=0（覆盖快速模式 Turbo），实际: %s", r.URL.RawQuery)
+		if r.URL.Query().Get("significant") != "0" || r.URL.Query().Get("limit") != "100" {
+			t.Errorf("查询参数应包含 limit=100&significant=0（覆盖快速模式并预留过滤窗口），实际: %s", r.URL.RawQuery)
 		}
 		_ = json.NewEncoder(w).Encode([]map[string]any{
 			{
@@ -64,6 +64,7 @@ func TestRecentMatchesParsingAndExpiry(t *testing.T) {
 				"duration":    2400,
 				"start_time":  freshStart,
 				"game_mode":   22,
+				"lobby_type":  7,
 			},
 			{
 				"match_id":    9002,
@@ -76,6 +77,7 @@ func TestRecentMatchesParsingAndExpiry(t *testing.T) {
 				"duration":    1900,
 				"start_time":  expiredStart,
 				"game_mode":   22,
+				"lobby_type":  0,
 			},
 			{
 				"match_id":    9003,
@@ -88,6 +90,7 @@ func TestRecentMatchesParsingAndExpiry(t *testing.T) {
 				"duration":    1500,
 				"start_time":  freshStart,
 				"game_mode":   23,
+				"lobby_type":  0,
 			},
 		})
 	}))
@@ -109,16 +112,132 @@ func TestRecentMatchesParsingAndExpiry(t *testing.T) {
 	if got[0].MatchID != 9001 || got[0].HeroCN != "齐天大圣" || !got[0].Win || got[0].ReplayExpired {
 		t.Fatalf("第 1 场字段不符: %+v", got[0])
 	}
-	if got[0].Kills != 15 || got[0].Deaths != 2 || got[0].Assists != 10 || got[0].Duration != 2400 || got[0].GameMode != 22 {
-		t.Fatalf("第 1 场 KDA/时长不符: %+v", got[0])
+	if got[0].Kills != 15 || got[0].Deaths != 2 || got[0].Assists != 10 || got[0].Duration != 2400 || got[0].GameMode != 22 || got[0].LobbyType != 7 {
+		t.Fatalf("第 1 场 KDA/时长/模式不符: %+v", got[0])
 	}
 
-	if got[1].MatchID != 9002 || got[1].HeroCN != "凯" || !got[1].Win || !got[1].ReplayExpired {
+	if got[1].MatchID != 9002 || got[1].HeroCN != "凯" || !got[1].Win || !got[1].ReplayExpired || got[1].LobbyType != 0 {
 		t.Fatalf("第 2 场（夜魇胜+超过10天过期）字段不符: %+v", got[1])
 	}
 
-	if got[2].MatchID != 9003 || got[2].HeroCN != "" || got[2].Win || got[2].ReplayExpired {
+	if got[2].MatchID != 9003 || got[2].HeroCN != "" || got[2].Win || got[2].ReplayExpired || got[2].GameMode != 23 || got[2].LobbyType != 0 {
 		t.Fatalf("第 3 场（夜魇负+未知英雄）字段不符: %+v", got[2])
+	}
+}
+
+func TestRecentMatchesFiltersModesAndCapsTo20(t *testing.T) {
+	fixedNow := time.Date(2026, 12, 24, 0, 0, 0, 0, time.UTC)
+	nowSec := fixedNow.Add(-time.Hour).Unix()
+
+	// 构造混合对局：包含 25 场迷乱奇境活动局、自定义练习房、人机、单一征召、技能征召，
+	// 以及 22 场允许展示的常规对战（天梯全选/随机征召/队长、普通全选/快速、勇士联赛、锦标赛）。
+	var payload []map[string]any
+	add := func(id int64, gm, lt int) {
+		payload = append(payload, map[string]any{
+			"match_id":    id,
+			"player_slot": 0,
+			"radiant_win": true,
+			"hero_id":     35,
+			"kills":       10,
+			"deaths":      2,
+			"assists":     8,
+			"duration":    2000,
+			"start_time":  nowSec,
+			"game_mode":   gm,
+			"lobby_type":  lt,
+		})
+	}
+	// 25 场迷乱奇境（活动对战 game_mode=19, lobby_type=12）排在最前面
+	for i := 0; i < 25; i++ {
+		add(int64(99000-i), 19, 12)
+	}
+	// 其他应被过滤的模式 / 大厅
+	add(98001, 22, 1)  // 自定义练习房
+	add(98002, 22, 4)  // 人机合作
+	add(98003, 22, 14) // 新手模式
+	add(98004, 4, 0)   // 单一征召
+	add(98005, 18, 0)  // 技能征召
+	add(98006, 5, 0)   // 全随机
+	add(98007, 15, 0)  // 自定义游廊
+	add(98008, 0, 7)   // 未知模式
+
+	// 22 场合法常规对战（期望仅返回前 20 场）
+	validSpecs := [][2]int{
+		{22, 7}, // 天梯全选
+		{23, 0}, // 快速模式
+		{3, 7},  // 天梯随机征召
+		{2, 9},  // 勇士联赛队长模式
+		{2, 2},  // 锦标赛队长模式
+		{1, 0},  // 普通经典全选
+		{22, 0}, // 普通全选
+	}
+	for i := 0; i < 22; i++ {
+		spec := validSpecs[i%len(validSpecs)]
+		add(int64(91000-i), spec[0], spec[1])
+	}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(payload)
+	}))
+	defer srv.Close()
+
+	c := &Client{
+		BaseURL: srv.URL + "/api",
+		HTTP:    srv.Client(),
+		nowFunc: func() time.Time { return fixedNow },
+	}
+	got, err := c.RecentMatches(172287252)
+	if err != nil {
+		t.Fatalf("RecentMatches 失败: %v", err)
+	}
+	if len(got) != 20 {
+		t.Fatalf("过滤后应截断返回 20 场，实际 %d 场", len(got))
+	}
+	if got[0].MatchID != 91000 || got[0].GameMode != 22 || got[0].LobbyType != 7 {
+		t.Fatalf("首场应为 91000（天梯全选），实际 %+v", got[0])
+	}
+	if got[19].MatchID != 90981 {
+		t.Fatalf("第 20 场应为 90981，实际 %+v", got[19])
+	}
+	for _, m := range got {
+		if !IsSupportedRecentMatch(m.GameMode, m.LobbyType) {
+			t.Fatalf("返回结果混入了不支持的模式: %+v", m)
+		}
+	}
+}
+
+func TestRecentMatchesEvictsLegacyUnsupportedSQLiteCache(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "legacy_cache.db")
+	cache, err := OpenCache(dbPath)
+	if err != nil {
+		t.Fatalf("OpenCache 失败: %v", err)
+	}
+	defer cache.Close()
+
+	fixedNow := time.Date(2026, 12, 24, 0, 0, 0, 0, time.UTC)
+	legacyPayload, _ := json.Marshal([]RecentMatch{
+		{MatchID: 9163804669, HeroID: 35, HeroCN: "狙击手", GameMode: 19, LobbyType: 0, StartTime: fixedNow.Add(-time.Hour).Unix()},
+	})
+	if err := cache.Set(recentCacheKey(172287252), legacyPayload, fixedNow.Add(2*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode([]map[string]any{
+			{"match_id": 9135204570, "player_slot": 0, "radiant_win": true, "hero_id": 35, "game_mode": 23, "lobby_type": 0, "start_time": fixedNow.Add(-2 * time.Hour).Unix()},
+		})
+	}))
+	defer srv.Close()
+
+	c := &Client{BaseURL: srv.URL + "/api", HTTP: srv.Client(), nowFunc: func() time.Time { return fixedNow }}
+	c.SetCache(cache)
+
+	got, err := c.RecentMatches(172287252)
+	if err != nil {
+		t.Fatalf("RecentMatches 失败: %v", err)
+	}
+	if len(got) != 1 || got[0].MatchID != 9135204570 || got[0].GameMode != 23 {
+		t.Fatalf("应忽略含活动局的旧缓存并重拉合法对局，实际 %+v", got)
 	}
 }
 
@@ -139,6 +258,8 @@ func TestRecentMatchesCacheAndExpiry(t *testing.T) {
 				"player_slot": 1,
 				"radiant_win": true,
 				"hero_id":     11,
+				"game_mode":   22,
+				"lobby_type":  7,
 				"start_time":  clockNow.Add(-time.Hour).Unix(),
 			},
 		})
@@ -266,7 +387,7 @@ func TestPlayerProfileAndRefreshInvalidatesCache(t *testing.T) {
 				return
 			}
 			_ = json.NewEncoder(w).Encode([]map[string]any{
-				{"match_id": 99001, "player_slot": 0, "radiant_win": true, "hero_id": 74, "game_mode": 23, "kills": 12, "deaths": 1, "assists": 9, "duration": 1200, "start_time": time.Now().Unix()},
+				{"match_id": 99001, "player_slot": 0, "radiant_win": true, "hero_id": 74, "game_mode": 23, "lobby_type": 0, "kills": 12, "deaths": 1, "assists": 9, "duration": 1200, "start_time": time.Now().Unix()},
 			})
 		case r.Method == http.MethodGet && r.URL.Path == "/api/players/172287252":
 			_ = json.NewEncoder(w).Encode(map[string]any{
@@ -336,6 +457,8 @@ func TestRecentMatchesSQLitePersistenceAndRefreshEviction(t *testing.T) {
 					"player_slot": 0,
 					"radiant_win": true,
 					"hero_id":     11,
+					"game_mode":   22,
+					"lobby_type":  7,
 					"start_time":  fixedNow.Add(-time.Hour).Unix(),
 				},
 			})
@@ -465,6 +588,8 @@ func TestRecentMatches429StaleCacheGraceFallback(t *testing.T) {
 					"player_slot": 0,
 					"radiant_win": true,
 					"hero_id":     74,
+					"game_mode":   22,
+					"lobby_type":  7,
 					"start_time":  clockNow.Add(-time.Hour).Unix(),
 				},
 			})
@@ -547,7 +672,7 @@ func TestRecentMatchesFromEnvUses120sTTLAndAPIKey(t *testing.T) {
 		n := calls
 		mu.Unlock()
 		_ = json.NewEncoder(w).Encode([]map[string]any{
-			{"match_id": int64(2000 + n), "player_slot": 0, "radiant_win": true, "hero_id": 1, "start_time": clockNow.Add(-time.Hour).Unix()},
+			{"match_id": int64(2000 + n), "player_slot": 0, "radiant_win": true, "hero_id": 1, "game_mode": 22, "lobby_type": 7, "start_time": clockNow.Add(-time.Hour).Unix()},
 		})
 	}))
 	defer srv.Close()

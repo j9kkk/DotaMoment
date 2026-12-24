@@ -4,6 +4,7 @@ import { MemoryRouter } from 'react-router-dom';
 import { describe, expect, it, vi } from 'vitest';
 import { AuthProvider } from '../context/AuthContext';
 import { Studio } from '../pages/Studio';
+import { formatMatchMode } from '../utils/format';
 
 function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
@@ -182,5 +183,16 @@ describe('Studio page', () => {
     expect(createJobCalls).toHaveLength(1);
     expect(createJobCalls[0].force).toBe(true);
     expect(fetchMock).toHaveBeenCalled();
+  });
+
+  it('formats match mode accurately by combining game_mode and lobby_type', () => {
+    expect(formatMatchMode(22, 7)).toBe('天梯全选');
+    expect(formatMatchMode(22, 0)).toBe('普通全选');
+    expect(formatMatchMode(3, 7)).toBe('天梯随机征召');
+    expect(formatMatchMode(2, 7)).toBe('天梯队长模式');
+    expect(formatMatchMode(23, 0)).toBe('快速模式');
+    expect(formatMatchMode(2, 9)).toBe('勇士联赛 · 队长模式');
+    expect(formatMatchMode(2, 2)).toBe('锦标赛 · 队长模式');
+    expect(formatMatchMode(22)).toBe('天梯/全选');
   });
 });

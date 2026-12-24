@@ -1154,6 +1154,19 @@ func TestRecentMatchesAPI(t *testing.T) {
 			}
 			_ = json.NewEncoder(w).Encode([]map[string]any{
 				{
+					"match_id":    9163804669,
+					"player_slot": 1,
+					"radiant_win": false,
+					"hero_id":     35,
+					"kills":       0,
+					"deaths":      5,
+					"assists":     0,
+					"duration":    3042,
+					"start_time":  nowSec,
+					"game_mode":   19,
+					"lobby_type":  12,
+				},
+				{
 					"match_id":    9117197032,
 					"player_slot": 0,
 					"radiant_win": true,
@@ -1164,6 +1177,7 @@ func TestRecentMatchesAPI(t *testing.T) {
 					"duration":    2310,
 					"start_time":  nowSec,
 					"game_mode":   23,
+					"lobby_type":  0,
 				},
 			})
 		case r.Method == http.MethodGet && r.URL.Path == "/api/players/172287252/matches":
@@ -1197,7 +1211,7 @@ func TestRecentMatchesAPI(t *testing.T) {
 	if err := json.NewDecoder(resp.Body).Decode(&list); err != nil {
 		t.Fatalf("解析响应失败: %v", err)
 	}
-	if len(list) != 1 || list[0].MatchID != 9117197032 || list[0].HeroCN != "齐天大圣" || !list[0].Win || list[0].GameMode != 23 || list[0].ReplayExpired {
+	if len(list) != 1 || list[0].MatchID != 9117197032 || list[0].HeroCN != "齐天大圣" || !list[0].Win || list[0].GameMode != 23 || list[0].LobbyType != 0 || list[0].ReplayExpired {
 		t.Fatalf("近期战绩返回不符: %+v", list)
 	}
 
@@ -2090,7 +2104,7 @@ func TestRecentMatchesRateLimit429AndStaleCacheHeader(t *testing.T) {
 			return
 		}
 		_ = json.NewEncoder(w).Encode([]map[string]any{
-			{"match_id": 777777, "player_slot": 0, "radiant_win": true, "hero_id": 114, "kills": 10, "deaths": 1, "assists": 5, "duration": 1800, "start_time": time.Now().Unix()},
+			{"match_id": 777777, "player_slot": 0, "radiant_win": true, "hero_id": 114, "game_mode": 22, "lobby_type": 7, "kills": 10, "deaths": 1, "assists": 5, "duration": 1800, "start_time": time.Now().Unix()},
 		})
 	}))
 	t.Cleanup(od.Close)

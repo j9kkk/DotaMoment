@@ -253,6 +253,7 @@ export interface RecentMatch {
   duration: number;
   start_time: number;
   game_mode: number;
+  lobby_type?: number;
   replay_expired: boolean;
 }
 

@@ -51,11 +51,27 @@ type CheckResult struct {
 
 // Watcher 执行单用户手动检测与低 QPS 错峰后台定时巡检。
 type Watcher struct {
-	store       *Store
-	fetcher     MatchFetcher
-	entitlement EntitlementChecker
-	cfg         Config
-	logger      *slog.Logger
+	store         *Store
+	fetcher       MatchFetcher
+	entitlement   EntitlementChecker
+	autoRenderer  AutoRenderer
+	alertNotifier AlertNotifier
+	cfg           Config
+	logger        *slog.Logger
+}
+
+// SetAutoRenderer 注入可选的创作者月卡赛后自动渲染入队钩子。
+func (w *Watcher) SetAutoRenderer(r AutoRenderer) {
+	if w != nil {
+		w.autoRenderer = r
+	}
+}
+
+// SetAlertNotifier 注入可选的高光提醒触达钩子（微信订阅消息 / 已验证邮箱）。
+func (w *Watcher) SetAlertNotifier(n AlertNotifier) {
+	if w != nil {
+		w.alertNotifier = n
+	}
 }
 
 // New 构造赛后自动监测器。
@@ -155,6 +171,41 @@ func (w *Watcher) CheckUser(ctx context.Context, userID string) (*CheckResult, e
 			continue
 		}
 		if created && inserted != nil {
+			if watch.AutoRender && w.autoRenderer != nil {
+				dailyLimit := clampAutoRenderLimit(watch.AutoRenderDailyLimit)
+				todayCount, cerr := w.store.CountAutoRenderedToday(uid, nowTime)
+				if cerr != nil {
+					w.logger.Warn("watcher count auto rendered today failed", "user_id", uid, "err", cerr)
+				} else if todayCount < dailyLimit {
+					jobID, aerr := w.autoRenderer.EnqueueAutoRender(ctx, AutoRenderRequest{
+						UserID:    uid,
+						Steam32ID: watch.Steam32ID,
+						MatchID:   m.MatchID,
+						HeroCN:    m.HeroCN,
+					})
+					if aerr != nil {
+						w.logger.Warn("watcher auto render enqueue failed", "user_id", uid, "match_id", m.MatchID, "err", aerr)
+					} else if trimmedID := strings.TrimSpace(jobID); trimmedID != "" {
+						if serr := w.store.SetAlertAutoJobID(inserted.ID, trimmedID); serr != nil {
+							w.logger.Warn("watcher set alert auto_job_id failed", "alert_id", inserted.ID, "job_id", trimmedID, "err", serr)
+						} else {
+							inserted.AutoJobID = trimmedID
+							inserted.Status = StatusRendered
+						}
+					}
+				}
+			}
+			if w.alertNotifier != nil && (watch.NotifyWeChat || watch.EmailNotify) {
+				if nerr := w.alertNotifier.NotifyAlert(ctx, AlertNotifyEvent{
+					UserID:       uid,
+					Alert:        *inserted,
+					NotifyWeChat: watch.NotifyWeChat,
+					EmailNotify:  watch.EmailNotify,
+					AutoJobID:    inserted.AutoJobID,
+				}); nerr != nil {
+					w.logger.Warn("watcher alert notify failed", "user_id", uid, "match_id", m.MatchID, "err", nerr)
+				}
+			}
 			newAlerts = append(newAlerts, *inserted)
 		}
 	}

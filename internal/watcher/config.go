@@ -14,10 +14,13 @@ import (
 
 const (
 	DefaultLocalOwnerID      = "local_default"
-	DefaultMinKills          = 10
-	MinAllowedKills          = 5
-	MaxAllowedKills          = 30
-	StatusUnread             = "unread"
+	DefaultMinKills             = 10
+	MinAllowedKills             = 5
+	MaxAllowedKills             = 30
+	DefaultAutoRenderDailyLimit = 2
+	MinAutoRenderDailyLimit     = 1
+	MaxAutoRenderDailyLimit     = 5
+	StatusUnread                = "unread"
 	StatusDismissed          = "dismissed"
 	StatusRendered           = "rendered"
 	CodeSubscriptionRequired = "SUBSCRIPTION_REQUIRED"
@@ -74,6 +77,33 @@ type RecentMatch struct {
 // MatchFetcher 抽象上游最近对局拉取器（避免 internal/watcher 导入 internal/replay）。
 type MatchFetcher interface {
 	RecentMatches(ctx context.Context, steam32ID int64) ([]RecentMatch, error)
+}
+
+// AutoRenderRequest 描述赛后自动入队渲染任务的参数。
+type AutoRenderRequest struct {
+	UserID    string
+	Steam32ID int64
+	MatchID   int64
+	HeroCN    string
+}
+
+// AutoRenderer 抽象创作者月卡赛后自动入队渲染能力（仅消耗月卡额度，绝不扣付费积分）。
+type AutoRenderer interface {
+	EnqueueAutoRender(ctx context.Context, req AutoRenderRequest) (jobID string, err error)
+}
+
+// AlertNotifyEvent 描述新发现高光局或自动入队后的触达通知事件。
+type AlertNotifyEvent struct {
+	UserID       string
+	Alert        WatchAlert
+	NotifyWeChat bool
+	EmailNotify  bool
+	AutoJobID    string
+}
+
+// AlertNotifier 抽象赛后高光提醒的微信/邮件触达发送器。
+type AlertNotifier interface {
+	NotifyAlert(ctx context.Context, ev AlertNotifyEvent) error
 }
 
 // Config 控制赛后自动监测的后台轮询频率、错峰间隔与手动检测冷却期。

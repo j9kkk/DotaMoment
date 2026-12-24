@@ -135,6 +135,8 @@ type Server struct {
 	MasterSyncEnabled bool
 	// ClipsTTLDays 控制远端母带索引 master_tapes 的过期天数（默认 7）。
 	ClipsTTLDays int
+	// ShowcaseRequireApproval 控制投稿作品是否需管理员设为精选后才在公开广场展示（默认 false）。
+	ShowcaseRequireApproval bool
 	// previewMu 与 previewFlights 实现 per-(match_id, steam32_id) singleflight 并发合并。
 	previewMu      sync.Mutex
 	previewFlights map[[2]int64]*previewCall
@@ -534,11 +536,16 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/jobs", s.handleCreateJob)
 	mux.HandleFunc("GET /api/jobs", s.handleListJobs)
 	mux.HandleFunc("GET /api/jobs/{id}", s.handleGetJob)
+	mux.HandleFunc("PATCH /api/jobs/{id}/publish", s.handlePublishJob)
 	mux.HandleFunc("POST /api/jobs/{id}/cancel", s.handleCancelJob)
 	mux.HandleFunc("DELETE /api/jobs/{id}", s.handleDeleteJob)
 	mux.HandleFunc("GET /api/jobs/{id}/video", s.handleVideo)
 	mux.HandleFunc("GET /api/jobs/{id}/poster", s.handlePoster)
 	mux.HandleFunc("GET /api/jobs/{id}/cover", s.handleCover)
+	mux.HandleFunc("GET /api/showcase", s.handleListShowcase)
+	mux.HandleFunc("POST /api/showcase/{id}/like", s.handleToggleShowcaseLike)
+	mux.HandleFunc("POST /api/showcase/{id}/view", s.handleRecordShowcaseView)
+	mux.HandleFunc("GET /api/me/recap", s.handleGetCreatorRecap)
 
 	mux.Handle("POST /api/worker/claim", workerAuth(http.HandlerFunc(s.handleClaim)))
 	mux.Handle("GET /api/worker/jobs/{id}/replay", workerAuth(http.HandlerFunc(s.handleWorkerReplay)))
@@ -1386,6 +1393,9 @@ func (s *Server) authorizeJobRead(r *http.Request, job *Job) (bool, bool, string
 	if tok != "" && job.ShareToken != "" && subtle.ConstantTimeCompare([]byte(tok), []byte(job.ShareToken)) == 1 {
 		return true, true, tok
 	}
+	if s.isJobPublicShowcase(job) {
+		return true, true, ""
+	}
 	return false, false, ""
 }
 
@@ -1437,6 +1447,7 @@ func (s *Server) handleListJobs(w http.ResponseWriter, r *http.Request) {
 		s.decorateJobMediaURLs(job, "")
 	}
 	s.populateQueueInfo(list...)
+	s.populateLikedByMe(r, list...)
 	writeJSON(w, http.StatusOK, list)
 }
 
@@ -1460,6 +1471,7 @@ func (s *Server) handleGetJob(w http.ResponseWriter, r *http.Request) {
 	}
 	s.decorateJobMediaURLs(job, shareTok)
 	s.populateQueueInfo(job)
+	s.populateLikedByMe(r, job)
 	if isShareVisitor {
 		job.CostCredits = 0
 		job.BillingState = ""
@@ -2955,6 +2967,94 @@ func toAnalyzerCustomClips(customClips []CustomClipReq) []analyzer.CustomClipInp
 		}
 	}
 	return out
+}
+
+// EnqueueCreatorAutoRender 供赛后自动监测在命中高光局且用户开启 auto_render 时自动入队。
+// 安全护栏（AUTH_ENABLED=1）：严格仅消耗有效创作者月卡/体验卡的剩余配额（quota_remaining > 0），
+// 绝不扣减任何付费积分；无有效订阅或配额用尽时安静跳过返回 ("", nil)。
+func (s *Server) EnqueueCreatorAutoRender(ctx context.Context, userID string, matchID, steam32ID int64) (string, error) {
+	if s == nil || s.Store == nil || matchID <= 0 || steam32ID <= 0 {
+		return "", nil
+	}
+	uid := strings.TrimSpace(userID)
+	_, defaultID, _ := s.templates()
+	templateID := defaultID
+	if templateID == "" {
+		templateID = DefaultTemplateID
+	}
+	wmFalse := false
+	opts := (&RenderOptions{
+		Quality:   QualitySocial,
+		Watermark: &wmFalse,
+	}).Normalize()
+
+	s.createMu.Lock()
+	if s.AuthEnabled {
+		if uid == "" || strings.HasPrefix(uid, "guest:") || s.BillingStore == nil {
+			s.createMu.Unlock()
+			return "", nil
+		}
+		if existing, err := s.Store.FindReusableWithOptionsByUser(uid, matchID, steam32ID, templateID, opts); err == nil && existing != nil {
+			s.createMu.Unlock()
+			return existing.ID, nil
+		}
+		sub, err := s.BillingStore.GetActiveSubscription(uid)
+		if err != nil {
+			s.createMu.Unlock()
+			return "", err
+		}
+		if sub == nil || !sub.IsActive(time.Now()) || sub.QuotaRemaining <= 0 {
+			s.createMu.Unlock()
+			return "", nil
+		}
+		jobID, err := newJobID()
+		if err != nil {
+			s.createMu.Unlock()
+			return "", err
+		}
+		shareToken, err := newShareToken()
+		if err != nil {
+			s.createMu.Unlock()
+			return "", err
+		}
+		job, err := s.Store.CreateWithBillingTx(CreateParams{
+			ID:           jobID,
+			MatchID:      matchID,
+			Steam32ID:    steam32ID,
+			TemplateID:   templateID,
+			Priority:     billing.PriorityCreatorSub,
+			Options:      opts,
+			UserID:       uid,
+			CostCredits:  0,
+			BillingState: BillingStateSubQuota,
+			ShareToken:   shareToken,
+		}, func(tx *sql.Tx) error {
+			return s.BillingStore.ConsumeSubQuotaTx(tx, sub.ID)
+		})
+		s.createMu.Unlock()
+		if err != nil {
+			if errors.Is(err, billing.ErrSubQuotaExceeded) || errors.Is(err, billing.ErrSubscriptionNotFound) {
+				return "", nil
+			}
+			return "", err
+		}
+		s.recordJobSubmitEvent(nil, job)
+		go s.analyzeWithForce(job.ID, job.MatchID, job.Steam32ID, job.RenderOptions, false)
+		return job.ID, nil
+	}
+
+	if existing, err := s.Store.FindReusableWithOptions(matchID, steam32ID, templateID, opts); err == nil && existing != nil {
+		s.createMu.Unlock()
+		return existing.ID, nil
+	}
+	job, code, msg := s.createJob(matchID, steam32ID, templateID, opts, "")
+	s.createMu.Unlock()
+	if code != 0 {
+		return "", errors.New(msg)
+	}
+	s.recordJobSubmitEvent(nil, job)
+	go s.analyzeWithForce(job.ID, job.MatchID, job.Steam32ID, job.RenderOptions, false)
+	return job.ID, nil
 }
 
 func newJobID() (string, error) {

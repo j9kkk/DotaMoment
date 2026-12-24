@@ -63,6 +63,9 @@ var ErrWorkerMismatch = errors.New("job owned by another worker")
 // ErrJobNotCancellable 表示任务已处于终态（done/failed/cancelled），不能再主动终止。
 var ErrJobNotCancellable = errors.New("job cannot be cancelled")
 
+// ErrJobNotDone 表示任务尚未完成，不能投稿或设为公开广场精选。
+var ErrJobNotDone = errors.New("job is not done")
+
 // CustomClipReq 是用户手动指定的回放时间段（游戏内秒数）。
 type CustomClipReq struct {
 	StartSec float64              `json:"start_sec"`
@@ -375,6 +378,11 @@ type Job struct {
 	MediaExpiredAt  string               `json:"media_expired_at,omitempty"`
 	MediaExpiresAt  string               `json:"media_expires_at,omitempty"`
 	MasterReused    bool                 `json:"master_reused,omitempty"`
+	IsPublic        bool                 `json:"is_public"`
+	IsFeatured      bool                 `json:"is_featured"`
+	ViewCount       int                  `json:"view_count"`
+	LikeCount       int                  `json:"like_count"`
+	LikedByMe       bool                 `json:"liked_by_me"`
 	NeedsRecord     bool                 `json:"-"`
 	ReadyAt         *time.Time           `json:"ready_at,omitempty"`
 	RenderStartedAt *time.Time           `json:"render_started_at,omitempty"`
@@ -572,6 +580,10 @@ CREATE INDEX IF NOT EXISTS idx_jobs_created ON jobs(created_at DESC);
 		{"finished_at", `ALTER TABLE jobs ADD COLUMN finished_at INTEGER NOT NULL DEFAULT 0`},
 		{"master_reused", `ALTER TABLE jobs ADD COLUMN master_reused INTEGER NOT NULL DEFAULT 0`},
 		{"needs_record", `ALTER TABLE jobs ADD COLUMN needs_record INTEGER NOT NULL DEFAULT 0`},
+		{"is_public", `ALTER TABLE jobs ADD COLUMN is_public INTEGER NOT NULL DEFAULT 0`},
+		{"is_featured", `ALTER TABLE jobs ADD COLUMN is_featured INTEGER NOT NULL DEFAULT 0`},
+		{"view_count", `ALTER TABLE jobs ADD COLUMN view_count INTEGER NOT NULL DEFAULT 0`},
+		{"like_count", `ALTER TABLE jobs ADD COLUMN like_count INTEGER NOT NULL DEFAULT 0`},
 	}
 	for _, m := range migrations {
 		has, err := s.hasColumn("jobs", m.column)
@@ -637,6 +649,29 @@ CREATE INDEX IF NOT EXISTS idx_master_tapes_exp ON master_tapes(expires_at);
 `
 	if _, err := s.db.Exec(masterTapeSchema); err != nil {
 		return fmt.Errorf("初始化 master_tapes 表失败: %w", err)
+	}
+	const showcaseSchema = `
+CREATE INDEX IF NOT EXISTS idx_jobs_public_showcase ON jobs(is_public, is_featured DESC, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS job_likes (
+	job_id TEXT NOT NULL,
+	actor_key TEXT NOT NULL,
+	created_at INTEGER NOT NULL,
+	PRIMARY KEY (job_id, actor_key)
+);
+CREATE INDEX IF NOT EXISTS idx_job_likes_actor ON job_likes(actor_key);
+
+CREATE TABLE IF NOT EXISTS job_views (
+	job_id TEXT NOT NULL,
+	actor_key TEXT NOT NULL,
+	bucket_hour INTEGER NOT NULL,
+	created_at INTEGER NOT NULL,
+	PRIMARY KEY (job_id, actor_key, bucket_hour)
+);
+CREATE INDEX IF NOT EXISTS idx_job_views_job ON job_views(job_id);
+`
+	if _, err := s.db.Exec(showcaseSchema); err != nil {
+		return fmt.Errorf("初始化 showcase 互动表失败: %w", err)
 	}
 	return nil
 }
@@ -999,7 +1034,7 @@ func (s *Store) SetPriority(id string, priority int) error {
 	return nil
 }
 
-const jobColumns = `id, batch_id, match_id, steam32_id, template_id, priority, options_json, status, stage, stage_detail, progress, error, highlights, replay_path, retry_count, worker_id, client_ip, video_key, poster_key, cover_key, user_id, cost_credits, billing_state, share_token, media_expired_at, master_reused, needs_record, ready_at, render_started_at, finished_at, created_at, updated_at`
+const jobColumns = `id, batch_id, match_id, steam32_id, template_id, priority, options_json, status, stage, stage_detail, progress, error, highlights, replay_path, retry_count, worker_id, client_ip, video_key, poster_key, cover_key, user_id, cost_credits, billing_state, share_token, media_expired_at, master_reused, needs_record, is_public, is_featured, view_count, like_count, ready_at, render_started_at, finished_at, created_at, updated_at`
 
 func scanJob(sc interface{ Scan(...any) error }) (*Job, error) {
 	var (
@@ -1008,6 +1043,8 @@ func scanJob(sc interface{ Scan(...any) error }) (*Job, error) {
 		highlights      string
 		masterReusedInt int
 		needsRecordInt  int
+		isPublicInt     int
+		isFeaturedInt   int
 		readyUnix       int64
 		renderStartUnix int64
 		finishedUnix    int64
@@ -1018,12 +1055,15 @@ func scanJob(sc interface{ Scan(...any) error }) (*Job, error) {
 		&j.Status, &j.Stage, &j.StageDetail, &j.Progress, &j.Error, &highlights, &j.ReplayPath,
 		&j.RetryCount, &j.WorkerID, &j.ClientIP, &j.VideoKey, &j.PosterKey, &j.CoverKey,
 		&j.UserID, &j.CostCredits, &j.BillingState, &j.ShareToken, &j.MediaExpiredAt,
-		&masterReusedInt, &needsRecordInt, &readyUnix, &renderStartUnix, &finishedUnix,
+		&masterReusedInt, &needsRecordInt, &isPublicInt, &isFeaturedInt, &j.ViewCount, &j.LikeCount,
+		&readyUnix, &renderStartUnix, &finishedUnix,
 		&created, &updated); err != nil {
 		return nil, err
 	}
 	j.MasterReused = masterReusedInt != 0
 	j.NeedsRecord = needsRecordInt != 0
+	j.IsPublic = isPublicInt != 0
+	j.IsFeatured = isFeaturedInt != 0
 	if readyUnix > 0 {
 		t := time.Unix(readyUnix, 0)
 		j.ReadyAt = &t
@@ -1467,8 +1507,10 @@ func (s *Store) DeleteReturningAllMedia(id string) (videoKey, posterKey, coverKe
 	if n, _ := res.RowsAffected(); n != 1 {
 		return "", "", "", ErrJobActive
 	}
-	// 同步清理关联订阅记录（若通知表已初始化，忽略表不存在错误）
+	// 同步清理关联订阅与互动记录（若通知表已初始化，忽略表不存在错误）
 	_, _ = tx.Exec(`DELETE FROM job_subscriptions WHERE job_id = ?`, id)
+	_, _ = tx.Exec(`DELETE FROM job_likes WHERE job_id = ?`, id)
+	_, _ = tx.Exec(`DELETE FROM job_views WHERE job_id = ?`, id)
 	if err := tx.Commit(); err != nil {
 		return "", "", "", err
 	}

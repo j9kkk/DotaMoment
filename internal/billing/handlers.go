@@ -2,6 +2,7 @@ package billing
 
 import (
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"strconv"
@@ -20,6 +21,7 @@ type HandlerDeps struct {
 	GetMatchPreview func(matchID, steam32ID int64) (MatchPreviewMeta, bool)
 	GetGuestQuota   func(r *http.Request, id auth.Identity) (auth.GuestQuotaStatus, error)
 	EstimateQueue   func(priority int, matchID, steam32ID int64, templateID string, hasMasterTape bool) *QueueEstimate
+	OnPromoRedeemed func(r *http.Request, userID string, res *PromoRedeemResult)
 }
 
 // Handlers 提供 /api/billing/plans、/balance、/ledger、/estimate HTTP 接口。
@@ -44,6 +46,7 @@ func (h *Handlers) Register(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/billing/balance", h.handleBalance)
 	mux.HandleFunc("GET /api/billing/ledger", h.handleLedger)
 	mux.HandleFunc("POST /api/billing/estimate", h.handleEstimate)
+	mux.HandleFunc("POST /api/promo/redeem", h.handleRedeemPromo)
 }
 
 func (h *Handlers) identity(r *http.Request) auth.Identity {
@@ -188,6 +191,55 @@ func (h *Handlers) handleEstimate(w http.ResponseWriter, r *http.Request) {
 		)
 	}
 	writeBillingJSON(w, http.StatusOK, decision)
+}
+
+func (h *Handlers) handleRedeemPromo(w http.ResponseWriter, r *http.Request) {
+	id := h.identity(r)
+	if !id.Authenticated || id.User == nil {
+		writeBillingErr(w, http.StatusUnauthorized, "请先登录后兑换福利码", "UNAUTHORIZED")
+		return
+	}
+	if h.store == nil {
+		writeBillingErr(w, http.StatusServiceUnavailable, "计费服务未就绪", "SERVICE_UNAVAILABLE")
+		return
+	}
+	defer r.Body.Close()
+	var req struct {
+		Code string `json:"code"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, maxBillingBodyBytes)).Decode(&req); err != nil {
+		writeBillingErr(w, http.StatusBadRequest, "请求 JSON 格式错误", "BAD_REQUEST")
+		return
+	}
+	if NormalizePromoCode(req.Code) == "" {
+		writeBillingErr(w, http.StatusBadRequest, "福利码不能为空", "BAD_REQUEST")
+		return
+	}
+
+	res, err := h.store.RedeemPromo(id.User.ID, req.Code)
+	if err != nil {
+		switch {
+		case errors.Is(err, ErrPromoNotFound):
+			writeBillingErr(w, http.StatusNotFound, "福利码不存在", "PROMO_NOT_FOUND")
+		case errors.Is(err, ErrPromoDisabled):
+			writeBillingErr(w, http.StatusBadRequest, "该福利码已停用", "PROMO_DISABLED")
+		case errors.Is(err, ErrPromoExpired):
+			writeBillingErr(w, http.StatusBadRequest, "该福利码已过期", "PROMO_EXPIRED")
+		case errors.Is(err, ErrPromoExhausted):
+			writeBillingErr(w, http.StatusConflict, "该福利码已被领完", "PROMO_EXHAUSTED")
+		case errors.Is(err, ErrPromoAlreadyRedeemed):
+			writeBillingErr(w, http.StatusConflict, "您已兑换过该福利码", "PROMO_ALREADY_REDEEMED")
+		case errors.Is(err, ErrPromoInvalid):
+			writeBillingErr(w, http.StatusBadRequest, "福利码参数无效", "BAD_REQUEST")
+		default:
+			writeBillingErr(w, http.StatusInternalServerError, "兑换福利码失败", "INTERNAL_ERROR")
+		}
+		return
+	}
+	if h.deps.OnPromoRedeemed != nil {
+		h.deps.OnPromoRedeemed(r, id.User.ID, res)
+	}
+	writeBillingJSON(w, http.StatusOK, res)
 }
 
 func parseQueryInt(r *http.Request, key string, def int) int {

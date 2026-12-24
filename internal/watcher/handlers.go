@@ -55,10 +55,12 @@ func NewHandlers(deps HandlerDeps) *Handlers {
 	}
 }
 
-// Register 将全部 5 个 /api/me/watch* 路由注册到共享 ServeMux。
+// Register 将全部 /api/me/watch*（及 /api/creator/watch 别名）路由注册到共享 ServeMux。
 func (h *Handlers) Register(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/me/watch", h.handleGetWatch)
 	mux.HandleFunc("PUT /api/me/watch", h.handlePutWatch)
+	mux.HandleFunc("GET /api/creator/watch", h.handleGetWatch)
+	mux.HandleFunc("PUT /api/creator/watch", h.handlePutWatch)
 	mux.HandleFunc("GET /api/me/watch/alerts", h.handleListAlerts)
 	mux.HandleFunc("POST /api/me/watch/alerts/{id}/dismiss", h.handleDismissAlert)
 	mux.HandleFunc("POST /api/me/watch/check-now", h.handleCheckNow)
@@ -134,19 +136,26 @@ func (h *Handlers) handleGetWatch(w http.ResponseWriter, r *http.Request) {
 		writeAPIError(w, http.StatusInternalServerError, "统计未读高光提醒失败", "INTERNAL_ERROR")
 		return
 	}
+	autoRenderedToday, err := h.store.CountAutoRenderedToday(ownerID, h.now())
+	if err != nil {
+		writeAPIError(w, http.StatusInternalServerError, "统计今日自动渲染次数失败", "INTERNAL_ERROR")
+		return
+	}
 
 	var lastCheckedAt *time.Time
 	if watch != nil {
+		watch.AutoRenderedToday = autoRenderedToday
 		lastCheckedAt = watch.LastCheckedAt
 	}
 
 	writeJSON(w, http.StatusOK, map[string]any{
-		"watch":            watch,
-		"eligible":         eligible,
-		"unread_count":     unread,
-		"watcher_enabled":  h.cfg.Enabled,
-		"last_checked_at":  lastCheckedAt,
-		"bound_steam32_id": caller.Steam32ID,
+		"watch":               watch,
+		"eligible":            eligible,
+		"unread_count":        unread,
+		"watcher_enabled":     h.cfg.Enabled,
+		"last_checked_at":     lastCheckedAt,
+		"bound_steam32_id":    caller.Steam32ID,
+		"auto_rendered_today": autoRenderedToday,
 	})
 }
 
@@ -162,10 +171,13 @@ func (h *Handlers) handlePutWatch(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var req struct {
-		Steam32ID    int64 `json:"steam32_id"`
-		Enabled      bool  `json:"enabled"`
-		MinKills     int   `json:"min_kills"`
-		NotifyWeChat bool  `json:"notify_wechat"`
+		Steam32ID            int64 `json:"steam32_id"`
+		Enabled              bool  `json:"enabled"`
+		MinKills             int   `json:"min_kills"`
+		NotifyWeChat         bool  `json:"notify_wechat"`
+		AutoRender           *bool `json:"auto_render"`
+		AutoRenderDailyLimit *int  `json:"auto_render_daily_limit"`
+		EmailNotify          *bool `json:"email_notify"`
 	}
 	if err := decodeStrictJSONBody(r, maxWatchBodyBytes, &req); err != nil {
 		writeAPIError(w, http.StatusBadRequest, "请求体 JSON 格式错误或超过 16 KiB 上限", "BAD_REQUEST")
@@ -213,15 +225,21 @@ func (h *Handlers) handlePutWatch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	watch, err := h.store.UpsertWatch(ownerID, steam32ID, req.Enabled, minKills, req.NotifyWeChat)
+	watch, err := h.store.UpsertWatchWithOptions(
+		ownerID, steam32ID, req.Enabled, minKills, req.NotifyWeChat,
+		req.AutoRender, req.AutoRenderDailyLimit, req.EmailNotify,
+	)
 	if err != nil {
 		writeAPIError(w, http.StatusInternalServerError, "保存自动监测配置失败", "INTERNAL_ERROR")
 		return
 	}
+	autoRenderedToday, _ := h.store.CountAutoRenderedToday(ownerID, h.now())
+	watch.AutoRenderedToday = autoRenderedToday
 	writeJSON(w, http.StatusOK, map[string]any{
-		"ok":       true,
-		"watch":    watch,
-		"eligible": eligible,
+		"ok":                  true,
+		"watch":               watch,
+		"eligible":            eligible,
+		"auto_rendered_today": autoRenderedToday,
 	})
 }
 

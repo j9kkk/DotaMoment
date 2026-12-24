@@ -39,6 +39,7 @@ const (
 
 	PlanCodeCreatorMonthly   = "creator_monthly"
 	PlanCodeCreatorQuarterly = "creator_quarterly"
+	PlanCodeCreatorTrial     = "creator_trial"
 
 	SubStatusActive    = "active"
 	SubStatusExpired   = "expired"
@@ -58,9 +59,12 @@ const (
 	defaultCustomTagCredits       = 3
 	defaultCustomClipsCredits     = 5
 	defaultSignupBonusCredits     = 20
-	defaultReferralInviterCredits = 20
-	defaultReferralInviteeCredits = 10
-	defaultPremiumTemplates       = "combat-rush-9x16,phonk-montage-9x16"
+	defaultReferralInviterCredits        = 20
+	defaultReferralInviteeCredits        = 10
+	defaultReferralMilestone3Credits     = 30
+	defaultReferralMilestone10TrialDays  = 7
+	defaultReferralMilestone10TrialQuota = 10
+	defaultPremiumTemplates              = "combat-rush-9x16,phonk-montage-9x16"
 
 	subRollingCycle = 30 * 24 * time.Hour
 )
@@ -150,10 +154,13 @@ type PricingConfig struct {
 	NoWatermarkCredits     int
 	CustomTagCredits       int
 	CustomClipsCredits     int
-	SignupBonusCredits     int
-	ReferralInviterCredits int
-	ReferralInviteeCredits int
-	PremiumTemplateIDs     []string
+	SignupBonusCredits            int
+	ReferralInviterCredits        int
+	ReferralInviteeCredits        int
+	ReferralMilestone3Credits     int
+	ReferralMilestone10TrialDays  int
+	ReferralMilestone10TrialQuota int
+	PremiumTemplateIDs            []string
 }
 
 // DefaultPricingConfig 返回默认定价基线配置。
@@ -166,10 +173,13 @@ func DefaultPricingConfig() PricingConfig {
 		NoWatermarkCredits:     defaultNoWatermarkCredits,
 		CustomTagCredits:       defaultCustomTagCredits,
 		CustomClipsCredits:     defaultCustomClipsCredits,
-		SignupBonusCredits:     defaultSignupBonusCredits,
-		ReferralInviterCredits: defaultReferralInviterCredits,
-		ReferralInviteeCredits: defaultReferralInviteeCredits,
-		PremiumTemplateIDs:     parseCSVTemplates(defaultPremiumTemplates),
+		SignupBonusCredits:            defaultSignupBonusCredits,
+		ReferralInviterCredits:        defaultReferralInviterCredits,
+		ReferralInviteeCredits:        defaultReferralInviteeCredits,
+		ReferralMilestone3Credits:     defaultReferralMilestone3Credits,
+		ReferralMilestone10TrialDays:  defaultReferralMilestone10TrialDays,
+		ReferralMilestone10TrialQuota: defaultReferralMilestone10TrialQuota,
+		PremiumTemplateIDs:            parseCSVTemplates(defaultPremiumTemplates),
 	}
 }
 
@@ -205,10 +215,13 @@ func PricingConfigFromEnv() PricingConfig {
 		NoWatermarkCredits:     envIntNonNeg("PRICE_NO_WATERMARK", def.NoWatermarkCredits),
 		CustomTagCredits:       envIntNonNeg("PRICE_CUSTOM_TAG", def.CustomTagCredits),
 		CustomClipsCredits:     envIntNonNeg("PRICE_CUSTOM_CLIPS", def.CustomClipsCredits),
-		SignupBonusCredits:     envIntNonNeg("SIGNUP_BONUS_CREDITS", def.SignupBonusCredits),
-		ReferralInviterCredits: envIntNonNeg("REFERRAL_REWARD_INVITER", def.ReferralInviterCredits),
-		ReferralInviteeCredits: envIntNonNeg("REFERRAL_REWARD_INVITEE", def.ReferralInviteeCredits),
-		PremiumTemplateIDs:     premiumIDs,
+		SignupBonusCredits:            envIntNonNeg("SIGNUP_BONUS_CREDITS", def.SignupBonusCredits),
+		ReferralInviterCredits:        envIntNonNeg("REFERRAL_REWARD_INVITER", def.ReferralInviterCredits),
+		ReferralInviteeCredits:        envIntNonNeg("REFERRAL_REWARD_INVITEE", def.ReferralInviteeCredits),
+		ReferralMilestone3Credits:     envIntNonNeg("REFERRAL_MILESTONE_3_CREDITS", def.ReferralMilestone3Credits),
+		ReferralMilestone10TrialDays:  envIntNonNeg("REFERRAL_MILESTONE_10_TRIAL_DAYS", def.ReferralMilestone10TrialDays),
+		ReferralMilestone10TrialQuota: envIntNonNeg("REFERRAL_MILESTONE_10_TRIAL_QUOTA", def.ReferralMilestone10TrialQuota),
+		PremiumTemplateIDs:            premiumIDs,
 	}
 }
 

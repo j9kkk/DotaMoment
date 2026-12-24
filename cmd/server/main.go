@@ -247,6 +247,7 @@ func main() {
 	srv.ClipsTTLDays = cleanupCfg.ClipsTTLDays()
 	srv.PreviewCacheTTL = jobs.PreviewCacheTTLFromEnv()
 	srv.PreviewTimeout = jobs.PreviewTimeoutFromEnv()
+	srv.ShowcaseRequireApproval = jobs.ShowcaseRequireApprovalFromEnv()
 
 	// Phase 2 账号、计费、支付与管理后台处理器装配（AUTH_ENABLED=0 时仍暴露 /api/auth/me 与 /api/billing/estimate 兼容前端）。
 	authMiddleware := auth.NewMiddleware(authStore, authCfg)
@@ -349,10 +350,33 @@ func main() {
 			if err != nil {
 				return nil, err
 			}
+			milestones := make([]auth.ReferralMilestone, 0, len(st.Milestones))
+			for _, m := range st.Milestones {
+				milestones = append(milestones, auth.ReferralMilestone{
+					Key:         m.Key,
+					TargetCount: m.TargetCount,
+					RewardKind:  m.RewardKind,
+					RewardValue: m.RewardValue,
+					RewardLabel: m.RewardLabel,
+					Unlocked:    m.Unlocked,
+					UnlockedAt:  m.UnlockedAt,
+				})
+			}
+			var next *auth.NextReferralMilestone
+			if st.NextMilestone != nil {
+				next = &auth.NextReferralMilestone{
+					Key:         st.NextMilestone.Key,
+					TargetCount: st.NextMilestone.TargetCount,
+					Remaining:   st.NextMilestone.Remaining,
+					RewardLabel: st.NextMilestone.RewardLabel,
+				}
+			}
 			return &auth.ReferralStats{
 				InvitedCount:       st.InvitedCount,
 				RewardedCount:      st.RewardedCount,
 				TotalEarnedCredits: st.TotalEarnedCredits,
+				Milestones:         milestones,
+				NextMilestone:      next,
 			}, nil
 		},
 		BindReferral: func(inviterID, inviteeID string) error {
@@ -369,6 +393,31 @@ func main() {
 			return authStore.GetGuestQuota(id.GuestID, jobs.ClientIP(r, rateCfg.TrustProxyHeaders), time.Now())
 		},
 		EstimateQueue: srv.EstimateQueueForBilling,
+		OnPromoRedeemed: func(r *http.Request, userID string, res *billing.PromoRedeemResult) {
+			if analyticsStore == nil || res == nil {
+				return
+			}
+			src := analytics.SourceWeb
+			if r != nil {
+				if rawSrc := strings.ToLower(strings.TrimSpace(r.Header.Get("X-DM-Source"))); analytics.IsValidSource(rawSrc) {
+					src = rawSrc
+				}
+			}
+			if err := analyticsStore.RecordServerEvent(analytics.Event{
+				EventName: analytics.EventPromoRedeem,
+				UserID:    userID,
+				Source:    src,
+				Meta: map[string]any{
+					"code":            res.Code,
+					"reward_kind":     res.RewardKind,
+					"credits_granted": res.CreditsGranted,
+					"trial_days":      res.TrialDays,
+					"trial_quota":     res.TrialQuota,
+				},
+			}); err != nil {
+				logger.Warn("record promo_redeem analytics event failed", "user_id", userID, "code", res.Code, "error", err)
+			}
+		},
 	})
 	idAdapter := paymentIdentityAdapter{}
 	paySvc := payment.NewService(
@@ -448,6 +497,8 @@ func main() {
 		entitlementAdapter,
 		watcherCfg,
 	)
+	matchWatcher.SetAutoRenderer(watcherAutoRendererAdapter{srv: srv})
+	matchWatcher.SetAlertNotifier(newWatcherAlertNotifierAdapter(authStore, emailSender, notifySender, notifyCfg, logger))
 	watcherHandlers := watcher.NewHandlers(watcher.HandlerDeps{
 		Store:       watcherStore,
 		Watcher:     matchWatcher,
@@ -946,6 +997,10 @@ func (a *adminBackendAdapter) ListJobs(ctx context.Context, filter payment.Admin
 			RetryCount:   j.RetryCount,
 			WorkerID:     j.WorkerID,
 			Error:        j.Error,
+			IsPublic:     j.IsPublic,
+			IsFeatured:   j.IsFeatured,
+			ViewCount:    j.ViewCount,
+			LikeCount:    j.LikeCount,
 			CreatedAt:    j.CreatedAt.UTC(),
 			UpdatedAt:    j.UpdatedAt.UTC(),
 		})
@@ -1130,6 +1185,153 @@ func (a *adminBackendAdapter) CancelJob(ctx context.Context, jobID, operatorID, 
 	}, nil
 }
 
+func (a *adminBackendAdapter) FeatureJob(ctx context.Context, jobID string, isFeatured, isPublic *bool, operatorID, reason string) (*payment.AdminJobFeatureResult, error) {
+	updated, err := a.jobStore.AdminSetJobShowcase(jobID, isFeatured, isPublic)
+	if err != nil {
+		switch {
+		case errors.Is(err, jobs.ErrNotFound):
+			return nil, payment.ErrJobNotFound
+		case errors.Is(err, jobs.ErrJobNotDone):
+			return nil, payment.ErrJobNotDone
+		default:
+			return nil, err
+		}
+	}
+	actor := strings.TrimSpace(operatorID)
+	if actor == "" {
+		actor = adminActorFromContext(ctx)
+	}
+	detail := fmt.Sprintf("job_id=%s is_public=%v is_featured=%v", updated.ID, updated.IsPublic, updated.IsFeatured)
+	if r := strings.TrimSpace(reason); r != "" {
+		detail += " reason=" + r
+	}
+	_ = a.authStore.RecordAudit(
+		actor,
+		updated.UserID,
+		"admin_job_feature",
+		"ok",
+		"",
+		"",
+		detail,
+	)
+	return &payment.AdminJobFeatureResult{
+		OK:         true,
+		JobID:      updated.ID,
+		IsPublic:   updated.IsPublic,
+		IsFeatured: updated.IsFeatured,
+	}, nil
+}
+
+func (a *adminBackendAdapter) ListPromos(ctx context.Context, limit, offset int) ([]payment.AdminPromoItem, int, error) {
+	list, total, err := a.billingStore.ListPromoCodes(limit, offset)
+	if err != nil {
+		return nil, 0, err
+	}
+	items := make([]payment.AdminPromoItem, 0, len(list))
+	for _, p := range list {
+		items = append(items, toAdminPromoItem(p))
+	}
+	return items, total, nil
+}
+
+func (a *adminBackendAdapter) CreatePromos(ctx context.Context, req payment.AdminCreatePromoRequest, operatorID string) ([]payment.AdminPromoItem, error) {
+	created, err := a.billingStore.CreatePromoCodes(billing.CreatePromoInput{
+		Code:          req.Code,
+		Prefix:        req.Prefix,
+		Count:         req.Count,
+		RewardKind:    req.RewardKind,
+		CreditsAmount: req.CreditsAmount,
+		TrialDays:     req.TrialDays,
+		TrialQuota:    req.TrialQuota,
+		MaxUses:       req.MaxUses,
+		PerUserLimit:  req.PerUserLimit,
+		Campaign:      req.Campaign,
+		ExpiresAt:     req.ExpiresAt,
+		Note:          req.Note,
+	})
+	if err != nil {
+		switch {
+		case errors.Is(err, billing.ErrPromoCodeConflict):
+			return nil, payment.ErrPromoCodeConflict
+		case errors.Is(err, billing.ErrPromoInvalid):
+			return nil, fmt.Errorf("%w: %v", payment.ErrInvalidArgument, err)
+		default:
+			return nil, err
+		}
+	}
+	actor := strings.TrimSpace(operatorID)
+	if actor == "" {
+		actor = adminActorFromContext(ctx)
+	}
+	firstCode := ""
+	if len(created) > 0 {
+		firstCode = created[0].Code
+	}
+	_ = a.authStore.RecordAudit(
+		actor,
+		"",
+		"admin_promo_create",
+		"ok",
+		"",
+		"",
+		fmt.Sprintf("count=%d first_code=%s reward_kind=%s campaign=%s", len(created), firstCode, req.RewardKind, strings.TrimSpace(req.Campaign)),
+	)
+	items := make([]payment.AdminPromoItem, 0, len(created))
+	for _, p := range created {
+		items = append(items, toAdminPromoItem(p))
+	}
+	return items, nil
+}
+
+func (a *adminBackendAdapter) UpdatePromo(ctx context.Context, id, status string, note *string, operatorID string) (*payment.AdminPromoItem, error) {
+	updated, err := a.billingStore.UpdatePromoCode(id, status, note)
+	if err != nil {
+		switch {
+		case errors.Is(err, billing.ErrPromoNotFound):
+			return nil, payment.ErrPromoNotFound
+		case errors.Is(err, billing.ErrPromoInvalid):
+			return nil, fmt.Errorf("%w: %v", payment.ErrInvalidArgument, err)
+		default:
+			return nil, err
+		}
+	}
+	actor := strings.TrimSpace(operatorID)
+	if actor == "" {
+		actor = adminActorFromContext(ctx)
+	}
+	_ = a.authStore.RecordAudit(
+		actor,
+		"",
+		"admin_promo_update",
+		"ok",
+		"",
+		"",
+		fmt.Sprintf("promo_id=%s code=%s status=%s", updated.ID, updated.Code, updated.Status),
+	)
+	item := toAdminPromoItem(*updated)
+	return &item, nil
+}
+
+func toAdminPromoItem(p billing.PromoCode) payment.AdminPromoItem {
+	return payment.AdminPromoItem{
+		ID:            p.ID,
+		Code:          p.Code,
+		RewardKind:    p.RewardKind,
+		CreditsAmount: p.CreditsAmount,
+		TrialDays:     p.TrialDays,
+		TrialQuota:    p.TrialQuota,
+		MaxUses:       p.MaxUses,
+		UsedCount:     p.UsedCount,
+		PerUserLimit:  p.PerUserLimit,
+		Campaign:      p.Campaign,
+		Status:        p.Status,
+		ExpiresAt:     p.ExpiresAt,
+		Note:          p.Note,
+		CreatedAt:     p.CreatedAt,
+		UpdatedAt:     p.UpdatedAt,
+	}
+}
+
 func adminActorFromContext(ctx context.Context) string {
 	id := auth.IdentityFromContext(ctx)
 	if id.Authenticated && id.User != nil && strings.TrimSpace(id.User.ID) != "" {
@@ -1236,4 +1438,118 @@ func (a watcherMatchFetcherAdapter) RecentMatches(ctx context.Context, steam32ID
 		})
 	}
 	return out, nil
+}
+
+type watcherAutoRendererAdapter struct {
+	srv *jobs.Server
+}
+
+func (a watcherAutoRendererAdapter) EnqueueAutoRender(ctx context.Context, req watcher.AutoRenderRequest) (string, error) {
+	if a.srv == nil {
+		return "", nil
+	}
+	return a.srv.EnqueueCreatorAutoRender(ctx, req.UserID, req.MatchID, req.Steam32ID)
+}
+
+type watcherAlertNotifierAdapter struct {
+	authStore    *auth.Store
+	mailer       auth.EmailSender
+	notifySender notify.Sender
+	notifyCfg    notify.Config
+	logger       interface{ Warn(msg string, args ...any) }
+
+	mu       sync.Mutex
+	cooldown map[string]time.Time
+}
+
+func newWatcherAlertNotifierAdapter(
+	authStore *auth.Store,
+	mailer auth.EmailSender,
+	notifySender notify.Sender,
+	notifyCfg notify.Config,
+	logger interface{ Warn(msg string, args ...any) },
+) *watcherAlertNotifierAdapter {
+	return &watcherAlertNotifierAdapter{
+		authStore:    authStore,
+		mailer:       mailer,
+		notifySender: notifySender,
+		notifyCfg:    notifyCfg,
+		logger:       logger,
+		cooldown:     make(map[string]time.Time),
+	}
+}
+
+func (a *watcherAlertNotifierAdapter) NotifyAlert(ctx context.Context, ev watcher.AlertNotifyEvent) error {
+	if a == nil || a.authStore == nil {
+		return nil
+	}
+	uid := strings.TrimSpace(ev.UserID)
+	if uid == "" {
+		return nil
+	}
+
+	now := time.Now()
+	a.mu.Lock()
+	if prev, ok := a.cooldown[uid]; ok && now.Sub(prev) < 5*time.Minute {
+		a.mu.Unlock()
+		return nil
+	}
+	a.cooldown[uid] = now
+	a.mu.Unlock()
+
+	u, err := a.authStore.GetUserByID(uid)
+	if err != nil || u == nil {
+		return nil
+	}
+
+	hero := strings.TrimSpace(ev.Alert.HeroCN)
+	if hero == "" {
+		hero = "Dota 2 英雄"
+	}
+	kda := fmt.Sprintf("%d/%d/%d", ev.Alert.Kills, ev.Alert.Deaths, ev.Alert.Assists)
+
+	if ev.EmailNotify && u.EmailVerified && strings.TrimSpace(u.Email) != "" {
+		if ps, ok := a.mailer.(auth.PlainEmailSender); ok {
+			subject := fmt.Sprintf("【Dota Moment】赛后高光提醒：%s %s", hero, kda)
+			body := fmt.Sprintf(
+				"您好 %s，\r\n\r\n监测到您的对局 %d（%s，KDA %s）触发高光提醒：%s。\r\n",
+				u.Nickname, ev.Alert.MatchID, hero, kda, ev.Alert.Reason,
+			)
+			if ev.AutoJobID != "" {
+				body += fmt.Sprintf("系统已使用您的创作者月卡额度自动入队渲染（任务 ID：%s）。\r\n", ev.AutoJobID)
+			} else {
+				body += "登录 Dota Moment 即可一键生成高光成片。\r\n"
+			}
+			body += "\r\n—— Dota Moment 团队\r\n"
+			if serr := ps.SendPlainEmail(ctx, u.Email, subject, body); serr != nil && a.logger != nil {
+				a.logger.Warn("watcher email alert notify failed", "user_id", uid, "match_id", ev.Alert.MatchID, "error", serr)
+			}
+		}
+	}
+
+	if ev.NotifyWeChat && a.notifySender != nil && strings.TrimSpace(u.WeChatMPOpenID) != "" {
+		tplID := a.notifyCfg.EffectiveTemplateID()
+		if tplID != "" {
+			statusText := "发现高光局"
+			if ev.AutoJobID != "" {
+				statusText = "已自动入队"
+			}
+			msg := notify.SubscribeMessage{
+				ToUser:           strings.TrimSpace(u.WeChatMPOpenID),
+				TemplateID:       tplID,
+				Page:             "pages/studio/index",
+				MiniProgramState: a.notifyCfg.EffectiveMiniProgramState(),
+				Lang:             "zh_CN",
+				Data: map[string]notify.SubscribeField{
+					"thing1":  {Value: fmt.Sprintf("%s %s", hero, kda)},
+					"phrase2": {Value: statusText},
+					"time3":   {Value: now.UTC().Format("2006-01-02 15:04")},
+				},
+			}
+			if serr := a.notifySender.Send(ctx, msg); serr != nil && a.logger != nil {
+				a.logger.Warn("watcher wechat alert notify failed", "user_id", uid, "match_id", ev.Alert.MatchID, "error", serr)
+			}
+		}
+	}
+	return nil
 }

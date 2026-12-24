@@ -73,6 +73,14 @@ type SourceBreakdownItem struct {
 	PaidOrders     int    `json:"paid_orders"`
 }
 
+// GrowthSummary 汇总 Stage A 增长关键事件计数。
+type GrowthSummary struct {
+	ShowcaseOpens       int `json:"showcase_opens"`
+	ShowcaseCloneClicks int `json:"showcase_clone_clicks"`
+	PromoRedeems        int `json:"promo_redeems"`
+	PosterDownloads     int `json:"poster_downloads"`
+}
+
 // FunnelReport 为 GET /api/admin/funnel 的冻结响应结构。
 type FunnelReport struct {
 	Days        int                   `json:"days"`
@@ -83,6 +91,7 @@ type FunnelReport struct {
 	Templates   []TemplatePerfItem    `json:"templates"`
 	Daily       []DailyBucket         `json:"daily"`
 	Sources     []SourceBreakdownItem `json:"sources"`
+	Growth      *GrowthSummary        `json:"growth,omitempty"`
 }
 
 type funnelStepMeta struct {
@@ -376,6 +385,10 @@ func (s *Store) QueryFunnel(days int, now time.Time) (*FunnelReport, error) {
 	if err != nil {
 		return nil, err
 	}
+	growth, err := s.queryGrowth(fromUnix, toUnix)
+	if err != nil {
+		return nil, err
+	}
 
 	return &FunnelReport{
 		Days:        days,
@@ -386,7 +399,29 @@ func (s *Store) QueryFunnel(days int, now time.Time) (*FunnelReport, error) {
 		Templates:   templates,
 		Daily:       daily,
 		Sources:     sources,
+		Growth:      growth,
 	}, nil
+}
+
+func (s *Store) queryGrowth(fromUnix, toUnix int64) (*GrowthSummary, error) {
+	var g GrowthSummary
+	err := s.db.QueryRow(`
+SELECT
+	COALESCE(SUM(CASE WHEN event_name = ? THEN 1 ELSE 0 END), 0),
+	COALESCE(SUM(CASE WHEN event_name = ? THEN 1 ELSE 0 END), 0),
+	COALESCE(SUM(CASE WHEN event_name = ? THEN 1 ELSE 0 END), 0),
+	COALESCE(SUM(CASE WHEN event_name = ? THEN 1 ELSE 0 END), 0)
+FROM analytics_events
+WHERE created_at >= ? AND created_at < ?
+  AND event_name IN (?, ?, ?, ?)
+`, EventShowcaseOpen, EventShowcaseCloneClick, EventPromoRedeem, EventPosterDownload,
+		fromUnix, toUnix,
+		EventShowcaseOpen, EventShowcaseCloneClick, EventPromoRedeem, EventPosterDownload,
+	).Scan(&g.ShowcaseOpens, &g.ShowcaseCloneClicks, &g.PromoRedeems, &g.PosterDownloads)
+	if err != nil {
+		return nil, fmt.Errorf("analytics: query growth summary failed: %w", err)
+	}
+	return &g, nil
 }
 
 func (s *Store) querySteps(fromUnix, toUnix int64) ([]FunnelStep, error) {

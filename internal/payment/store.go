@@ -55,6 +55,9 @@ var (
 	ErrNegativeBalance    = errors.New("balance cannot be negative")
 	ErrUserNotFound       = errors.New("user not found")
 	ErrInvalidArgument    = errors.New("invalid argument")
+	ErrPromoNotFound      = errors.New("promo not found")
+	ErrPromoCodeConflict  = errors.New("promo code conflict")
+	ErrJobNotDone         = errors.New("job is not done")
 )
 
 var beijingLoc = time.FixedZone("CST", 8*3600)

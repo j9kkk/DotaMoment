@@ -18,18 +18,23 @@ const (
 	LedgerKindTopup          = "topup"
 	LedgerKindSubGrant       = "sub_grant"
 	LedgerKindReferralReward = "referral_reward"
+	LedgerKindPromoRedeem    = "promo_redeem"
 	LedgerKindAdminAdjust    = "admin_adjust"
 	LedgerKindAdminRefund    = "admin_refund"
 
 	RefTypeJob          = "job"
 	RefTypeOrder        = "order"
 	RefTypeReferral     = "referral"
+	RefTypePromo        = "promo"
 	RefTypeSubscription = "subscription"
 	RefTypeAdmin        = "admin"
 	RefTypeSignup       = "signup"
 
 	ReferralStatusBound    = "bound"
 	ReferralStatusRewarded = "rewarded"
+
+	ReferralMilestoneKey3  = "invite_3"
+	ReferralMilestoneKey10 = "invite_10"
 )
 
 var (
@@ -76,11 +81,32 @@ type AdminAdjustResult struct {
 	LedgerID int64  `json:"ledger_id"`
 }
 
-// ReferralStatsSummary 表示邀请统计结果。
+// ReferralMilestoneProgress 描述单档邀请阶梯里程碑的解锁进度。
+type ReferralMilestoneProgress struct {
+	Key         string     `json:"key"`
+	TargetCount int        `json:"target_count"`
+	RewardKind  string     `json:"reward_kind"` // "credits" | "trial_sub"
+	RewardValue int        `json:"reward_value"`
+	RewardLabel string     `json:"reward_label"`
+	Unlocked    bool       `json:"unlocked"`
+	UnlockedAt  *time.Time `json:"unlocked_at,omitempty"`
+}
+
+// NextReferralMilestone 描述距离下一档未解锁里程碑的剩余目标。
+type NextReferralMilestone struct {
+	Key         string `json:"key"`
+	TargetCount int    `json:"target_count"`
+	Remaining   int    `json:"remaining"`
+	RewardLabel string `json:"reward_label"`
+}
+
+// ReferralStatsSummary 表示邀请统计结果及阶梯里程碑进度。
 type ReferralStatsSummary struct {
-	InvitedCount       int `json:"invited_count"`
-	RewardedCount      int `json:"rewarded_count"`
-	TotalEarnedCredits int `json:"total_earned_credits"`
+	InvitedCount       int                         `json:"invited_count"`
+	RewardedCount      int                         `json:"rewarded_count"`
+	TotalEarnedCredits int                         `json:"total_earned_credits"`
+	Milestones         []ReferralMilestoneProgress `json:"milestones,omitempty"`
+	NextMilestone      *NextReferralMilestone      `json:"next_milestone,omitempty"`
 }
 
 // Store 持久化积分账户、双录账本、订阅月卡与邀请返点，共享 jobs.Store 的同一个 *sql.DB。
@@ -177,6 +203,48 @@ CREATE TABLE IF NOT EXISTS referrals (
 	created_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_referrals_inviter ON referrals(inviter_user_id);
+
+CREATE TABLE IF NOT EXISTS referral_milestones (
+	inviter_user_id TEXT NOT NULL,
+	milestone_key TEXT NOT NULL,
+	reward_kind TEXT NOT NULL,
+	reward_value INTEGER NOT NULL DEFAULT 0,
+	granted_at INTEGER NOT NULL,
+	PRIMARY KEY (inviter_user_id, milestone_key)
+);
+
+CREATE TABLE IF NOT EXISTS promo_codes (
+	id TEXT PRIMARY KEY,
+	code TEXT NOT NULL UNIQUE,
+	reward_kind TEXT NOT NULL,
+	credits_amount INTEGER NOT NULL DEFAULT 0,
+	trial_days INTEGER NOT NULL DEFAULT 0,
+	trial_quota INTEGER NOT NULL DEFAULT 0,
+	max_uses INTEGER NOT NULL DEFAULT 1,
+	used_count INTEGER NOT NULL DEFAULT 0,
+	per_user_limit INTEGER NOT NULL DEFAULT 1,
+	campaign TEXT NOT NULL DEFAULT '',
+	status TEXT NOT NULL DEFAULT 'active',
+	expires_at INTEGER NOT NULL DEFAULT 0,
+	note TEXT NOT NULL DEFAULT '',
+	created_at INTEGER NOT NULL,
+	updated_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_promo_codes_created ON promo_codes(created_at DESC);
+
+CREATE TABLE IF NOT EXISTS promo_redemptions (
+	id INTEGER PRIMARY KEY AUTOINCREMENT,
+	promo_id TEXT NOT NULL,
+	code TEXT NOT NULL,
+	user_id TEXT NOT NULL,
+	reward_kind TEXT NOT NULL,
+	credits_granted INTEGER NOT NULL DEFAULT 0,
+	trial_days INTEGER NOT NULL DEFAULT 0,
+	trial_quota INTEGER NOT NULL DEFAULT 0,
+	redeemed_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_promo_redemptions_promo_user ON promo_redemptions(promo_id, user_id);
+CREATE INDEX IF NOT EXISTS idx_promo_redemptions_user ON promo_redemptions(user_id, redeemed_at DESC);
 `
 	if _, err := s.db.Exec(ddl); err != nil {
 		return fmt.Errorf("billing migrate: %w", err)
@@ -839,6 +907,104 @@ INSERT INTO subscriptions (
 	return sub.EffectiveAt(now), nil
 }
 
+// GrantTrialSubscriptionTx 在同一事务内发放或顺延创作者体验会员（用于福利码与邀请里程碑）。
+// 若用户已持有有效订阅，则在其到期时间基础上叠加 trialDays 并将月度配额增加 trialQuota（不降级原有月卡/季卡 plan_code）。
+func (s *Store) GrantTrialSubscriptionTx(tx *sql.Tx, userID string, trialDays, trialQuota int, sourceRef string) (*Subscription, error) {
+	if tx == nil {
+		return nil, errors.New("billing: tx is nil")
+	}
+	uid := strings.TrimSpace(userID)
+	if uid == "" || trialDays <= 0 || trialQuota <= 0 {
+		return nil, errors.New("billing: invalid trial subscription arguments")
+	}
+	now := s.now().UTC()
+	nowUnix := now.Unix()
+	addDur := time.Duration(trialDays) * 24 * time.Hour
+
+	var (
+		sub         Subscription
+		startedUnix int64
+		expiresUnix int64
+		resetUnix   int64
+	)
+	err := tx.QueryRow(`
+SELECT id, user_id, plan_code, status, started_at, expires_at, monthly_quota, used_quota, quota_reset_at, source_order_no
+FROM subscriptions
+WHERE user_id = ? AND status = ? AND expires_at > ?
+ORDER BY expires_at DESC
+LIMIT 1`, uid, SubStatusActive, nowUnix).Scan(
+		&sub.ID, &sub.UserID, &sub.PlanCode, &sub.Status,
+		&startedUnix, &expiresUnix, &sub.MonthlyQuota, &sub.UsedQuota, &resetUnix, &sub.SourceOrderNo,
+	)
+
+	if err == nil {
+		sub.StartedAt = time.Unix(startedUnix, 0).UTC()
+		sub.ExpiresAt = time.Unix(expiresUnix, 0).UTC()
+		sub.QuotaResetAt = time.Unix(resetUnix, 0).UTC()
+
+		newExpiresAt := sub.ExpiresAt.Add(addDur)
+		usedQuota := sub.UsedQuota
+		resetAt := sub.QuotaResetAt
+		if !now.Before(resetAt) {
+			usedQuota = 0
+			resetAt = advanceQuotaResetAt(resetAt, now, newExpiresAt)
+		}
+		sub.ExpiresAt = newExpiresAt
+		sub.MonthlyQuota += trialQuota
+		sub.UsedQuota = usedQuota
+		sub.QuotaResetAt = resetAt
+		if strings.TrimSpace(sourceRef) != "" {
+			sub.SourceOrderNo = strings.TrimSpace(sourceRef)
+		}
+
+		if _, err := tx.Exec(`
+UPDATE subscriptions
+SET expires_at = ?, monthly_quota = ?, used_quota = ?, quota_reset_at = ?, source_order_no = ?, updated_at = ?
+WHERE id = ?`,
+			sub.ExpiresAt.Unix(), sub.MonthlyQuota, sub.UsedQuota, sub.QuotaResetAt.Unix(), sub.SourceOrderNo, nowUnix, sub.ID,
+		); err != nil {
+			return nil, err
+		}
+		return sub.EffectiveAt(now), nil
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return nil, err
+	}
+
+	subID, idErr := newSubID()
+	if idErr != nil {
+		return nil, idErr
+	}
+	expiresAt := now.Add(addDur)
+	resetAt := now.Add(subRollingCycle)
+	if resetAt.After(expiresAt) {
+		resetAt = expiresAt
+	}
+	sub = Subscription{
+		ID:            subID,
+		UserID:        uid,
+		PlanCode:      PlanCodeCreatorTrial,
+		Status:        SubStatusActive,
+		StartedAt:     now,
+		ExpiresAt:     expiresAt,
+		MonthlyQuota:  trialQuota,
+		UsedQuota:     0,
+		QuotaResetAt:  resetAt,
+		SourceOrderNo: strings.TrimSpace(sourceRef),
+	}
+	if _, err := tx.Exec(`
+INSERT INTO subscriptions (
+	id, user_id, plan_code, status, started_at, expires_at,
+	monthly_quota, used_quota, quota_reset_at, source_order_no, created_at, updated_at
+) VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?)`,
+		sub.ID, sub.UserID, sub.PlanCode, sub.Status, sub.StartedAt.Unix(), sub.ExpiresAt.Unix(),
+		sub.MonthlyQuota, sub.QuotaResetAt.Unix(), sub.SourceOrderNo, nowUnix, nowUnix,
+	); err != nil {
+		return nil, err
+	}
+	return sub.EffectiveAt(now), nil
+}
+
 // BindReferralTx 在事务内记录邀请绑定关系（invitee_user_id 全局唯一，重复调用幂等忽略）。
 func (s *Store) BindReferralTx(tx *sql.Tx, inviterUserID, inviteeUserID string) error {
 	if tx == nil {
@@ -946,10 +1112,112 @@ WHERE invitee_user_id = ? AND status = ?`,
 			return false, err
 		}
 	}
+
+	var rewardedCount int
+	if err := tx.QueryRow(
+		`SELECT COUNT(*) FROM referrals WHERE inviter_user_id = ? AND status = ?`,
+		inviterUserID, ReferralStatusRewarded,
+	).Scan(&rewardedCount); err != nil {
+		return false, err
+	}
+	if err := s.grantReferralMilestonesTx(tx, inviterUserID, rewardedCount, nowUnix); err != nil {
+		return false, err
+	}
 	return true, nil
 }
 
-// GetReferralStats 查询邀请人的累计邀请人数、已成片发奖人数与累计获得积分。
+type referralMilestoneSpec struct {
+	key         string
+	targetCount int
+	rewardKind  string
+	rewardValue int
+	trialQuota  int
+	rewardLabel string
+}
+
+func (s *Store) referralMilestoneSpecs() []referralMilestoneSpec {
+	m3Credits := s.pricing.ReferralMilestone3Credits
+	if m3Credits <= 0 {
+		m3Credits = defaultReferralMilestone3Credits
+	}
+	m10Days := s.pricing.ReferralMilestone10TrialDays
+	if m10Days <= 0 {
+		m10Days = defaultReferralMilestone10TrialDays
+	}
+	m10Quota := s.pricing.ReferralMilestone10TrialQuota
+	if m10Quota <= 0 {
+		m10Quota = defaultReferralMilestone10TrialQuota
+	}
+	return []referralMilestoneSpec{
+		{
+			key:         ReferralMilestoneKey3,
+			targetCount: 3,
+			rewardKind:  PromoRewardCredits,
+			rewardValue: m3Credits,
+			rewardLabel: fmt.Sprintf("+%d 积分", m3Credits),
+		},
+		{
+			key:         ReferralMilestoneKey10,
+			targetCount: 10,
+			rewardKind:  PromoRewardTrialSub,
+			rewardValue: m10Days,
+			trialQuota:  m10Quota,
+			rewardLabel: fmt.Sprintf("%d 天创作者体验卡（%d 次额度）", m10Days, m10Quota),
+		},
+	}
+}
+
+func (s *Store) grantReferralMilestonesTx(tx *sql.Tx, inviterUserID string, rewardedCount int, nowUnix int64) error {
+	for _, spec := range s.referralMilestoneSpecs() {
+		if rewardedCount < spec.targetCount {
+			continue
+		}
+		res, err := tx.Exec(`
+INSERT OR IGNORE INTO referral_milestones (
+	inviter_user_id, milestone_key, reward_kind, reward_value, granted_at
+) VALUES (?, ?, ?, ?, ?)`,
+			inviterUserID, spec.key, spec.rewardKind, spec.rewardValue, nowUnix,
+		)
+		if err != nil {
+			return err
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return err
+		}
+		if n == 0 {
+			continue
+		}
+
+		idemKey := fmt.Sprintf("referral:milestone:%s:%s", spec.key, inviterUserID)
+		switch spec.rewardKind {
+		case PromoRewardCredits:
+			if spec.rewardValue > 0 {
+				if err := s.GrantTx(
+					tx,
+					inviterUserID,
+					spec.rewardValue,
+					LedgerKindReferralReward,
+					RefTypeReferral,
+					"milestone:"+spec.key,
+					idemKey,
+					fmt.Sprintf("邀请达 %d 人里程碑奖励", spec.targetCount),
+				); err != nil {
+					return err
+				}
+			}
+		case PromoRewardTrialSub:
+			if spec.rewardValue > 0 && spec.trialQuota > 0 {
+				if _, err := s.GrantTrialSubscriptionTx(tx, inviterUserID, spec.rewardValue, spec.trialQuota, idemKey); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	return nil
+}
+
+// GetReferralStats 查询邀请人的累计邀请人数、已成片发奖人数、累计获得积分及里程碑进度。
 func (s *Store) GetReferralStats(inviterUserID string) (*ReferralStatsSummary, error) {
 	var st ReferralStatsSummary
 	err := s.db.QueryRow(`
@@ -962,6 +1230,73 @@ WHERE inviter_user_id = ?`, inviterUserID).Scan(&st.InvitedCount, &st.RewardedCo
 	if err != nil {
 		return nil, err
 	}
+
+	unlockedMap := make(map[string]time.Time)
+	var milestoneCredits int
+	rows, err := s.db.Query(`
+SELECT milestone_key, reward_kind, reward_value, granted_at
+FROM referral_milestones
+WHERE inviter_user_id = ?`, inviterUserID)
+	if err != nil {
+		return nil, err
+	}
+	for rows.Next() {
+		var (
+			key       string
+			kind      string
+			val       int
+			grantedAt int64
+		)
+		if serr := rows.Scan(&key, &kind, &val, &grantedAt); serr != nil {
+			_ = rows.Close()
+			return nil, serr
+		}
+		unlockedMap[key] = time.Unix(grantedAt, 0).UTC()
+		if kind == PromoRewardCredits && val > 0 {
+			milestoneCredits += val
+		}
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return nil, err
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+
+	st.TotalEarnedCredits += milestoneCredits
+
+	specs := s.referralMilestoneSpecs()
+	milestones := make([]ReferralMilestoneProgress, 0, len(specs))
+	var next *NextReferralMilestone
+	for _, spec := range specs {
+		item := ReferralMilestoneProgress{
+			Key:         spec.key,
+			TargetCount: spec.targetCount,
+			RewardKind:  spec.rewardKind,
+			RewardValue: spec.rewardValue,
+			RewardLabel: spec.rewardLabel,
+		}
+		if t, ok := unlockedMap[spec.key]; ok {
+			item.Unlocked = true
+			tCopy := t
+			item.UnlockedAt = &tCopy
+		} else if next == nil {
+			rem := spec.targetCount - st.RewardedCount
+			if rem < 0 {
+				rem = 0
+			}
+			next = &NextReferralMilestone{
+				Key:         spec.key,
+				TargetCount: spec.targetCount,
+				Remaining:   rem,
+				RewardLabel: spec.rewardLabel,
+			}
+		}
+		milestones = append(milestones, item)
+	}
+	st.Milestones = milestones
+	st.NextMilestone = next
 	return &st, nil
 }
 

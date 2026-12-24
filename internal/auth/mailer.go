@@ -30,6 +30,11 @@ type EmailSender interface {
 	Provider() string // "smtp" | "sandbox"
 }
 
+// PlainEmailSender 为可选扩展接口，供赛后高光通知等业务发送纯文本通知邮件。
+type PlainEmailSender interface {
+	SendPlainEmail(ctx context.Context, toEmail, subject, body string) error
+}
+
 // NewEmailSender 根据配置构造邮件发送器：
 // 当 EMAIL_PROVIDER=="smtp"，或配置了 SMTP_HOST 且 EMAIL_PROVIDER!="sandbox" 时返回 SMTPSender，
 // 否则返回 SandboxSender。
@@ -81,6 +86,12 @@ func (s *SMTPSender) Provider() string {
 
 // SendVerificationCode 通过 SMTP 发送中文 UTF-8 验证码邮件。
 func (s *SMTPSender) SendVerificationCode(ctx context.Context, toEmail, purpose, code string, ttl time.Duration) error {
+	subject, body := buildVerificationEmailContent(purpose, code, ttl)
+	return s.SendPlainEmail(ctx, toEmail, subject, body)
+}
+
+// SendPlainEmail 通过 SMTP 发送中文 UTF-8 纯文本通知邮件。
+func (s *SMTPSender) SendPlainEmail(ctx context.Context, toEmail, subject, body string) error {
 	if s.host == "" {
 		return errors.New("auth mailer: SMTP_HOST is not configured")
 	}
@@ -97,7 +108,6 @@ func (s *SMTPSender) SendVerificationCode(ctx context.Context, toEmail, purpose,
 		envelopeFrom = strings.TrimSpace(parsed.Address)
 	}
 
-	subject, body := buildVerificationEmailContent(purpose, code, ttl)
 	rawMsg := buildRFC5322Message(fromHeader, toEmail, subject, body, time.Now().UTC())
 
 	timeout := s.timeout
@@ -237,6 +247,23 @@ func (s *SandboxSender) SendVerificationCode(ctx context.Context, toEmail, purpo
 		"code", code,
 		"ttl_sec", int(ttl.Seconds()),
 	)
+	return nil
+}
+
+// SendPlainEmail 在沙箱模式下记录通知邮件并打印结构化日志。
+func (s *SandboxSender) SendPlainEmail(ctx context.Context, toEmail, subject, body string) error {
+	normEmail := strings.ToLower(strings.TrimSpace(toEmail))
+	key := "plain:" + normEmail
+	s.mu.Lock()
+	s.lastMap[key] = SandboxMessage{
+		Email:   normEmail,
+		Purpose: "plain",
+		Code:    strings.TrimSpace(subject),
+		SentAt:  time.Now().UTC(),
+	}
+	s.count++
+	s.mu.Unlock()
+	slog.Info("auth email sandbox plain message", "email", normEmail, "subject", strings.TrimSpace(subject))
 	return nil
 }
 

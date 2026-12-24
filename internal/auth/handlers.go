@@ -30,11 +30,32 @@ type BillingSummary struct {
 	Subscription any
 }
 
+// ReferralMilestone 描述单档邀请阶梯里程碑的解锁进度（供 GET /api/me/referral 返回）。
+type ReferralMilestone struct {
+	Key         string     `json:"key"`
+	TargetCount int        `json:"target_count"`
+	RewardKind  string     `json:"reward_kind"`
+	RewardValue int        `json:"reward_value"`
+	RewardLabel string     `json:"reward_label"`
+	Unlocked    bool       `json:"unlocked"`
+	UnlockedAt  *time.Time `json:"unlocked_at,omitempty"`
+}
+
+// NextReferralMilestone 描述距离下一档里程碑的剩余目标。
+type NextReferralMilestone struct {
+	Key         string `json:"key"`
+	TargetCount int    `json:"target_count"`
+	Remaining   int    `json:"remaining"`
+	RewardLabel string `json:"reward_label"`
+}
+
 // ReferralStats 表示用户邀请统计数据（供 GET /api/me/referral 返回）。
 type ReferralStats struct {
-	InvitedCount       int `json:"invited_count"`
-	RewardedCount      int `json:"rewarded_count"`
-	TotalEarnedCredits int `json:"total_earned_credits"`
+	InvitedCount       int                    `json:"invited_count"`
+	RewardedCount      int                    `json:"rewarded_count"`
+	TotalEarnedCredits int                    `json:"total_earned_credits"`
+	Milestones         []ReferralMilestone    `json:"-"`
+	NextMilestone      *NextReferralMilestone `json:"-"`
 }
 
 // HandlerDeps 注入跨包可选回调，保持 internal/auth 与 internal/billing 解耦。
@@ -1256,14 +1277,21 @@ func (h *Handlers) handleGetReferral(w http.ResponseWriter, r *http.Request) {
 	if rewardInvitee <= 0 {
 		rewardInvitee = defaultRewardInvitee
 	}
-	writeAuthJSON(w, http.StatusOK, map[string]any{
+	resp := map[string]any{
 		"referral_code":  u.ReferralCode,
 		"share_url":      shareURL,
 		"referred_by":    u.ReferredBy,
 		"reward_inviter": rewardInviter,
 		"reward_invitee": rewardInvitee,
 		"stats":          stats,
-	})
+	}
+	if len(stats.Milestones) > 0 {
+		resp["milestones"] = stats.Milestones
+	}
+	if stats.NextMilestone != nil {
+		resp["next_milestone"] = stats.NextMilestone
+	}
+	writeAuthJSON(w, http.StatusOK, resp)
 }
 
 func (h *Handlers) handleBindReferral(w http.ResponseWriter, r *http.Request) {

@@ -65,6 +65,10 @@ type AdminJobItem struct {
 	RetryCount   int       `json:"retry_count"`
 	WorkerID     string    `json:"worker_id"`
 	Error        string    `json:"error"`
+	IsPublic     bool      `json:"is_public"`
+	IsFeatured   bool      `json:"is_featured"`
+	ViewCount    int       `json:"view_count"`
+	LikeCount    int       `json:"like_count"`
 	CreatedAt    time.Time `json:"created_at"`
 	UpdatedAt    time.Time `json:"updated_at"`
 }
@@ -131,6 +135,61 @@ type AdminOrderRefundBackend interface {
 	RefundOrder(ctx context.Context, orderNo, operatorID, reason string) (*AdminRefundResult, error)
 }
 
+// AdminPromoItem 是管理后台福利码列表与详情的视图结构。
+type AdminPromoItem struct {
+	ID            string     `json:"id"`
+	Code          string     `json:"code"`
+	RewardKind    string     `json:"reward_kind"`
+	CreditsAmount int        `json:"credits_amount"`
+	TrialDays     int        `json:"trial_days"`
+	TrialQuota    int        `json:"trial_quota"`
+	MaxUses       int        `json:"max_uses"`
+	UsedCount     int        `json:"used_count"`
+	PerUserLimit  int        `json:"per_user_limit"`
+	Campaign      string     `json:"campaign,omitempty"`
+	Status        string     `json:"status"`
+	ExpiresAt     *time.Time `json:"expires_at,omitempty"`
+	Note          string     `json:"note,omitempty"`
+	CreatedAt     time.Time  `json:"created_at"`
+	UpdatedAt     time.Time  `json:"updated_at"`
+}
+
+// AdminCreatePromoRequest 描述 POST /api/admin/promos 的创建参数。
+type AdminCreatePromoRequest struct {
+	Code          string
+	Prefix        string
+	Count         int
+	RewardKind    string
+	CreditsAmount int
+	TrialDays     int
+	TrialQuota    int
+	MaxUses       int
+	PerUserLimit  int
+	Campaign      string
+	ExpiresAt     *time.Time
+	Note          string
+}
+
+// AdminPromoBackend 为可选扩展接口，供管理后台管理活动福利码并写入审计日志。
+type AdminPromoBackend interface {
+	ListPromos(ctx context.Context, limit, offset int) ([]AdminPromoItem, int, error)
+	CreatePromos(ctx context.Context, req AdminCreatePromoRequest, operatorID string) ([]AdminPromoItem, error)
+	UpdatePromo(ctx context.Context, id, status string, note *string, operatorID string) (*AdminPromoItem, error)
+}
+
+// AdminJobFeatureResult 是 PATCH /api/admin/jobs/{id}/feature 的响应结构。
+type AdminJobFeatureResult struct {
+	OK         bool   `json:"ok"`
+	JobID      string `json:"job_id"`
+	IsPublic   bool   `json:"is_public"`
+	IsFeatured bool   `json:"is_featured"`
+}
+
+// AdminJobFeatureBackend 为可选扩展接口，供管理员设置作品广场精选/公开状态并写入审计日志。
+type AdminJobFeatureBackend interface {
+	FeatureJob(ctx context.Context, jobID string, isFeatured, isPublic *bool, operatorID, reason string) (*AdminJobFeatureResult, error)
+}
+
 // AdminHandlers 提供 /api/admin/* 轻量管理后台接口。
 type AdminHandlers struct {
 	backend     AdminBackend
@@ -165,6 +224,10 @@ func (h *AdminHandlers) Register(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/admin/overview", h.handleOverview)
 	mux.HandleFunc("GET /api/admin/jobs", h.handleListJobs)
 	mux.HandleFunc("POST /api/admin/jobs/{id}/cancel", h.handleCancelJob)
+	mux.HandleFunc("PATCH /api/admin/jobs/{id}/feature", h.handleFeatureJob)
+	mux.HandleFunc("GET /api/admin/promos", h.handleListPromos)
+	mux.HandleFunc("POST /api/admin/promos", h.handleCreatePromos)
+	mux.HandleFunc("PATCH /api/admin/promos/{id}", h.handleUpdatePromo)
 	mux.HandleFunc("GET /api/admin/orders", h.handleListOrders)
 	mux.HandleFunc("POST /api/admin/orders/{order_no}/refund", h.handleRefundOrder)
 	mux.HandleFunc("GET /api/admin/users", h.handleListUsers)
@@ -575,6 +638,243 @@ func (h *AdminHandlers) handleCancelJob(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	writeJSON(w, http.StatusOK, res)
+}
+
+func (h *AdminHandlers) handleFeatureJob(w http.ResponseWriter, r *http.Request) {
+	caller, ok := h.authorize(w, r)
+	if !ok {
+		return
+	}
+	ctrl, ok := h.backend.(AdminJobFeatureBackend)
+	if !ok || ctrl == nil {
+		writeAPIError(w, http.StatusServiceUnavailable, "广场精选管理未启用", "SERVICE_UNAVAILABLE")
+		return
+	}
+	jobID := strings.TrimSpace(r.PathValue("id"))
+	if jobID == "" {
+		writeAPIError(w, http.StatusBadRequest, "缺少任务 ID", "BAD_REQUEST")
+		return
+	}
+	var req struct {
+		IsFeatured *bool  `json:"is_featured"`
+		IsPublic   *bool  `json:"is_public"`
+		Reason     string `json:"reason"`
+	}
+	if err := decodeJSONBody(r, maxPaymentJSONBody, &req); err != nil {
+		writeAPIError(w, http.StatusBadRequest, "请求体 JSON 格式错误", "BAD_REQUEST")
+		return
+	}
+	if req.IsFeatured == nil && req.IsPublic == nil {
+		writeAPIError(w, http.StatusBadRequest, "至少提供 is_featured 或 is_public 之一", "BAD_REQUEST")
+		return
+	}
+	operatorID := strings.TrimSpace(caller.UserID)
+	if operatorID == "" {
+		operatorID = "dev_admin"
+	}
+	res, err := ctrl.FeatureJob(r.Context(), jobID, req.IsFeatured, req.IsPublic, operatorID, strings.TrimSpace(req.Reason))
+	if err != nil {
+		switch {
+		case errors.Is(err, ErrJobNotFound):
+			writeAPIError(w, http.StatusNotFound, "任务不存在", "NOT_FOUND")
+		case errors.Is(err, ErrJobNotDone):
+			writeAPIError(w, http.StatusConflict, "仅已完成的成片可加入公开广场或设为精选", "JOB_NOT_DONE")
+		default:
+			writeAPIError(w, http.StatusInternalServerError, "更新广场精选状态失败: "+err.Error(), "INTERNAL_ERROR")
+		}
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (h *AdminHandlers) handleListPromos(w http.ResponseWriter, r *http.Request) {
+	if _, ok := h.authorize(w, r); !ok {
+		return
+	}
+	ctrl, ok := h.backend.(AdminPromoBackend)
+	if !ok || ctrl == nil {
+		writeAPIError(w, http.StatusServiceUnavailable, "福利码管理未启用", "SERVICE_UNAVAILABLE")
+		return
+	}
+	limit := parseQueryInt(r, "limit", 50, 1, 200)
+	offset := parseQueryInt(r, "offset", 0, 0, 1_000_000)
+	items, total, err := ctrl.ListPromos(r.Context(), limit, offset)
+	if err != nil {
+		writeAPIError(w, http.StatusInternalServerError, "查询福利码列表失败", "INTERNAL_ERROR")
+		return
+	}
+	if items == nil {
+		items = make([]AdminPromoItem, 0)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"items": items,
+		"total": total,
+	})
+}
+
+func (h *AdminHandlers) handleCreatePromos(w http.ResponseWriter, r *http.Request) {
+	caller, ok := h.authorize(w, r)
+	if !ok {
+		return
+	}
+	ctrl, ok := h.backend.(AdminPromoBackend)
+	if !ok || ctrl == nil {
+		writeAPIError(w, http.StatusServiceUnavailable, "福利码管理未启用", "SERVICE_UNAVAILABLE")
+		return
+	}
+	var req struct {
+		Code          string          `json:"code"`
+		Prefix        string          `json:"prefix"`
+		Count         int             `json:"count"`
+		RewardKind    string          `json:"reward_kind"`
+		CreditsAmount int             `json:"credits_amount"`
+		TrialDays     int             `json:"trial_days"`
+		TrialQuota    int             `json:"trial_quota"`
+		MaxUses       int             `json:"max_uses"`
+		PerUserLimit  int             `json:"per_user_limit"`
+		Campaign      string          `json:"campaign"`
+		ExpiresAt     json.RawMessage `json:"expires_at"`
+		Note          string          `json:"note"`
+	}
+	if err := decodeJSONBody(r, maxPaymentJSONBody, &req); err != nil {
+		writeAPIError(w, http.StatusBadRequest, "请求体 JSON 格式错误", "BAD_REQUEST")
+		return
+	}
+	expiresAt, err := parseFlexibleTime(req.ExpiresAt)
+	if err != nil {
+		writeAPIError(w, http.StatusBadRequest, "expires_at 时间格式非法", "BAD_REQUEST")
+		return
+	}
+	operatorID := strings.TrimSpace(caller.UserID)
+	if operatorID == "" {
+		operatorID = "dev_admin"
+	}
+	items, err := ctrl.CreatePromos(r.Context(), AdminCreatePromoRequest{
+		Code:          req.Code,
+		Prefix:        req.Prefix,
+		Count:         req.Count,
+		RewardKind:    req.RewardKind,
+		CreditsAmount: req.CreditsAmount,
+		TrialDays:     req.TrialDays,
+		TrialQuota:    req.TrialQuota,
+		MaxUses:       req.MaxUses,
+		PerUserLimit:  req.PerUserLimit,
+		Campaign:      req.Campaign,
+		ExpiresAt:     expiresAt,
+		Note:          req.Note,
+	}, operatorID)
+	if err != nil {
+		switch {
+		case errors.Is(err, ErrPromoCodeConflict):
+			writeAPIError(w, http.StatusConflict, "福利码已存在", "PROMO_CODE_CONFLICT")
+		case errors.Is(err, ErrInvalidArgument):
+			writeAPIError(w, http.StatusBadRequest, err.Error(), "BAD_REQUEST")
+		default:
+			writeAPIError(w, http.StatusInternalServerError, "创建福利码失败: "+err.Error(), "INTERNAL_ERROR")
+		}
+		return
+	}
+	if items == nil {
+		items = make([]AdminPromoItem, 0)
+	}
+	writeJSON(w, http.StatusCreated, map[string]any{
+		"items": items,
+	})
+}
+
+func (h *AdminHandlers) handleUpdatePromo(w http.ResponseWriter, r *http.Request) {
+	caller, ok := h.authorize(w, r)
+	if !ok {
+		return
+	}
+	ctrl, ok := h.backend.(AdminPromoBackend)
+	if !ok || ctrl == nil {
+		writeAPIError(w, http.StatusServiceUnavailable, "福利码管理未启用", "SERVICE_UNAVAILABLE")
+		return
+	}
+	promoID := strings.TrimSpace(r.PathValue("id"))
+	if promoID == "" {
+		writeAPIError(w, http.StatusBadRequest, "缺少福利码 ID", "BAD_REQUEST")
+		return
+	}
+	var req struct {
+		Status string  `json:"status"`
+		Note   *string `json:"note"`
+	}
+	if err := decodeJSONBody(r, maxPaymentJSONBody, &req); err != nil {
+		writeAPIError(w, http.StatusBadRequest, "请求体 JSON 格式错误", "BAD_REQUEST")
+		return
+	}
+	status := strings.ToLower(strings.TrimSpace(req.Status))
+	if status != "active" && status != "disabled" {
+		writeAPIError(w, http.StatusBadRequest, `status 仅支持 "active" 或 "disabled"`, "BAD_REQUEST")
+		return
+	}
+	operatorID := strings.TrimSpace(caller.UserID)
+	if operatorID == "" {
+		operatorID = "dev_admin"
+	}
+	promo, err := ctrl.UpdatePromo(r.Context(), promoID, status, req.Note, operatorID)
+	if err != nil {
+		switch {
+		case errors.Is(err, ErrPromoNotFound):
+			writeAPIError(w, http.StatusNotFound, "福利码不存在", "PROMO_NOT_FOUND")
+		case errors.Is(err, ErrInvalidArgument):
+			writeAPIError(w, http.StatusBadRequest, err.Error(), "BAD_REQUEST")
+		default:
+			writeAPIError(w, http.StatusInternalServerError, "更新福利码失败: "+err.Error(), "INTERNAL_ERROR")
+		}
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":    true,
+		"promo": promo,
+	})
+}
+
+func parseFlexibleTime(raw json.RawMessage) (*time.Time, error) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) || bytes.Equal(trimmed, []byte(`""`)) {
+		return nil, nil
+	}
+	if trimmed[0] == '"' {
+		var s string
+		if err := json.Unmarshal(trimmed, &s); err != nil {
+			return nil, err
+		}
+		s = strings.TrimSpace(s)
+		if s == "" {
+			return nil, nil
+		}
+		layouts := []string{
+			time.RFC3339Nano,
+			time.RFC3339,
+			"2006-01-02T15:04:05",
+			"2006-01-02T15:04",
+			"2006-01-02 15:04:05",
+			"2006-01-02",
+		}
+		for _, layout := range layouts {
+			if t, err := time.Parse(layout, s); err == nil {
+				if layout == "2006-01-02" {
+					t = time.Date(t.Year(), t.Month(), t.Day(), 23, 59, 59, 0, beijingLoc).UTC()
+				} else {
+					t = t.UTC()
+				}
+				return &t, nil
+			}
+		}
+		return nil, errors.New("unsupported time string")
+	}
+	var unix int64
+	if err := json.Unmarshal(trimmed, &unix); err != nil {
+		return nil, err
+	}
+	if unix <= 0 {
+		return nil, nil
+	}
+	t := time.Unix(unix, 0).UTC()
+	return &t, nil
 }
 
 func decodeOptionalJSONBody(r *http.Request, limit int64, dst any) error {

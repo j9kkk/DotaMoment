@@ -13,15 +13,19 @@ const (
 	SourceMiniprogram = "miniprogram"
 	SourceShare       = "share"
 
-	// 客户端允许上报的事件白名单（8 项）
-	EventPageView        = "page_view"
-	EventRecentLookup    = "recent_lookup"
-	EventTemplatePreview = "template_preview"
-	EventSubscribePrompt = "subscribe_prompt"
-	EventSubscribeAccept = "subscribe_accept"
-	EventShareOpen       = "share_open"
-	EventShareCTAClick   = "share_cta_click"
-	EventSaveAlbum       = "save_album"
+	// 客户端允许上报的事件白名单（12 项）
+	EventPageView           = "page_view"
+	EventRecentLookup       = "recent_lookup"
+	EventTemplatePreview    = "template_preview"
+	EventSubscribePrompt    = "subscribe_prompt"
+	EventSubscribeAccept    = "subscribe_accept"
+	EventShareOpen          = "share_open"
+	EventShareCTAClick      = "share_cta_click"
+	EventSaveAlbum          = "save_album"
+	EventShowcaseOpen       = "showcase_open"
+	EventShowcaseCloneClick = "showcase_clone_click"
+	EventPromoRedeem        = "promo_redeem"
+	EventPosterDownload     = "poster_download"
 
 	// 服务端权威事件（仅 RecordServerEvent 可写入，客户端上报一律 400 INVALID_EVENT 拒绝）
 	EventJobSubmit = "job_submit"
@@ -60,7 +64,7 @@ func ConfigFromEnv() Config {
 	}
 }
 
-// IsClientAllowedEvent 判断事件名是否属于客户端允许上报的 8 项白名单。
+// IsClientAllowedEvent 判断事件名是否属于客户端允许上报的 12 项白名单。
 func IsClientAllowedEvent(name string) bool {
 	switch name {
 	case EventPageView,
@@ -70,7 +74,11 @@ func IsClientAllowedEvent(name string) bool {
 		EventSubscribeAccept,
 		EventShareOpen,
 		EventShareCTAClick,
-		EventSaveAlbum:
+		EventSaveAlbum,
+		EventShowcaseOpen,
+		EventShowcaseCloneClick,
+		EventPromoRedeem,
+		EventPosterDownload:
 		return true
 	default:
 		return false

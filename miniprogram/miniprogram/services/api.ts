@@ -13,6 +13,7 @@ import type {
   CreateOrderResponse,
   CreatePresetRequest,
   CreatorPreset,
+  CreatorRecapResponse,
   EstimateRequest,
   Job,
   LedgerResponse,
@@ -23,14 +24,20 @@ import type {
   PreviewRequest,
   PreviewResponse,
   PreviewStatusResponse,
+  PublishJobResponse,
   PublishKitResponse,
   QueueEstimate,
   RecentMatch,
   RecentMatchesResult,
+  RecordShowcaseViewResponse,
+  RedeemPromoResponse,
   SandboxPayResponse,
+  ShowcaseListParams,
+  ShowcaseListResponse,
   SubscribeJobRequest,
   SubscribeJobResponse,
   TemplatesResponse,
+  ToggleShowcaseLikeResponse,
   UpdateWatchRequest,
   WatchAlertsResponse,
   WatchCheckNowResponse,
@@ -351,6 +358,8 @@ export function updateWatchConfig(
   return request<WatchUpdateResponse>('/api/me/watch', { method: 'PUT', data: req }, adapter);
 }
 
+export const saveWatchConfig = updateWatchConfig;
+
 export function listWatchAlerts(
   status: 'unread' | 'all' = 'unread',
   limit = 20,
@@ -378,4 +387,97 @@ export function checkWatchNow(
   adapter: WxAdapter = getDefaultAdapter(),
 ): Promise<WatchCheckNowResponse> {
   return request<WatchCheckNowResponse>('/api/me/watch/check-now', { method: 'POST' }, adapter);
+}
+
+// ==================== Stage A (v0.7-growth) 福利码、公开广场与高光生涯 API ====================
+
+export function redeemPromoCode(
+  code: string,
+  adapter: WxAdapter = getDefaultAdapter(),
+): Promise<RedeemPromoResponse> {
+  return request<RedeemPromoResponse>(
+    '/api/promo/redeem',
+    {
+      method: 'POST',
+      data: { code: String(code || '').trim().toUpperCase() },
+    },
+    adapter,
+  );
+}
+
+export function publishJobToShowcase(
+  jobId: string,
+  isPublic: boolean,
+  adapter: WxAdapter = getDefaultAdapter(),
+): Promise<PublishJobResponse> {
+  return request<PublishJobResponse>(
+    `/api/jobs/${encodeURIComponent(jobId)}/publish`,
+    {
+      method: 'PATCH',
+      data: { is_public: Boolean(isPublic) },
+    },
+    adapter,
+  );
+}
+
+export function listShowcase(
+  params: ShowcaseListParams = {},
+  adapter: WxAdapter = getDefaultAdapter(),
+): Promise<ShowcaseListResponse> {
+  const sort = params.sort || 'featured';
+  const limit = params.limit ?? 20;
+  const offset = params.offset ?? 0;
+  const qsParts: string[] = [`sort=${encodeURIComponent(sort)}`];
+  if (params.aspect !== undefined) {
+    qsParts.push(`aspect=${encodeURIComponent(params.aspect)}`);
+  } else {
+    qsParts.push('aspect=');
+  }
+  if (params.hero) {
+    qsParts.push(`hero=${encodeURIComponent(params.hero)}`);
+  }
+  qsParts.push(`limit=${encodeURIComponent(String(limit))}`);
+  qsParts.push(`offset=${encodeURIComponent(String(offset))}`);
+  return request<ShowcaseListResponse>(`/api/showcase?${qsParts.join('&')}`, {}, adapter);
+}
+
+export function toggleShowcaseLike(
+  jobId: string,
+  like?: boolean,
+  adapter: WxAdapter = getDefaultAdapter(),
+): Promise<ToggleShowcaseLikeResponse> {
+  const data = typeof like === 'boolean' ? { like } : {};
+  return request<ToggleShowcaseLikeResponse>(
+    `/api/showcase/${encodeURIComponent(jobId)}/like`,
+    {
+      method: 'POST',
+      data,
+    },
+    adapter,
+  );
+}
+
+export function recordShowcaseView(
+  jobId: string,
+  adapter: WxAdapter = getDefaultAdapter(),
+): Promise<RecordShowcaseViewResponse> {
+  return request<RecordShowcaseViewResponse>(
+    `/api/showcase/${encodeURIComponent(jobId)}/view`,
+    {
+      method: 'POST',
+      data: {},
+    },
+    adapter,
+  );
+}
+
+export function getCreatorRecap(
+  days = 30,
+  adapter: WxAdapter = getDefaultAdapter(),
+): Promise<CreatorRecapResponse> {
+  return request<CreatorRecapResponse>(
+    `/api/me/recap?days=${encodeURIComponent(String(days))}`,
+    {},
+    adapter,
+  );
 }

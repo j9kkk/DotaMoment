@@ -430,3 +430,89 @@
 .watcher-btn {
   flex: 1;
 }
+
+.promo-card {
+  border-color: rgba(245, 158, 11, 0.4);
+}
+
+.promo-input-row {
+  display: flex;
+  align-items: center;
+  gap: 12rpx;
+}
+
+.promo-input {
+  flex: 1;
+  height: 76rpx;
+}
+
+.promo-btn {
+  min-width: 140rpx;
+  height: 76rpx;
+  flex-shrink: 0;
+}
+
+.milestone-box {
+  background-color: #0d1117;
+  border: 2rpx solid #21262d;
+  border-radius: 14rpx;
+  padding: 16rpx 18rpx;
+}
+
+.milestone-title {
+  font-size: 25rpx;
+  font-weight: 700;
+  color: #f0f6fc;
+}
+
+.milestone-pct {
+  font-size: 24rpx;
+  font-weight: 700;
+}
+
+.milestone-next {
+  font-size: 22rpx;
+  color: #79c0ff;
+}
+
+.milestone-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10rpx;
+}
+
+.milestone-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12rpx;
+  padding: 12rpx 14rpx;
+  border-radius: 10rpx;
+  background-color: #161b22;
+  border: 2rpx solid #21262d;
+}
+
+.milestone-unlocked {
+  border-color: rgba(48, 209, 141, 0.4);
+  background-color: rgba(48, 209, 141, 0.08);
+}
+
+.milestone-item-main {
+  display: flex;
+  align-items: center;
+  gap: 12rpx;
+  flex: 1;
+  min-width: 0;
+}
+
+.milestone-target {
+  font-size: 23rpx;
+  font-weight: 700;
+  color: #f0f6fc;
+  flex-shrink: 0;
+}
+
+.milestone-reward {
+  font-size: 23rpx;
+  color: #c9d1d9;
+}

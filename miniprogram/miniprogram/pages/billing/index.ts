@@ -5,11 +5,14 @@ import type {
   Order,
   PricingSummary,
   ReferralInfoResponse,
+  ReferralMilestone,
   SKU,
   Subscription,
+  UpdateWatchRequest,
   User,
   WatchStatusResponse,
 } from '../../types/api';
+import { trackEvent } from '../../services/analytics';
 import {
   cancelOrder,
   checkWatchNow,
@@ -19,6 +22,7 @@ import {
   getOrder,
   getWatchConfig,
   listOrders,
+  redeemPromoCode,
   updateWatchConfig,
 } from '../../services/api';
 import {
@@ -73,10 +77,44 @@ interface OrderViewItem extends Order {
 const WATCH_MIN_KILLS_MIN = 5;
 const WATCH_MIN_KILLS_MAX = 30;
 const WATCH_QUICK_KILLS = [8, 10, 12, 15];
+const WATCH_DAILY_LIMITS = [1, 2, 3, 5];
 
 function clampMinKills(val: number): number {
   const n = Math.round(Number(val) || 10);
   return Math.max(WATCH_MIN_KILLS_MIN, Math.min(WATCH_MIN_KILLS_MAX, n));
+}
+
+function clampDailyLimit(val: number): number {
+  const n = Math.round(Number(val) || 2);
+  return Math.max(1, Math.min(5, n));
+}
+
+interface ReferralMilestoneView extends ReferralMilestone {
+  statusLabel: string;
+}
+
+function buildReferralMilestonesView(refInfo: ReferralInfoResponse | null): {
+  milestones: ReferralMilestoneView[];
+  nextText: string;
+  progressPct: number;
+} {
+  if (!refInfo || !Array.isArray(refInfo.milestones) || refInfo.milestones.length === 0) {
+    return { milestones: [], nextText: '', progressPct: 0 };
+  }
+  const milestones: ReferralMilestoneView[] = refInfo.milestones.map((m) => ({
+    ...m,
+    statusLabel: m.unlocked ? '已解锁' : `需 ${m.target_count} 人`,
+  }));
+  const rewarded = Number(refInfo.stats?.rewarded_count || 0);
+  const next = refInfo.next_milestone || null;
+  const maxTarget = milestones.reduce((acc, m) => Math.max(acc, Number(m.target_count || 0)), 0);
+  const target = next && next.target_count > 0 ? next.target_count : maxTarget;
+  const progressPct =
+    target > 0 ? Math.max(0, Math.min(100, Math.round((rewarded / target) * 100))) : 0;
+  const nextText = next
+    ? `再邀请 ${next.remaining} 位好友达标即可解锁：${next.reward_label}`
+    : '恭喜！已解锁全部邀请里程碑奖励';
+  return { milestones, nextText, progressPct };
 }
 
 function buildPricingItems(pricing?: PricingSummary | null): PricingItem[] {
@@ -171,6 +209,13 @@ Page({
     watchSavedEnabled: false,
     watchMinKills: 10,
     watchQuickKills: WATCH_QUICK_KILLS,
+    watchAutoRender: false,
+    watchAutoRenderDailyLimit: 2,
+    watchDailyLimits: WATCH_DAILY_LIMITS,
+    watchEmailNotify: false,
+    watchAutoRenderedToday: 0,
+    watchAutoOptionsPresent: false,
+    watchAutoOptionsDirty: false,
     watchEligible: false,
     watcherServiceEnabled: true,
     watchBoundSteam32: 0,
@@ -183,7 +228,16 @@ Page({
     watchError: '',
     watchCheckResultText: '',
 
+    // Stage A (v0.7-growth): 福利码兑换
+    promoCodeInput: '',
+    redeemingPromo: false,
+    promoMessage: '',
+    promoError: '',
+
     referral: null as ReferralInfoResponse | null,
+    referralMilestones: [] as ReferralMilestoneView[],
+    referralNextText: '',
+    referralProgressPct: 0,
     bindRefInput: '',
     bindingRef: false,
 
@@ -278,6 +332,7 @@ Page({
           getWatchConfig(adapter).catch(() => null),
         ]);
 
+        const milestoneView = buildReferralMilestonesView(refInfo);
         this.setData({
           balance: bal.balance,
           frozen: bal.frozen,
@@ -286,6 +341,9 @@ Page({
           planName: bal.subscription ? planNameText(bal.subscription.plan_code) : '',
           subExpiresText: bal.subscription ? fmtISOTime(bal.subscription.expires_at) : '',
           referral: refInfo,
+          referralMilestones: milestoneView.milestones,
+          referralNextText: milestoneView.nextText,
+          referralProgressPct: milestoneView.progressPct,
           ledger: (ledgerRes.items || []).map((item) => {
             const formatted = formatLedgerEntry(item);
             return {
@@ -312,6 +370,9 @@ Page({
           me.auth_enabled === false ? await getWatchConfig(adapter).catch(() => null) : null;
         this.setData({
           referral: null,
+          referralMilestones: [],
+          referralNextText: '',
+          referralProgressPct: 0,
           ledger: [],
           orders: [],
         });
@@ -352,12 +413,26 @@ Page({
     });
     const lastCheckedRaw = watchRes.watch?.last_checked_at ?? watchRes.last_checked_at ?? null;
     const savedEnabled = Boolean(watchRes.watch?.enabled);
+    const hasAutoFields = Boolean(
+      watchRes.watch &&
+        (typeof watchRes.watch.auto_render === 'boolean' ||
+          typeof watchRes.watch.auto_render_daily_limit === 'number' ||
+          typeof watchRes.watch.email_notify === 'boolean'),
+    );
 
     this.setData({
       watchConfigured: Boolean(watchRes.watch),
       watchEnabled: savedEnabled,
       watchSavedEnabled: savedEnabled,
       watchMinKills: clampMinKills(watchRes.watch?.min_kills ?? 10),
+      watchAutoRender: Boolean(watchRes.watch?.auto_render),
+      watchAutoRenderDailyLimit: clampDailyLimit(watchRes.watch?.auto_render_daily_limit ?? 2),
+      watchEmailNotify: Boolean(watchRes.watch?.email_notify),
+      watchAutoRenderedToday: Number(
+        watchRes.auto_rendered_today ?? watchRes.watch?.auto_rendered_today ?? 0,
+      ),
+      watchAutoOptionsPresent: hasAutoFields,
+      watchAutoOptionsDirty: false,
       watchEligible: eligible,
       watcherServiceEnabled,
       watchBoundSteam32: boundSteam32,
@@ -375,6 +450,12 @@ Page({
       watchEnabled: false,
       watchSavedEnabled: false,
       watchMinKills: 10,
+      watchAutoRender: false,
+      watchAutoRenderDailyLimit: 2,
+      watchEmailNotify: false,
+      watchAutoRenderedToday: 0,
+      watchAutoOptionsPresent: false,
+      watchAutoOptionsDirty: false,
       watchEligible: false,
       watcherServiceEnabled: true,
       watchBoundSteam32: 0,
@@ -560,6 +641,12 @@ Page({
         planName: '',
         subExpiresText: '',
         referral: null,
+        referralMilestones: [],
+        referralNextText: '',
+        referralProgressPct: 0,
+        promoCodeInput: '',
+        promoMessage: '',
+        promoError: '',
         ledger: [],
         orders: [],
         emailFormExpanded: true,
@@ -618,6 +705,75 @@ Page({
     const code = this.data.referral?.referral_code;
     if (!code) return;
     await getDefaultAdapter().setClipboardData(code);
+  },
+
+  onPromoCodeInput(e: WechatMiniprogram.CustomEvent<{ value: string }>) {
+    this.setData({
+      promoCodeInput: e.detail.value || '',
+      promoError: '',
+      promoMessage: '',
+    });
+  },
+
+  async handleRedeemPromoCode() {
+    const adapter = getDefaultAdapter();
+    if (this.data.redeemingPromo) return;
+    if (!this.data.authenticated) {
+      await adapter.showToast({ title: '请先登录后再兑换福利码', icon: 'none' });
+      return;
+    }
+
+    const code = this.data.promoCodeInput.trim().toUpperCase();
+    if (!code) {
+      this.setData({ promoError: '请输入福利码', promoMessage: '' });
+      await adapter.showToast({ title: '请输入福利码', icon: 'none' });
+      return;
+    }
+
+    this.setData({ redeemingPromo: true, promoError: '', promoMessage: '' });
+    try {
+      const res = await redeemPromoCode(code, adapter);
+      const rewardMsg =
+        res.message ||
+        (res.reward_kind === 'trial_sub'
+          ? `兑换成功！已获得 ${res.trial_days} 天体验月卡（${res.trial_quota} 次配额）`
+          : `兑换成功！已到账 ${res.credits_granted} 积分`);
+
+      this.setData({
+        promoCodeInput: '',
+        promoMessage: rewardMsg,
+        promoError: '',
+        balance: typeof res.balance === 'number' ? res.balance : this.data.balance,
+        subscription: res.subscription !== undefined ? res.subscription : this.data.subscription,
+        planName: res.subscription ? planNameText(res.subscription.plan_code) : this.data.planName,
+        subExpiresText: res.subscription
+          ? fmtISOTime(res.subscription.expires_at)
+          : this.data.subExpiresText,
+      });
+
+      void trackEvent(
+        {
+          event_name: 'promo_redeem',
+          source: 'miniprogram',
+          meta: {
+            code: res.code || code,
+            reward_kind: res.reward_kind,
+            credits_granted: res.credits_granted,
+            trial_days: res.trial_days,
+          },
+        },
+        adapter,
+      );
+
+      await adapter.showToast({ title: '福利码兑换成功', icon: 'success' });
+      await this.loadAll(true);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '福利码兑换失败，请检查后重试';
+      this.setData({ promoError: msg, promoMessage: '' });
+      await adapter.showToast({ title: msg, icon: 'none' });
+    } finally {
+      this.setData({ redeemingPromo: false });
+    }
   },
 
   onBindRefInput(e: WechatMiniprogram.CustomEvent<{ value: string }>) {
@@ -765,6 +921,30 @@ Page({
     this.setData({ watchMinKills: next, watchError: '' });
   },
 
+  onWatchAutoRenderChange(e: WechatMiniprogram.CustomEvent<{ value: boolean }>) {
+    const adapter = getDefaultAdapter();
+    const next = Boolean(e.detail.value);
+    if (next && this.data.watchDisabledReason) {
+      this.setData({ watchAutoRender: false });
+      void adapter.showToast({ title: this.data.watchDisabledReason, icon: 'none' });
+      return;
+    }
+    this.setData({ watchAutoRender: next, watchAutoOptionsDirty: true, watchError: '' });
+  },
+
+  onSelectWatchDailyLimit(e: WechatMiniprogram.CustomEvent<unknown, { limit: number | string }>) {
+    const next = clampDailyLimit(Number(e.currentTarget.dataset.limit || 2));
+    this.setData({ watchAutoRenderDailyLimit: next, watchAutoOptionsDirty: true, watchError: '' });
+  },
+
+  onWatchEmailNotifyChange(e: WechatMiniprogram.CustomEvent<{ value: boolean }>) {
+    this.setData({
+      watchEmailNotify: Boolean(e.detail.value),
+      watchAutoOptionsDirty: true,
+      watchError: '',
+    });
+  },
+
   async handleSaveWatchConfig() {
     const adapter = getDefaultAdapter();
     if (this.data.watchSaving) return;
@@ -781,16 +961,20 @@ Page({
     }
 
     const minKills = clampMinKills(this.data.watchMinKills);
+    const reqPayload: UpdateWatchRequest = {
+      steam32_id: steam32,
+      enabled: this.data.watchEnabled,
+      min_kills: minKills,
+    };
+    if (this.data.watchAutoOptionsPresent || this.data.watchAutoOptionsDirty) {
+      reqPayload.auto_render = this.data.watchAutoRender;
+      reqPayload.auto_render_daily_limit = clampDailyLimit(this.data.watchAutoRenderDailyLimit);
+      reqPayload.email_notify = this.data.watchEmailNotify;
+    }
+
     this.setData({ watchSaving: true, watchError: '' });
     try {
-      const res = await updateWatchConfig(
-        {
-          steam32_id: steam32,
-          enabled: this.data.watchEnabled,
-          min_kills: minKills,
-        },
-        adapter,
-      );
+      const res = await updateWatchConfig(reqPayload, adapter);
       const savedEnabled = Boolean(res.watch?.enabled);
       const disabledState = resolveWatchDisabledState({
         watcherServiceEnabled: this.data.watcherServiceEnabled,
@@ -802,6 +986,17 @@ Page({
         watchEnabled: savedEnabled,
         watchSavedEnabled: savedEnabled,
         watchMinKills: clampMinKills(res.watch?.min_kills ?? minKills),
+        watchAutoRender: Boolean(res.watch?.auto_render ?? this.data.watchAutoRender),
+        watchAutoRenderDailyLimit: clampDailyLimit(
+          res.watch?.auto_render_daily_limit ?? this.data.watchAutoRenderDailyLimit,
+        ),
+        watchEmailNotify: Boolean(res.watch?.email_notify ?? this.data.watchEmailNotify),
+        watchAutoRenderedToday: Number(
+          res.auto_rendered_today ??
+            res.watch?.auto_rendered_today ??
+            this.data.watchAutoRenderedToday,
+        ),
+        watchAutoOptionsDirty: false,
         watchEligible: Boolean(res.eligible),
         watchBoundSteam32: Number(res.watch?.steam32_id || steam32),
         watchLastCheckedLabel: res.watch?.last_checked_at

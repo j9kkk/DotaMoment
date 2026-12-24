@@ -40,6 +40,7 @@ import {
   updateSteam32,
 } from '../../services/auth';
 import {
+  STORAGE_KEYS,
   getSubscribeTemplateId,
   isPlaceholderApiBaseUrl,
   isValidSubscribeTemplateId,
@@ -101,6 +102,22 @@ const BGM_OPTIONS: BgmOption[] = Object.keys(BGM_TEXT).map((key) => ({
 
 const DEFAULT_VISIBLE_MATCHES = 5;
 const ESTIMATE_DEBOUNCE_MS = 300;
+
+function parseCalloutParam(val: unknown): boolean | null {
+  if (typeof val === 'boolean') return val;
+  if (typeof val === 'string') {
+    const clean = val.trim().toLowerCase();
+    if (clean === '0' || clean === 'false' || clean === 'no' || clean === 'off') return false;
+    if (clean === '1' || clean === 'true' || clean === 'yes' || clean === 'on') return true;
+  }
+  return null;
+}
+
+function normalizeCloneBgm(val: unknown): string | null {
+  if (typeof val !== 'string') return null;
+  const trimmed = val.trim();
+  return Object.prototype.hasOwnProperty.call(BGM_TEXT, trimmed) ? trimmed : null;
+}
 
 let estimateDebounceTimer: ReturnType<typeof setTimeout> | null = null;
 let estimateReqSeq = 0;
@@ -287,6 +304,36 @@ Page({
     if (ref) {
       savePendingRefCode(ref, adapter);
     }
+
+    const app = getApp<DotaMomentGlobalData>();
+    const rawTpl = (query?.template || sceneParams.raw.template || '').trim();
+    if (rawTpl && app?.globalData) {
+      app.globalData.pendingTemplateId = rawTpl;
+    }
+
+    const rawBgm = query?.bgm !== undefined ? query.bgm : sceneParams.raw.bgm;
+    const parsedBgm = normalizeCloneBgm(rawBgm);
+    const rawCallout =
+      query?.callout !== undefined
+        ? query.callout
+        : query?.show_callout !== undefined
+          ? query.show_callout
+          : sceneParams.raw.callout;
+    const parsedCallout = parseCalloutParam(rawCallout);
+
+    const patch: Record<string, unknown> = {};
+    if (parsedBgm !== null) {
+      patch.bgm = parsedBgm;
+      patch.activePresetId = '';
+    }
+    if (parsedCallout !== null) {
+      patch.showCallout = parsedCallout;
+      patch.activePresetId = '';
+    }
+    if (Object.keys(patch).length > 0) {
+      this.setData(patch);
+    }
+
     void trackEvent({ event_name: 'page_view', source: 'miniprogram' }, adapter);
     void this.bootstrap(Boolean(ref));
   },
@@ -348,9 +395,62 @@ Page({
   },
 
   applyPendingTemplate(): boolean {
+    const adapter = getDefaultAdapter();
     const app = getApp<DotaMomentGlobalData>();
-    const pendingId = (app?.globalData?.pendingTemplateId || '').trim();
-    if (!pendingId) return false;
+    let applied = false;
+
+    // 1. Read optional durable clone payload from storage (fallback / cross-relaunch carry-over)
+    const rawStored = adapter.getStorageSync(STORAGE_KEYS.PENDING_CLONE_OPTIONS).trim();
+    let storedClone: { template?: unknown; bgm?: unknown; callout?: unknown } | null = null;
+    if (rawStored) {
+      adapter.removeStorageSync(STORAGE_KEYS.PENDING_CLONE_OPTIONS);
+      try {
+        const parsed = JSON.parse(rawStored);
+        if (parsed && typeof parsed === 'object') {
+          storedClone = parsed as { template?: unknown; bgm?: unknown; callout?: unknown };
+        }
+      } catch {
+        // ignore malformed storage payload
+      }
+    }
+
+    const pendingBgmRaw =
+      typeof app?.globalData?.pendingBgm === 'string'
+        ? app.globalData.pendingBgm
+        : storedClone?.bgm;
+    const parsedBgm = normalizeCloneBgm(pendingBgmRaw);
+    if (app?.globalData && typeof app.globalData.pendingBgm === 'string') {
+      app.globalData.pendingBgm = null;
+    }
+
+    const pendingCalloutRaw =
+      typeof app?.globalData?.pendingShowCallout === 'boolean'
+        ? app.globalData.pendingShowCallout
+        : storedClone?.callout;
+    const parsedCallout = parseCalloutParam(pendingCalloutRaw);
+    if (app?.globalData && typeof app.globalData.pendingShowCallout === 'boolean') {
+      app.globalData.pendingShowCallout = null;
+    }
+
+    const clonePatch: Record<string, unknown> = {};
+    if (parsedBgm !== null) {
+      clonePatch.bgm = parsedBgm;
+      clonePatch.activePresetId = '';
+      applied = true;
+    }
+    if (parsedCallout !== null) {
+      clonePatch.showCallout = parsedCallout;
+      clonePatch.activePresetId = '';
+      applied = true;
+    }
+    if (Object.keys(clonePatch).length > 0) {
+      this.setData(clonePatch);
+    }
+
+    // 2. Apply pending template id from globalData or storage
+    const storedTpl = typeof storedClone?.template === 'string' ? storedClone.template.trim() : '';
+    const pendingId = ((app?.globalData?.pendingTemplateId || '').trim() || storedTpl).trim();
+    if (!pendingId) return applied;
 
     const found = this.data.templates.find((t) => t.id === pendingId);
     if (found) {
@@ -362,6 +462,7 @@ Page({
         selectedTemplateId: found.id,
         selectedTemplateAspect: found.aspect || '16:9',
         dualTemplateSummary: dualIds.length >= 2 ? dualNames : '',
+        activePresetId: '',
       });
       if (app?.globalData) {
         app.globalData.pendingTemplateId = '';
@@ -369,10 +470,14 @@ Page({
       return true;
     }
 
-    if (this.data.templatesLoaded && app?.globalData) {
-      app.globalData.pendingTemplateId = '';
+    if (this.data.templatesLoaded) {
+      if (app?.globalData) {
+        app.globalData.pendingTemplateId = '';
+      }
+    } else if (storedTpl && app?.globalData && !app.globalData.pendingTemplateId) {
+      app.globalData.pendingTemplateId = storedTpl;
     }
-    return false;
+    return applied;
   },
 
   async bootstrap(forceAuth = false) {
@@ -1449,6 +1554,10 @@ Page({
 
   goToBilling() {
     wx.switchTab({ url: '/pages/billing/index' });
+  },
+
+  goToJobs() {
+    wx.switchTab({ url: '/pages/jobs/index' });
   },
 
   goToGuide() {

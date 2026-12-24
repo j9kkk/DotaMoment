@@ -1,8 +1,9 @@
 import type { DotaMomentGlobalData } from '../../app';
 import type { Job } from '../../types/api';
 import { trackEvent } from '../../services/analytics';
-import { getJob } from '../../services/api';
+import { getJob, recordShowcaseView, toggleShowcaseLike } from '../../services/api';
 import { savePendingRefCode } from '../../services/auth';
+import { STORAGE_KEYS } from '../../services/config';
 import {
   ACTIVE_JOB_STATUSES,
   buildShareCardTitle,
@@ -55,6 +56,11 @@ Page({
     failReason: '',
     clipCount: 0,
     clips: [] as ClipViewItem[],
+    viewCount: 0,
+    likeCount: 0,
+    likedByMe: false,
+    liking: false,
+    showcaseViewTracked: false,
     shareOpenTracked: false,
   },
 
@@ -191,12 +197,29 @@ Page({
         failReason: (job.error || '').trim(),
         clipCount: clips.length,
         clips,
+        viewCount: Number(job.view_count ?? this.data.viewCount ?? 0),
+        likeCount: Number(job.like_count ?? this.data.likeCount ?? 0),
+        likedByMe:
+          typeof job.liked_by_me === 'boolean' ? job.liked_by_me : this.data.likedByMe,
       });
 
       if (isActive && isSharePageVisible) {
         this.schedulePolling(true);
       } else {
         this.stopPolling();
+      }
+
+      if (job.status === 'done' && !this.data.showcaseViewTracked) {
+        this.setData({ showcaseViewTracked: true });
+        void recordShowcaseView(job.job_id, adapter)
+          .then((res) => {
+            if (res && typeof res.view_count === 'number') {
+              this.setData({ viewCount: res.view_count });
+            }
+          })
+          .catch(() => {
+            // Best-effort showcase view counter
+          });
       }
 
       if (!this.data.shareOpenTracked) {
@@ -279,12 +302,58 @@ Page({
     }
   },
 
+  async handleToggleLike() {
+    const adapter = getDefaultAdapter();
+    const { job, liking } = this.data;
+    if (!job || job.status !== 'done' || liking) return;
+
+    const nextLike = !this.data.likedByMe;
+    this.setData({ liking: true });
+    try {
+      const res = await toggleShowcaseLike(job.job_id, nextLike, adapter);
+      this.setData({
+        likedByMe: Boolean(res.liked),
+        likeCount: typeof res.like_count === 'number' ? res.like_count : this.data.likeCount,
+      });
+    } catch (err) {
+      await adapter.showToast({
+        title: err instanceof Error ? err.message : '点赞失败，请稍后重试',
+        icon: 'none',
+      });
+    } finally {
+      this.setData({ liking: false });
+    }
+  },
+
   handleMakeSame() {
     const adapter = getDefaultAdapter();
     const { job, jobId, refCode } = this.data;
     const app = getApp<DotaMomentGlobalData>();
-    if (job?.template_id && app && app.globalData) {
-      app.globalData.pendingTemplateId = job.template_id;
+    const clonePayload: { template?: string; bgm?: string; callout?: boolean } = {};
+    if (job?.template_id) {
+      clonePayload.template = job.template_id;
+      if (app && app.globalData) {
+        app.globalData.pendingTemplateId = job.template_id;
+      }
+    }
+    if (typeof job?.render_options?.bgm === 'string') {
+      clonePayload.bgm = job.render_options.bgm;
+      if (app && app.globalData) {
+        app.globalData.pendingBgm = job.render_options.bgm;
+      }
+    }
+    if (typeof job?.render_options?.show_callout === 'boolean') {
+      clonePayload.callout = job.render_options.show_callout;
+      if (app && app.globalData) {
+        app.globalData.pendingShowCallout = job.render_options.show_callout;
+      }
+    }
+    if (Object.keys(clonePayload).length > 0) {
+      try {
+        adapter.setStorageSync(STORAGE_KEYS.PENDING_CLONE_OPTIONS, JSON.stringify(clonePayload));
+      } catch {
+        // ignore storage errors
+      }
     }
     const alreadyReferred = Boolean(app?.globalData?.me?.user?.referred_by);
     const isSelfRef = Boolean(refCode && app?.globalData?.me?.user?.referral_code === refCode);
@@ -300,6 +369,10 @@ Page({
         source: 'share',
         job_id: job?.job_id || jobId,
         template_id: job?.template_id,
+        meta: {
+          bgm: clonePayload.bgm,
+          callout: clonePayload.callout,
+        },
       },
       adapter,
     );

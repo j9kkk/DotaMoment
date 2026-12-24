@@ -16,6 +16,8 @@ export interface DotaMomentGlobalData extends Record<string, unknown> {
   pendingRefCode: string;
   pendingRefDirty: boolean;
   pendingTemplateId: string;
+  pendingBgm?: string | null;
+  pendingShowCallout?: boolean | null;
   pendingSteam32?: string;
   sessionKey: string;
   loginPromise: Promise<AuthMeResponse | null> | null;
@@ -27,6 +29,8 @@ App<DotaMomentGlobalData>({
     pendingRefCode: '',
     pendingRefDirty: false,
     pendingTemplateId: '',
+    pendingBgm: null,
+    pendingShowCallout: null,
     pendingSteam32: '',
     sessionKey: '',
     loginPromise: null,

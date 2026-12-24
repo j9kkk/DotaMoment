@@ -47,12 +47,19 @@
             <text class="match-hero">{{item.hero_cn}}</text>
             <text class="match-kda">{{item.kills}}/{{item.deaths}}/{{item.assists}}</text>
             <text class="badge {{item.win ? 'badge-ok' : 'badge-bad'}}">{{item.win ? '胜' : '负'}}</text>
+            <text wx:if="{{item.auto_job_id}}" class="badge badge-accent" bindtap="goToJobs">已自动入队</text>
           </view>
           <text class="text-muted match-meta">#{{item.match_id}}</text>
         </view>
         <view class="watch-alert-reason mt-8">{{item.reason}}</view>
         <view class="row gap-12 mt-12">
           <button
+            wx:if="{{item.auto_job_id}}"
+            class="btn btn-primary btn-sm"
+            bindtap="goToJobs"
+          >查看成片进度</button>
+          <button
+            wx:else
             class="btn btn-primary btn-sm"
             data-match-id="{{item.match_id}}"
             data-steam32-id="{{item.steam32_id}}"

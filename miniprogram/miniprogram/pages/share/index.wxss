@@ -120,3 +120,19 @@
   line-height: 1.5;
   max-width: 560rpx;
 }
+
+.engagement-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding-top: 16rpx;
+  border-top: 2rpx solid #21262d;
+}
+
+.engagement-views {
+  font-size: 24rpx;
+}
+
+.like-btn {
+  min-width: 168rpx;
+}

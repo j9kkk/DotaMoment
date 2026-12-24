@@ -147,6 +147,38 @@
     </view>
   </view>
 
+  <!-- 兑换福利码 -->
+  <view wx:if="{{authenticated && !isBanned}}" class="card promo-card">
+    <view class="card-header">
+      <view>
+        <view class="card-title">兑换福利码</view>
+        <view class="card-subtitle">输入活动福利码，立即领取免费积分或体验月卡</view>
+      </view>
+      <text class="badge badge-gold">活动兑换</text>
+    </view>
+
+    <view class="promo-input-row mt-12">
+      <input
+        class="input-dark promo-input"
+        type="text"
+        maxlength="32"
+        placeholder="输入福利码（例如 DOTA2026）"
+        placeholder-style="color:#6e7681"
+        value="{{promoCodeInput}}"
+        bindinput="onPromoCodeInput"
+      />
+      <button
+        class="btn btn-gold btn-sm promo-btn"
+        loading="{{redeemingPromo}}"
+        disabled="{{redeemingPromo}}"
+        bindtap="handleRedeemPromoCode"
+      >兑换</button>
+    </view>
+
+    <view wx:if="{{promoMessage}}" class="notice-banner notice-ok mt-12">{{promoMessage}}</view>
+    <view wx:if="{{promoError}}" class="notice-banner notice-bad mt-12">{{promoError}}</view>
+  </view>
+
   <!-- 赛后高光自动监测（Watcher）配置卡片 -->
   <view wx:if="{{(authenticated || !authEnabled) && !isBanned}}" class="card watcher-card">
     <view class="card-header">
@@ -220,6 +252,47 @@
           bindtap="onSelectWatchMinKills"
         >{{item}} 杀+</view>
       </view>
+    </view>
+
+    <view class="row-between mt-16">
+      <view>
+        <view class="watcher-label">发现高光自动入队渲染</view>
+        <view class="card-subtitle">仅使用月卡免费额度，绝不扣付费积分（今日已自动出片 {{watchAutoRenderedToday}} 次）</view>
+      </view>
+      <switch
+        checked="{{watchAutoRender}}"
+        disabled="{{watchDisabledReason !== '' && !watchAutoRender}}"
+        color="#4493f8"
+        bindchange="onWatchAutoRenderChange"
+      />
+    </view>
+
+    <view wx:if="{{watchAutoRender}}" class="watcher-kills-row mt-12">
+      <view class="row-between">
+        <text class="watcher-label">每日自动出片上限</text>
+        <text class="text-gold">{{watchAutoRenderDailyLimit}} 次/天</text>
+      </view>
+      <view class="kills-chip-row mt-12">
+        <view
+          wx:for="{{watchDailyLimits}}"
+          wx:key="*this"
+          class="kills-chip {{watchAutoRenderDailyLimit === item ? 'kills-chip-active' : ''}}"
+          data-limit="{{item}}"
+          bindtap="onSelectWatchDailyLimit"
+        >{{item}} 次</view>
+      </view>
+    </view>
+
+    <view class="row-between mt-16">
+      <view>
+        <view class="watcher-label">同时开启邮件提醒</view>
+        <view class="card-subtitle">高光局发现或自动入队后同步发送至已验证邮箱</view>
+      </view>
+      <switch
+        checked="{{watchEmailNotify}}"
+        color="#4493f8"
+        bindchange="onWatchEmailNotifyChange"
+      />
     </view>
 
     <view wx:if="{{watchCheckResultText}}" class="notice-banner notice-ok mt-16">
@@ -349,6 +422,31 @@
       <view class="stat-col">
         <view class="stat-val text-gold">{{referral.stats.total_earned_credits}}</view>
         <view class="stat-label">累计返点积分</view>
+      </view>
+    </view>
+
+    <!-- 邀请阶梯里程碑进度 -->
+    <view wx:if="{{referralMilestones.length > 0}}" class="milestone-box mt-16">
+      <view class="row-between">
+        <text class="milestone-title">邀请阶梯奖励</text>
+        <text class="milestone-pct text-gold">{{referralProgressPct}}%</text>
+      </view>
+      <view class="progress-track mt-8">
+        <view class="progress-fill" style="width: {{referralProgressPct}}%"></view>
+      </view>
+      <view wx:if="{{referralNextText}}" class="milestone-next mt-8">{{referralNextText}}</view>
+      <view class="milestone-list mt-12">
+        <view
+          wx:for="{{referralMilestones}}"
+          wx:key="key"
+          class="milestone-item {{item.unlocked ? 'milestone-unlocked' : ''}}"
+        >
+          <view class="milestone-item-main">
+            <text class="milestone-target">满 {{item.target_count}} 人</text>
+            <text class="milestone-reward">{{item.reward_label}}</text>
+          </view>
+          <text class="badge {{item.unlocked ? 'badge-ok' : 'badge-muted'}}">{{item.statusLabel}}</text>
+        </view>
       </view>
     </view>
 

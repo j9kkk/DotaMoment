@@ -18,6 +18,7 @@ export const STORAGE_KEYS = {
   TOKEN: 'dm_mp_token',
   STEAM32: 'dm_steam32_id',
   PENDING_REF: 'dm_pending_ref',
+  PENDING_CLONE_OPTIONS: 'dm_pending_clone_options',
   SESSION_KEY: 'dm_session_key',
   API_BASE_URL: 'dm_api_base_url',
   SUBSCRIBE_TEMPLATE_ID: 'dm_subscribe_template_id',

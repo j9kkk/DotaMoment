@@ -273,3 +273,46 @@
   padding: 12rpx 16rpx;
   line-height: 1.5;
 }
+
+.recap-banner {
+  background: linear-gradient(135deg, #161b22 0%, #1c2432 100%);
+  border-color: rgba(245, 158, 11, 0.35);
+  padding: 20rpx 22rpx;
+}
+
+.recap-title {
+  font-size: 27rpx;
+  font-weight: 700;
+  color: #f0f6fc;
+}
+
+.recap-stats {
+  display: flex;
+  justify-content: space-around;
+  background-color: #0d1117;
+  border: 2rpx solid #21262d;
+  border-radius: 12rpx;
+  padding: 14rpx 8rpx;
+}
+
+.recap-stat-col {
+  text-align: center;
+  flex: 1;
+}
+
+.recap-stat-val {
+  font-size: 30rpx;
+  font-weight: 800;
+  color: #f0f6fc;
+}
+
+.recap-stat-label {
+  font-size: 20rpx;
+  color: #8b949e;
+  margin-top: 4rpx;
+}
+
+.recap-hero-line {
+  font-size: 22rpx;
+  color: #c9d1d9;
+}

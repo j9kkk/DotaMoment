@@ -9,6 +9,35 @@
 
   <view wx:if="{{errorMessage}}" class="notice-banner notice-bad">{{errorMessage}}</view>
 
+  <!-- Stage A: 我的高光生涯（30天紧凑摘要横幅） -->
+  <view wx:if="{{recap && (recap.total_jobs > 0 || recap.done_jobs > 0)}}" class="card recap-banner">
+    <view class="row-between">
+      <view class="recap-title">我的高光生涯 · 近 {{recap.days || 30}} 天</view>
+      <text wx:if="{{recapFavoriteTemplateName}}" class="badge badge-accent">{{recapFavoriteTemplateName}}</text>
+    </view>
+    <view class="recap-stats mt-12">
+      <view class="recap-stat-col">
+        <view class="recap-stat-val text-gold">{{recap.done_jobs}}</view>
+        <view class="recap-stat-label">成片</view>
+      </view>
+      <view class="recap-stat-col">
+        <view class="recap-stat-val">{{recap.total_clips}}</view>
+        <view class="recap-stat-label">高光片段</view>
+      </view>
+      <view class="recap-stat-col">
+        <view class="recap-stat-val">{{recap.total_views}}</view>
+        <view class="recap-stat-label">获浏览</view>
+      </view>
+      <view class="recap-stat-col">
+        <view class="recap-stat-val text-ok">{{recap.total_likes}}</view>
+        <view class="recap-stat-label">获点赞</view>
+      </view>
+    </view>
+    <view wx:if="{{recapTopHeroText}}" class="recap-hero-line mt-12">
+      本命高光英雄：<text class="text-gold">{{recapTopHeroText}}</text>
+    </view>
+  </view>
+
   <view wx:if="{{!loading && jobs.length === 0}}" class="card empty-state">
     <view class="empty-title">还没有生成过高光视频</view>
     <view class="mt-12 text-muted">前往工作台绑定 Steam32 ID，选一场超神对局试试吧！</view>
@@ -23,6 +52,8 @@
         <text wx:if="{{item.batchLabel}}" class="badge badge-accent">{{item.batchLabel}}</text>
       </view>
       <view class="row gap-12">
+        <text wx:if="{{item.isFeatured}}" class="badge badge-gold">广场精选</text>
+        <text wx:elif="{{item.isPublic}}" class="badge badge-accent">已公开</text>
         <text wx:if="{{item.isMediaExpired}}" class="badge badge-muted">已过期</text>
         <text class="badge badge-{{item.statusTone}}">{{item.statusLabel}}</text>
       </view>
@@ -34,6 +65,8 @@
       <text>{{item.templateName}}</text>
       <text wx:if="{{item.billingLabel}}" class="dot">·</text>
       <text wx:if="{{item.billingLabel}}">{{item.billingLabel}}</text>
+      <text wx:if="{{item.viewCount > 0 || item.likeCount > 0}}" class="dot">·</text>
+      <text wx:if="{{item.viewCount > 0 || item.likeCount > 0}}">{{item.viewCount}} 浏览 · {{item.likeCount}} 赞</text>
     </view>
 
     <!-- 进行中：4步微管线 + 进度条 + 排队与预估时间 -->
@@ -88,6 +121,15 @@
           data-job-id="{{item.job_id}}"
           bindtap="handleOpenPublishKit"
         >发布文案/封面</button>
+
+        <button
+          wx:if="{{item.status === 'done' && !item.isMediaExpired}}"
+          class="btn btn-secondary btn-sm"
+          data-job-id="{{item.job_id}}"
+          loading="{{publishingJobId === item.job_id}}"
+          disabled="{{publishingJobId !== ''}}"
+          bindtap="handleTogglePublish"
+        >{{item.isPublic ? '撤回公开' : '投稿广场'}}</button>
 
         <button
           wx:if="{{item.status === 'done' && !item.isMediaExpired && item.video_url}}"

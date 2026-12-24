@@ -62,6 +62,19 @@
           <text class="text-muted clip-time">{{item.timeRange}}</text>
         </view>
       </view>
+
+      <!-- 浏览与点赞互动栏 -->
+      <view wx:if="{{job.status === 'done'}}" class="engagement-row mt-16">
+        <text class="engagement-views text-muted">{{viewCount}} 次观看</text>
+        <button
+          class="btn btn-sm {{likedByMe ? 'btn-gold' : 'btn-secondary'}} like-btn"
+          loading="{{liking}}"
+          disabled="{{liking}}"
+          bindtap="handleToggleLike"
+        >
+          {{likedByMe ? '♥ 已赞' : '♡ 点赞'}} {{likeCount}}
+        </button>
+      </view>
     </view>
 
     <!-- 核心裂变与相册保存操作区 -->

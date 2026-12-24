@@ -174,6 +174,8 @@ export const LEDGER_KIND_TEXT: Record<string, string> = {
   topup: '积分充值',
   sub_grant: '会员赠积分',
   referral_reward: '邀请返点',
+  referral_milestone: '邀请里程碑奖励',
+  promo_redeem: '福利码兑换',
   admin_adjust: '人工调账',
   admin_refund: '退款扣回',
 };

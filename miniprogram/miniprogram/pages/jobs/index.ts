@@ -1,7 +1,20 @@
 import type { DotaMomentGlobalData } from '../../app';
-import type { Job, PublishKitResponse, PublishPlatformKey } from '../../types/api';
+import type {
+  CreatorRecapResponse,
+  Job,
+  PublishKitResponse,
+  PublishPlatformKey,
+} from '../../types/api';
 import { trackEvent } from '../../services/analytics';
-import { cancelJob, deleteJob, getPublishKit, listJobs, subscribeJob } from '../../services/api';
+import {
+  cancelJob,
+  deleteJob,
+  getCreatorRecap,
+  getPublishKit,
+  listJobs,
+  publishJobToShowcase,
+  subscribeJob,
+} from '../../services/api';
 import { ensureLogin } from '../../services/auth';
 import { getSubscribeTemplateId, isValidSubscribeTemplateId } from '../../services/config';
 import {
@@ -45,6 +58,10 @@ interface JobViewItem extends Job {
   isMediaExpired: boolean;
   mediaExpiredLabel: string;
   posterFullUrl: string;
+  isPublic: boolean;
+  isFeatured: boolean;
+  viewCount: number;
+  likeCount: number;
 }
 
 function statusToTone(status: string): 'ok' | 'bad' | 'accent' | 'warn' | 'muted' {
@@ -63,7 +80,14 @@ Page({
     jobs: [] as JobViewItem[],
     loading: false,
     savingJobId: '',
+    publishingJobId: '',
     errorMessage: '',
+
+    // Stage A (v0.7-growth): 我的高光生涯（30天摘要横幅）
+    recap: null as CreatorRecapResponse | null,
+    recapLoading: false,
+    recapTopHeroText: '',
+    recapFavoriteTemplateName: '',
 
     // Phase 4: 发布套件抽屉（封面预览 + 保存封面 + 三端文案一键复制）
     kitVisible: false,
@@ -84,6 +108,7 @@ Page({
   onShow() {
     isPageVisible = true;
     void this.loadJobs();
+    void this.loadRecap();
   },
 
   onHide() {
@@ -97,7 +122,7 @@ Page({
   },
 
   onPullDownRefresh() {
-    void this.loadJobs().finally(() => {
+    void Promise.all([this.loadJobs(), this.loadRecap()]).finally(() => {
       wx.stopPullDownRefresh();
     });
   },
@@ -136,6 +161,42 @@ Page({
 
   handleManualRefresh() {
     void this.loadJobs(false);
+    void this.loadRecap();
+  },
+
+  async loadRecap(): Promise<void> {
+    const adapter = getDefaultAdapter();
+    const app = getApp<DotaMomentGlobalData>();
+    if (!app?.globalData?.me?.authenticated) {
+      this.setData({
+        recap: null,
+        recapLoading: false,
+        recapTopHeroText: '',
+        recapFavoriteTemplateName: '',
+      });
+      return;
+    }
+
+    this.setData({ recapLoading: true });
+    try {
+      const recap = await getCreatorRecap(30, adapter);
+      const topHero = Array.isArray(recap.top_heroes) && recap.top_heroes.length > 0 ? recap.top_heroes[0] : null;
+      const topHeroText = topHero
+        ? `${topHero.hero_cn || topHero.hero_name} · ${topHero.count} 场（均 ${Number(topHero.avg_kills || 0).toFixed(1)} 杀）`
+        : '';
+      const favTpl = recap.favorite_template?.template_id
+        ? templateNameText(recap.favorite_template.template_id) || recap.favorite_template.template_id
+        : '';
+      this.setData({
+        recap,
+        recapTopHeroText: topHeroText,
+        recapFavoriteTemplateName: favTpl,
+      });
+    } catch {
+      // Best-effort recap summary; never block Jobs page if unavailable
+    } finally {
+      this.setData({ recapLoading: false });
+    }
   },
 
   async loadJobs(silent = false) {
@@ -224,6 +285,10 @@ Page({
             thumbUrl && !isMediaExpired
               ? resolveMediaURL(thumbUrl, j.share_token, undefined, adapter)
               : '',
+          isPublic: Boolean(j.is_public),
+          isFeatured: Boolean(j.is_featured),
+          viewCount: Number(j.view_count || 0),
+          likeCount: Number(j.like_count || 0),
         };
       });
 
@@ -253,6 +318,50 @@ Page({
     wx.navigateTo({
       url: buildSharePagePath(jobId, token, refCode),
     });
+  },
+
+  async handleTogglePublish(e: WechatMiniprogram.CustomEvent<unknown, { jobId: string }>) {
+    const adapter = getDefaultAdapter();
+    if (this.data.publishingJobId) return;
+    const jobId = (e.currentTarget.dataset.jobId || '').trim();
+    const job = this.data.jobs.find((j) => j.job_id === jobId);
+    if (!job || job.status !== 'done') return;
+    if (job.isMediaExpired) {
+      await adapter.showToast({ title: '已过期成片无法投稿广场', icon: 'none' });
+      return;
+    }
+
+    const nextPublic = !job.isPublic;
+    this.setData({ publishingJobId: jobId });
+    try {
+      const res = await publishJobToShowcase(jobId, nextPublic, adapter);
+      this.setData({
+        jobs: this.data.jobs.map((item) =>
+          item.job_id === jobId
+            ? {
+                ...item,
+                is_public: Boolean(res.is_public),
+                isPublic: Boolean(res.is_public),
+                is_featured: Boolean(res.is_featured),
+                isFeatured: Boolean(res.is_featured),
+              }
+            : item,
+        ),
+      });
+      const toastTitle = res.is_public
+        ? res.pending_review
+          ? '已投稿，审核通过后将展示在广场'
+          : '已投稿至公开广场'
+        : '已撤回公开投稿';
+      await adapter.showToast({ title: toastTitle, icon: 'success' });
+    } catch (err) {
+      await adapter.showToast({
+        title: err instanceof Error ? err.message : '操作失败，请稍后重试',
+        icon: 'none',
+      });
+    } finally {
+      this.setData({ publishingJobId: '' });
+    }
   },
 
   // Phase 4: 打开三端发布文案与封面抽屉

@@ -38,7 +38,7 @@ export function AdminPromosTab({
   const [creating, setCreating] = useState(false);
   const [createErr, setCreateErr] = useState('');
   const [createdBatch, setCreatedBatch] = useState<PromoCodeItem[]>([]);
-  const [updatingId, setUpdatingId] = useState<number | null>(null);
+  const [updatingId, setUpdatingId] = useState<string | null>(null);
   const [copiedCode, setCopiedCode] = useState('');
 
   const handleSubmit = async (ev: React.FormEvent) => {

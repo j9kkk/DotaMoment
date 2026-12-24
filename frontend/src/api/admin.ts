@@ -195,11 +195,11 @@ export function createAdminPromos(
 }
 
 export function updateAdminPromo(
-  id: number,
+  id: string,
   req: AdminUpdatePromoRequest,
 ): Promise<{ ok: boolean; promo: PromoCodeItem }> {
   return apiRequest<{ ok: boolean; promo: PromoCodeItem }>(
-    `/api/admin/promos/${encodeURIComponent(String(id))}`,
+    `/api/admin/promos/${encodeURIComponent(id)}`,
     {
       method: 'PATCH',
       body: JSON.stringify(req),

@@ -139,7 +139,8 @@ export function Share() {
   useEffect(() => {
     if (!job?.job_id || job.status !== 'done' || viewedJobIdRef.current === job.job_id) return;
     viewedJobIdRef.current = job.job_id;
-    void recordShowcaseView(job.job_id)
+    const effectiveToken = shareToken || job.share_token || undefined;
+    void recordShowcaseView(job.job_id, effectiveToken)
       .then((res) => {
         if (typeof res?.view_count === 'number') {
           setViewCount(res.view_count);
@@ -148,7 +149,7 @@ export function Share() {
       .catch(() => {
         // best-effort view recording
       });
-  }, [job?.job_id, job?.status]);
+  }, [job?.job_id, job?.status, job?.share_token, shareToken]);
 
   const matchedTpl = job ? templates.find((t) => t.id === job.template_id) : undefined;
   const isVertical = Boolean(
@@ -191,7 +192,8 @@ export function Share() {
     if (!job || liking) return;
     setLiking(true);
     try {
-      const res = await toggleShowcaseLike(job.job_id);
+      const effectiveToken = shareToken || job.share_token || undefined;
+      const res = await toggleShowcaseLike(job.job_id, undefined, effectiveToken);
       setLiked(Boolean(res.liked));
       if (typeof res.like_count === 'number') {
         setLikeCount(res.like_count);

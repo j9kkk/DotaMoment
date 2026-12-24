@@ -1095,7 +1095,7 @@ export interface WatchCheckNowResponse {
 export type PromoRewardKind = 'credits' | 'trial_sub';
 
 export interface PromoCodeItem {
-  id: number;
+  id: string;
   code: string;
   reward_kind: PromoRewardKind | string;
   credits_amount: number;

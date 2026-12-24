@@ -26,10 +26,12 @@ export function listShowcase(params: {
 export function toggleShowcaseLike(
   jobId: string,
   like?: boolean,
+  shareToken?: string,
 ): Promise<ShowcaseLikeResponse> {
   const body = typeof like === 'boolean' ? { like } : {};
+  const qs = shareToken ? `?t=${encodeURIComponent(shareToken)}` : '';
   return apiRequest<ShowcaseLikeResponse>(
-    `/api/showcase/${encodeURIComponent(jobId)}/like`,
+    `/api/showcase/${encodeURIComponent(jobId)}/like${qs}`,
     {
       method: 'POST',
       body: JSON.stringify(body),
@@ -37,9 +39,13 @@ export function toggleShowcaseLike(
   );
 }
 
-export function recordShowcaseView(jobId: string): Promise<ShowcaseViewResponse> {
+export function recordShowcaseView(
+  jobId: string,
+  shareToken?: string,
+): Promise<ShowcaseViewResponse> {
+  const qs = shareToken ? `?t=${encodeURIComponent(shareToken)}` : '';
   return apiRequest<ShowcaseViewResponse>(
-    `/api/showcase/${encodeURIComponent(jobId)}/view`,
+    `/api/showcase/${encodeURIComponent(jobId)}/view${qs}`,
     {
       method: 'POST',
       body: JSON.stringify({}),

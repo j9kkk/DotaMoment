@@ -11,6 +11,7 @@ import { Settings } from '../pages/Settings';
 import { Share } from '../pages/Share';
 import { Showcase } from '../pages/Showcase';
 import { Studio } from '../pages/Studio';
+import { PLAN_NAME_TEXT } from '../utils/format';
 
 function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
@@ -400,6 +401,7 @@ describe('Stage A (v0.7-growth) Web Frontend', () => {
     const { toDataURLSpy, anchorClickSpy } = stubCanvasForPoster();
     const analyticsEvents: string[] = [];
     const viewCalls: string[] = [];
+    const likeCalls: string[] = [];
     const estimateCalls: Array<Record<string, unknown>> = [];
 
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
@@ -472,11 +474,12 @@ describe('Stage A (v0.7-growth) Web Frontend', () => {
           updated_at: '2026-12-24T01:05:00Z',
         });
       }
-      if (url === '/api/showcase/job_share_g1/view' && method === 'POST') {
+      if (url === '/api/showcase/job_share_g1/view?t=tok_g1' && method === 'POST') {
         viewCalls.push(url);
         return jsonResponse({ ok: true, job_id: 'job_share_g1', view_count: 16 });
       }
-      if (url === '/api/showcase/job_share_g1/like' && method === 'POST') {
+      if (url === '/api/showcase/job_share_g1/like?t=tok_g1' && method === 'POST') {
+        likeCalls.push(url);
         return jsonResponse({ ok: true, job_id: 'job_share_g1', liked: true, like_count: 5 });
       }
       if (url === '/api/billing/plans') return jsonResponse({ plans: [], pricing: { premium_template_ids: [] } });
@@ -518,7 +521,7 @@ describe('Stage A (v0.7-growth) Web Frontend', () => {
     );
 
     await waitFor(() => {
-      expect(viewCalls).toContain('/api/showcase/job_share_g1/view');
+      expect(viewCalls).toContain('/api/showcase/job_share_g1/view?t=tok_g1');
       expect(screen.getByTestId('share-view-count')).toHaveTextContent('16 次观看');
     });
 
@@ -529,10 +532,11 @@ describe('Stage A (v0.7-growth) Web Frontend', () => {
       '/studio?template=cinema-combat-16x9&bgm=edm&callout=0&ref=REF888&src=share',
     );
 
-    // Like toggle
+    // Like toggle preserves ?t= share token for private links
     const likeBtn = screen.getByTestId('share-like-btn');
     await user.click(likeBtn);
     await waitFor(() => {
+      expect(likeCalls).toContain('/api/showcase/job_share_g1/like?t=tok_g1');
       expect(likeBtn).toHaveTextContent('已赞');
       expect(likeBtn).toHaveTextContent('5');
     });
@@ -821,7 +825,8 @@ describe('Stage A (v0.7-growth) Web Frontend', () => {
     });
   });
 
-  it('WS1 & WS2 Admin: manages promos tab (list/create/disable) and features/unpublishes jobs in AdminJobsTab', async () => {
+  it('WS1 & WS2 Admin: manages promos tab (list/create/disable with string id) and features/unpublishes jobs in AdminJobsTab', async () => {
+    expect(PLAN_NAME_TEXT.creator_trial).toBe('创作者体验卡');
     const user = userEvent.setup();
     const featurePayloads: Array<Record<string, unknown>> = [];
     const createdPromoPayloads: Array<Record<string, unknown>> = [];
@@ -829,7 +834,7 @@ describe('Stage A (v0.7-growth) Web Frontend', () => {
 
     const promosState = [
       {
-        id: 1,
+        id: 'prm_launch_1',
         code: 'LAUNCH50',
         reward_kind: 'credits',
         credits_amount: 50,
@@ -928,7 +933,7 @@ describe('Stage A (v0.7-growth) Web Frontend', () => {
         const body = JSON.parse(String(init?.body || '{}')) as Record<string, unknown>;
         createdPromoPayloads.push(body);
         const created = {
-          id: 2,
+          id: 'prm_new_2',
           code: String(body.code || 'NEWCODE'),
           reward_kind: String(body.reward_kind || 'credits'),
           credits_amount: Number(body.credits_amount || 30),
@@ -945,13 +950,13 @@ describe('Stage A (v0.7-growth) Web Frontend', () => {
         promosState.unshift(created);
         return jsonResponse({ items: [created] }, 201);
       }
-      if (url === '/api/admin/promos/1' && method === 'PATCH') {
+      if (url === '/api/admin/promos/prm_launch_1' && method === 'PATCH') {
         const body = JSON.parse(String(init?.body || '{}')) as { status: string };
         updatedPromoPayloads.push(body);
         promosState.forEach((p) => {
-          if (p.id === 1) p.status = body.status;
+          if (p.id === 'prm_launch_1') p.status = body.status;
         });
-        return jsonResponse({ ok: true, promo: promosState.find((p) => p.id === 1) });
+        return jsonResponse({ ok: true, promo: promosState.find((p) => p.id === 'prm_launch_1') });
       }
       return jsonResponse({ items: [], total: 0 });
     });
@@ -992,7 +997,7 @@ describe('Stage A (v0.7-growth) Web Frontend', () => {
       expect(screen.getByTestId('admin-created-promos')).toHaveTextContent('TI2026VIP');
     });
 
-    await user.click(screen.getByTestId('admin-promo-toggle-1'));
+    await user.click(screen.getByTestId('admin-promo-toggle-prm_launch_1'));
     await waitFor(() => {
       expect(updatedPromoPayloads).toEqual([{ status: 'disabled' }]);
     });

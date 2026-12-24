@@ -5,6 +5,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { BgmPicker } from '../components/BgmPicker';
 import { AuthProvider } from '../context/AuthContext';
 import { Jobs } from '../pages/Jobs';
+import { friendlyJobError } from '../utils/format';
 
 function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
@@ -436,5 +437,11 @@ describe('Jobs page', () => {
     expect(onChange).toHaveBeenCalledWith('edm');
 
     vi.unstubAllGlobals();
+  });
+
+  it('translates raw BrokenPipeError and VConsoleError into friendly messages', () => {
+    expect(friendlyJobError('BrokenPipeError: [Errno 32] Broken pipe')).toContain('渲染控制通道连接中断');
+    expect(friendlyJobError('VConsoleError: 127.0.0.1:29000 not reachable')).toContain('回放控制通道连接异常');
+    expect(friendlyJobError('回放文件无法加载')).toBe('回放文件无法加载');
   });
 });

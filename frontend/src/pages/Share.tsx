@@ -18,6 +18,7 @@ import {
   fmtSec,
   formatEta,
   formatKDA,
+  friendlyJobError,
   hasKDA,
   heroDisplay,
   isSafeURL,
@@ -324,7 +325,7 @@ export function Share() {
                   </div>
                 );
               })() : job.status === 'failed' ? (
-                <div className="err mt-4">该高光任务生成失败：{job.error || '未知错误'}</div>
+                <div className="err mt-4">该高光任务生成失败：{friendlyJobError(job.error)}</div>
               ) : job.status === 'cancelled' ? (
                 <div
                   className="mt-4 rounded-xl border border-white/15 bg-[#08090e] p-5 text-center"

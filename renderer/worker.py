@@ -48,10 +48,32 @@ import compositor
 import cover
 import recorder
 import templates
+import vconsole
 
 log = logging.getLogger("worker")
 
 AUTH_ERROR_MSG = "worker 鉴权失败 (401)，请检查 WORKER_TOKEN 配置"
+
+
+def format_user_error(exc: Exception) -> str:
+    """Convert an internal render exception into a user-friendly failure reason.
+
+    Structured :class:`recorder.RenderError` instances carry an explicit
+    ``user_message``. Low-level transport/pipe exceptions (such as bare
+    ``BrokenPipeError`` or ``VConsoleError``) are translated into readable
+    Chinese instead of leaking Python class names / errnos into ``jobs.error``.
+    Generic ``RuntimeError`` / ``TemplateError`` fall back to ``Type: msg`` so
+    configuration and test diagnostics stay intact.
+    """
+    if isinstance(exc, recorder.RenderError):
+        return exc.user_message
+    if isinstance(exc, vconsole.VConsoleError):
+        return "回放控制通道连接异常，请重试本任务"
+    if isinstance(exc, (BrokenPipeError, ConnectionResetError, ConnectionAbortedError)):
+        return "渲染服务内部通信中断，请稍后重试"
+    if isinstance(exc, TimeoutError):
+        return "渲染处理超时，请稍后重试"
+    return "%s: %s" % (type(exc).__name__, exc)
 
 
 class WorkerStopped(RuntimeError):
@@ -422,7 +444,8 @@ class RenderWorker:
             vconsole_port=int(os.environ.get("VCONSOLE_PORT", "29000")),
             clips_dir=self.clips_dir, hud_mode=self.hud_mode,
             force_rerecord=self.force_rerecord, template=template,
-            progress=progress)
+            progress=progress,
+            diag_dir=os.path.join(self.work_dir, "failed"))
 
     # -- lifecycle ---------------------------------------------------------- #
     def stop(self) -> None:
@@ -556,6 +579,11 @@ class RenderWorker:
             log.info("job %s done: %s", job_id, result)
         except WorkerStopped:
             self._fail(job_id, "worker 收到退出信号，渲染中断")
+        except recorder.RenderCancelledError as exc:
+            if cancelled_by_plane.is_set():
+                log.info("job %s stopped after control-plane 409 cancellation: %s", job_id, exc)
+            else:
+                self._fail(job_id, "worker 收到退出信号，渲染中断")
         except WorkerAuthError:
             log.error("job %s aborted due to 401 auth error", job_id)
         except Exception as exc:  # noqa: BLE001 - report any failure to the plane
@@ -563,7 +591,7 @@ class RenderWorker:
                 log.info("job %s stopped after control-plane 409 cancellation: %s", job_id, exc)
             else:
                 log.exception("job %s failed", job_id)
-                self._fail(job_id, "%s: %s" % (type(exc).__name__, exc))
+                self._fail(job_id, format_user_error(exc))
         finally:
             beat.stop()
             self._renderer = None

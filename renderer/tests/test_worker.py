@@ -1089,6 +1089,55 @@ class WorkerOptimizationTests(unittest.TestCase):
         self.assertEqual(len(plane.results), 1)
         self.assertEqual(plane.results[0]["status"], "done")
 
+    def test_format_user_error_hides_raw_broken_pipe_and_uses_render_error_message(self):
+        self.assertEqual(
+            worker_mod.format_user_error(BrokenPipeError(32, "Broken pipe")),
+            "渲染服务内部通信中断，请稍后重试",
+        )
+        self.assertEqual(
+            worker_mod.format_user_error(
+                worker_mod.recorder.RenderError("回放控制通道连接中断，请重试", detail="errno=32")
+            ),
+            "回放控制通道连接中断，请重试",
+        )
+        self.assertEqual(
+            worker_mod.format_user_error(worker_mod.vconsole.VConsoleError("socket closed")),
+            "回放控制通道连接异常，请重试本任务",
+        )
+
+    def test_worker_reports_friendly_message_for_broken_pipe_failure(self):
+        job = make_job("pipe-err")
+        job["template_id"] = "cinema-combat-16x9"
+        plane = MockPlane([job])
+        self.planes.append(plane)
+
+        class PipeFailRenderer:
+            def render(self, highlights, dem_path, job_id, render_options=None):
+                raise BrokenPipeError(32, "Broken pipe")
+
+            def stop(self):
+                pass
+
+            def close(self):
+                pass
+
+        w = RenderWorker(
+            server_url=plane.url,
+            work_dir=os.path.join(self.tmp, "work"),
+            outputs_dir=os.path.join(self.tmp, "out"),
+            poll_interval=0.05,
+            heartbeat_interval=30.0,
+            renderer_factory=lambda p, t: PipeFailRenderer(),
+            once=True,
+        )
+        os.makedirs(w.work_dir, exist_ok=True)
+        os.makedirs(w.outputs_dir, exist_ok=True)
+        self.assertEqual(w.run(), 0)
+        self.assertEqual(len(plane.results), 1)
+        self.assertEqual(plane.results[0]["status"], "failed")
+        self.assertNotIn("BrokenPipeError", plane.results[0]["reason"])
+        self.assertIn("内部通信中断", plane.results[0]["reason"])
+
 
 if __name__ == "__main__":
     unittest.main()

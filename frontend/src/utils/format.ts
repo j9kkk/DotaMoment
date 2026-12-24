@@ -134,6 +134,25 @@ export function friendlyPreviewError(raw: string): string {
   return msg;
 }
 
+export function friendlyJobError(raw?: string | null): string {
+  const msg = String(raw || '').trim();
+  if (!msg) return '渲染失败，请重试本任务';
+  const low = msg.toLowerCase();
+  if (
+    low.includes('brokenpipeerror') ||
+    low.includes('broken pipe') ||
+    low.includes('errno 32') ||
+    low.includes('connectionreseterror') ||
+    low.includes('connection aborted')
+  ) {
+    return '渲染控制通道连接中断，请点击重试重新生成。';
+  }
+  if (low.includes('vconsole') && (low.includes('not reachable') || low.includes('error') || low.includes('disconnect'))) {
+    return '回放控制通道连接异常，请点击重试重新生成。';
+  }
+  return msg;
+}
+
 export const BGM_TEXT: Record<string, string> = {
   '': '跟随模板',
   none: '纯游戏原声',

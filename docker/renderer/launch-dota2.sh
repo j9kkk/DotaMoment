@@ -83,32 +83,116 @@ ARGS=(
 )
 [ ${#EXTRA[@]} -gt 0 ] && ARGS+=("${EXTRA[@]}")
 
+# Passive check: inspect /proc/net/tcp{,6} (and /proc/<pid>/fd socket inodes)
+# instead of opening and immediately closing a TCP connection to :29000.
+# An active probe connect+close during engine levelload interrupts VConComm's
+# buffered-log flush and leaves the next client session prone to BrokenPipeError.
+is_vconsole_listening() {
+    python3 - "$1" "$2" <<'PY'
+import os, sys
+
+pid = int(sys.argv[1])
+target_port = int(sys.argv[2])
+
+def collect_tree_inodes(root_pid):
+    pids = [root_pid]
+    seen = {root_pid}
+    idx = 0
+    while idx < len(pids):
+        cur = pids[idx]
+        idx += 1
+        task_dir = f"/proc/{cur}/task"
+        try:
+            tids = os.listdir(task_dir)
+        except OSError:
+            continue
+        for tid in tids:
+            try:
+                with open(f"{task_dir}/{tid}/children", "r") as fh:
+                    for tok in fh.read().split():
+                        cpid = int(tok)
+                        if cpid not in seen:
+                            seen.add(cpid)
+                            pids.append(cpid)
+            except (OSError, ValueError):
+                pass
+    inodes = set()
+    readable = False
+    for p in pids:
+        fd_dir = f"/proc/{p}/fd"
+        try:
+            fds = os.listdir(fd_dir)
+            readable = True
+        except OSError:
+            continue
+        for fd in fds:
+            try:
+                target = os.readlink(f"{fd_dir}/{fd}")
+            except OSError:
+                continue
+            if target.startswith("socket:[") and target.endswith("]"):
+                inodes.add(target[8:-1])
+    return inodes, readable
+
+def listening_inodes(port):
+    out = set()
+    for path in ("/proc/net/tcp", "/proc/net/tcp6"):
+        try:
+            with open(path, "r") as fh:
+                lines = fh.readlines()[1:]
+        except OSError:
+            continue
+        for line in lines:
+            cols = line.split()
+            if len(cols) < 10 or cols[3] != "0A":  # 0A = TCP_LISTEN
+                continue
+            try:
+                local_port = int(cols[1].split(":")[1], 16)
+            except (IndexError, ValueError):
+                continue
+            if local_port == port:
+                out.add(cols[9])
+    return out
+
+listen = listening_inodes(target_port)
+if not listen:
+    sys.exit(1)
+if pid <= 0:
+    sys.exit(0)
+owned, readable = collect_tree_inodes(pid)
+if readable:
+    sys.exit(0 if (listen & owned) else 1)
+sys.exit(0)
+PY
+}
+
+if is_vconsole_listening 0 "$VCONSOLE_PORT" 2>/dev/null; then
+    log "WARNING: port $VCONSOLE_PORT is already in LISTEN state before launching dota2"
+fi
+
 log "launching: $BIN ${ARGS[*]}"
-# -condebug appends to this file; drop the previous run so play-demo.sh can use
-# its markers ("PregameHud", "Demo Skipping") as a state machine.
+# -condebug appends to this file; drop the previous run so play-demo.sh and
+# recorder.py can use its markers ("PregameHud", "Demo Skipping") as a state machine.
 rm -f "$DOTA2_DIR/game/dota/console.log"
 env LD_LIBRARY_PATH="$DOTA_LD_LIBRARY_PATH" LD_PRELOAD="$DOTA_LD_PRELOAD" \
     "$BIN" "${ARGS[@]}" >"$LOG" 2>&1 &
 PID=$!
 echo "$PID"
 
-# Poll for VConsole2 TCP readiness (up to 60s) instead of blindly sleeping a
-# full 60s on every cold launch — typically saves 35-45s per match.
+# Passively poll for VConsole2 LISTEN readiness owned by $PID (up to 60s)
+# instead of blindly sleeping 60s or probing with connect()+close().
 VCONSOLE_READY=0
 for _ in $(seq 1 60); do
     if ! kill -0 "$PID" 2>/dev/null; then
         log "dota2 exited during startup; last lines of $LOG:"
         tail -n 30 "$LOG" >&2 || true
+        if [ -f "$DOTA2_DIR/game/dota/console.log" ]; then
+            log "last lines of console.log:"
+            tail -n 30 "$DOTA2_DIR/game/dota/console.log" >&2 || true
+        fi
         exit 1
     fi
-    if python3 -c 'import socket, sys
-try:
-    s = socket.create_connection(("127.0.0.1", int(sys.argv[1])), 0.3)
-    s.close()
-    sys.exit(0)
-except OSError:
-    sys.exit(1)
-' "$VCONSOLE_PORT" 2>/dev/null; then
+    if is_vconsole_listening "$PID" "$VCONSOLE_PORT" 2>/dev/null; then
         VCONSOLE_READY=1
         break
     fi
@@ -116,7 +200,7 @@ except OSError:
 done
 
 if [ "$VCONSOLE_READY" = 1 ]; then
-    log "dota2 ready (pid $PID, vconsole port $VCONSOLE_PORT reachable, log $LOG)"
+    log "dota2 ready (pid $PID, vconsole port $VCONSOLE_PORT listening, log $LOG)"
 else
     log "dota2 running (pid $PID, log $LOG, vconsole port $VCONSOLE_PORT still warming up)"
 fi

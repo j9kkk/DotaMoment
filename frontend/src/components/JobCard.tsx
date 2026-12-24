@@ -33,6 +33,7 @@ import {
   fmtSec,
   formatEta,
   formatKDA,
+  friendlyJobError,
   heroDisplay,
   isSafeURL,
   makeSharePath,
@@ -573,29 +574,32 @@ export function JobCard({
               <span>{fmtISOTime(job.created_at)}</span>
             </div>
 
-            {job.error && !isCancelled && (
-              <div className="space-y-1">
-                <div
-                  className={cn(
-                    'err !mt-0 !px-2.5 !py-1.5 !text-[11px] break-words',
-                    !errorExpanded && 'line-clamp-2',
-                  )}
-                  data-testid="job-error-message"
-                  title={job.error}
-                >
-                  {job.error}
-                </div>
-                {job.error.length > 36 && (
-                  <button
-                    type="button"
-                    onClick={() => setErrorExpanded((v) => !v)}
-                    className="border-0 bg-transparent p-0 text-[11px] font-semibold text-[#ff9390] hover:underline cursor-pointer"
+            {job.error && !isCancelled && (() => {
+              const displayError = friendlyJobError(job.error);
+              return (
+                <div className="space-y-1">
+                  <div
+                    className={cn(
+                      'err !mt-0 !px-2.5 !py-1.5 !text-[11px] break-words',
+                      !errorExpanded && 'line-clamp-2',
+                    )}
+                    data-testid="job-error-message"
+                    title={job.error}
                   >
-                    {errorExpanded ? '收起完整错误' : '查看完整错误'}
-                  </button>
-                )}
-              </div>
-            )}
+                    {displayError}
+                  </div>
+                  {displayError.length > 36 && (
+                    <button
+                      type="button"
+                      onClick={() => setErrorExpanded((v) => !v)}
+                      className="border-0 bg-transparent p-0 text-[11px] font-semibold text-[#ff9390] hover:underline cursor-pointer"
+                    >
+                      {errorExpanded ? '收起完整错误' : '查看完整错误'}
+                    </button>
+                  )}
+                </div>
+              );
+            })()}
 
             <div className="flex items-center gap-1.5 pt-0.5">
               {inRouter ? (

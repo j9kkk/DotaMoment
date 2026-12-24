@@ -837,5 +837,170 @@ class CameraMasterTapeTests(unittest.TestCase):
         self.assertEqual(seen["clip_events"][0][1]["weight"], 2.0)
 
 
+class ReliabilityAndDiagnosticsTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="rec-rel-")
+        self.dota_dir = os.path.join(self.tmp, "dota2")
+        os.makedirs(os.path.join(self.dota_dir, "game", "dota"), exist_ok=True)
+        self.console_log = os.path.join(self.dota_dir, "game", "dota", "console.log")
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def _make_renderer(self, **kwargs):
+        defaults = dict(
+            dota2_dir=self.dota_dir,
+            work_dir=os.path.join(self.tmp, "work"),
+            outputs_dir=os.path.join(self.tmp, "out"),
+            clips_dir=os.path.join(self.tmp, "clips"),
+            template_id="cinema-combat-16x9",
+        )
+        defaults.update(kwargs)
+        return ReplayRenderer(**defaults)
+
+    def test_prepare_replay_waits_for_pregame_before_connecting_vconsole(self):
+        order = []
+        r = self._make_renderer(hud_mode="raw")
+
+        def fake_wait(marker, timeout=300.0):
+            order.append("wait:" + marker)
+            return True
+
+        class FakeVC:
+            def __init__(self, *args, **kwargs):
+                order.append("vc_init")
+
+            def connect(self, **kwargs):
+                order.append("vc_connect")
+                return self
+
+            def ping(self, timeout=3.0):
+                order.append("vc_ping")
+                return True
+
+            def send_all(self, cmds):
+                order.extend("cmd:" + c for c in cmds)
+
+            def close(self):
+                pass
+
+        r._wait_console_marker = fake_wait  # type: ignore[method-assign]
+        with mock.patch.object(recorder, "VConsole2", FakeVC):
+            r.prepare_replay(3)
+
+        self.assertLess(order.index("wait:PregameHud"), order.index("vc_connect"))
+        self.assertLess(order.index("vc_connect"), order.index("vc_ping"))
+        self.assertIn("cmd:tv_nochat 1", order)
+        self.assertIn("cmd:dota_spectator_hero_index 3", order)
+
+    def test_wait_console_marker_fails_fast_when_dota_exits(self):
+        r = self._make_renderer()
+        r._is_dota_alive = lambda: False  # type: ignore[method-assign]
+        t0 = time.monotonic()
+        with self.assertRaises(recorder.DotaCrashError) as ctx:
+            r._wait_console_marker("PregameHud", timeout=30.0)
+        self.assertLess(time.monotonic() - t0, 2.0)
+        self.assertTrue(ctx.exception.retryable)
+
+    def test_wait_console_marker_fails_fast_on_corrupt_demo_marker(self):
+        with open(self.console_log, "w", encoding="utf-8") as fh:
+            fh.write("12/24 06:23:32 [Demo] CDemoFile::Open: couldn't open /data/replays/bad.dem\n")
+        r = self._make_renderer()
+        with self.assertRaises(recorder.ReplayLoadError) as ctx:
+            r._wait_console_marker("PregameHud", timeout=30.0)
+        self.assertFalse(ctx.exception.retryable)
+        self.assertIn("无法加载", ctx.exception.user_message)
+
+    def test_seek_does_not_swallow_vconsole_error(self):
+        calls = {"n": 0}
+
+        class BrokenVC:
+            def send_all(self, cmds):
+                calls["n"] += 1
+                raise recorder.VConsoleDisconnectedError("pipe broken")
+
+            def send(self, cmd):
+                raise recorder.VConsoleDisconnectedError("pipe broken")
+
+        r = self._make_renderer()
+        r._vc = BrokenVC()  # type: ignore[assignment]
+        with self.assertRaises(recorder.RenderError):
+            r.seek(45000, attempts=8)
+        self.assertEqual(calls["n"], 1, "VConsole error must not be retried 8 times as not-in-game")
+
+    def test_startup_retry_recovers_from_transient_engine_error(self):
+        r = self._make_renderer(
+            diag_dir=os.path.join(self.tmp, "failed"),
+            startup_retries=1,
+            hud_mode="raw",
+        )
+        launches = {"n": 0}
+        prepares = {"n": 0}
+
+        def fake_launch(dem_path):
+            launches["n"] += 1
+
+        def fake_prepare(spec_idx):
+            prepares["n"] += 1
+            if prepares["n"] == 1:
+                raise recorder.DotaCrashError("首次启动失败", retryable=True)
+
+        def fake_record(clip, spec_idx, idx, total):
+            p = os.path.join(r.work_dir, "%s-%02d.mp4" % (clip.id, idx))
+            with open(p, "wb") as fh:
+                fh.write(b"mp4-data" * 1024)
+            return p
+
+        def fake_compose(paths, labels, out_path, meta=None, **kw):
+            with open(out_path, "wb") as fh:
+                fh.write(b"final-mp4")
+            return out_path
+
+        r._launch_dota = fake_launch  # type: ignore[method-assign]
+        r.prepare_replay = fake_prepare  # type: ignore[method-assign]
+        r.record_clip = fake_record  # type: ignore[method-assign]
+        r.compose = fake_compose  # type: ignore[method-assign]
+        r._stop_dota = lambda: None  # type: ignore[method-assign]
+        r._stop_event.wait = lambda *a, **k: False  # type: ignore[method-assign]
+
+        with mock.patch.object(recorder, "probe_duration", return_value=20.0):
+            out = r.render(HIGHLIGHTS, "/tmp/demo.dem", "job-retry")
+        self.assertTrue(os.path.isfile(out))
+        self.assertEqual(launches["n"], 2)
+        self.assertEqual(prepares["n"], 2)
+        self.assertFalse(os.path.exists(os.path.join(self.tmp, "failed")),
+                         "successful render must not create failure diagnostic bundles")
+
+    def test_failure_saves_diagnostic_bundle_with_console_tail(self):
+        with open(self.console_log, "w", encoding="utf-8") as fh:
+            fh.write("12/24 06:23:39 [Client] PregameHud - visible\n")
+            fh.write("12/24 06:23:40 [VConComm] VConsole client connection from 127.0.0.1\n")
+        diag_dir = os.path.join(self.tmp, "failed")
+        r = self._make_renderer(
+            diag_dir=diag_dir,
+            startup_retries=0,
+        )
+        r._launch_dota = lambda dem: None  # type: ignore[method-assign]
+        r._stop_dota = lambda: None  # type: ignore[method-assign]
+        r.prepare_replay = lambda idx: (_ for _ in ()).throw(
+            recorder.RenderError("回放控制通道连接中断，自动重连失败，请重试本任务",
+                                 detail="BrokenPipeError: [Errno 32]")
+        )  # type: ignore[method-assign]
+        with self.assertRaises(recorder.RenderError):
+            r.render(HIGHLIGHTS, "/tmp/demo.dem", "job-diag-1")
+        bundles = os.listdir(diag_dir)
+        self.assertEqual(len(bundles), 1)
+        bundle = os.path.join(diag_dir, bundles[0])
+        self.assertTrue(os.path.isfile(os.path.join(bundle, "diag.json")))
+        self.assertTrue(os.path.isfile(os.path.join(bundle, "console_tail.log")))
+        with open(os.path.join(bundle, "diag.json"), encoding="utf-8") as fh:
+            diag = __import__("json").load(fh)
+        self.assertEqual(diag["job_id"], "job-diag-1")
+        self.assertEqual(diag["match_id"], HIGHLIGHTS["match_id"])
+        self.assertIn("BrokenPipeError", diag["detail"])
+        with open(os.path.join(bundle, "console_tail.log"), encoding="utf-8") as fh:
+            self.assertIn("PregameHud", fh.read())
+
+
 if __name__ == "__main__":
     unittest.main()

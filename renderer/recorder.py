@@ -29,6 +29,7 @@ import re
 import shutil
 import signal
 import subprocess
+import threading
 import time
 from dataclasses import dataclass
 from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
@@ -36,9 +37,61 @@ from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 import compositor
 from compositor import probe_duration
 from templates import DEFAULT_TEMPLATE_ID, Template, load_template
-from vconsole import VConsole2
+from vconsole import VConsole2, VConsoleClosedError, VConsoleDisconnectedError, VConsoleError
 
 log = logging.getLogger("recorder")
+
+
+# --------------------------------------------------------------------------- #
+# structured render exceptions (friendly user text + technical detail)
+# --------------------------------------------------------------------------- #
+class RenderError(RuntimeError):
+    """Render failure carrying both a user-friendly message and technical detail."""
+
+    def __init__(self, user_message: str, detail: str = "", *, retryable: bool = False) -> None:
+        self.user_message = str(user_message).strip() or "渲染失败，请重试本任务"
+        self.detail = str(detail).strip() or self.user_message
+        self.retryable = bool(retryable)
+        super().__init__(self.detail)
+
+
+class RenderCancelledError(RenderError):
+    """Raised when a render is aborted by a stop signal or control-plane 409."""
+
+    def __init__(self, message: str = "收到停止信号，终止渲染") -> None:
+        super().__init__(message, detail=message, retryable=False)
+
+
+class DotaCrashError(RenderError):
+    """Raised when the Dota 2 client exits unexpectedly."""
+
+
+class ReplayLoadError(RenderError):
+    """Raised when a replay cannot be loaded or never enters in-game footage."""
+
+
+class NotInGameError(ReplayLoadError):
+    """Transient probe error: screen has not transitioned into in-game footage yet."""
+
+
+class ClipRecordError(RenderError):
+    """Raised when capturing or validating a highlight clip fails."""
+
+
+#: console.log markers indicating the replay definitely failed to load.
+_DEMO_CORRUPT_MARKERS = (
+    "CDemoFile::Open: couldn't open",
+    "Failed to open demo",
+    "Could not load demo",
+    "Invalid demo file",
+    "corrupt demo",
+    "Unsupported demo",
+)
+_DOTA_EXIT_MARKERS = (
+    "HostStateRequest::Start(HSR_QUIT)",
+    "NETWORK_DISCONNECT_EXITING",
+)
+_MAX_DIAG_BUNDLES = 10
 
 SCRIPT_DIR = os.environ.get("RENDERER_SCRIPT_DIR", "/opt/renderer")
 
@@ -420,7 +473,9 @@ class ReplayRenderer:
                  clips_dir: str = "/data/clips", force_rerecord: bool = False,
                  hud_mode: str = HUD_MODE_CLEAN,
                  render_options: Optional[Dict] = None,
-                 progress: ProgressFn = _noop_progress) -> None:
+                 progress: ProgressFn = _noop_progress,
+                 diag_dir: Optional[str] = None,
+                 startup_retries: int = 1) -> None:
         if hud_mode not in HUD_MODES:
             raise ValueError("非法 HUD_MODE %r（可选 %s）" % (hud_mode, "/".join(HUD_MODES)))
         self.width, self.height = parse_size(size)
@@ -444,9 +499,19 @@ class ReplayRenderer:
         self.render_options = dict(render_options) if isinstance(render_options, dict) else {}
         self.progress = progress
         self.work_dir = work_dir or os.path.join("/tmp", "render-%d" % int(time.time()))
+        self.diag_dir = (
+            diag_dir if diag_dir is not None else os.environ.get("RENDERER_DIAG_DIR", "")
+        )
+        self.startup_retries = max(0, int(startup_retries))
         self.procs = ProcessRegistry()
         self._vc: Optional[VConsole2] = None
         self._stopped = False
+        self._stop_event = threading.Event()
+        self._dota_pid: Optional[int] = None
+        self._current_stage = "init"
+        self._current_detail = ""
+        self._current_job_id = ""
+        self._current_match_id: Optional[int] = None
         self._panel_attempted = False
         self._panel_collapsed = False
         self.master_reused = False
@@ -455,9 +520,77 @@ class ReplayRenderer:
     def stop(self) -> None:
         """Signal handler target: stop everything we spawned, immediately."""
         self._stopped = True
+        self._stop_event.set()
         self.procs.terminate_all()
         if self._vc is not None:
             self._vc.close()
+
+    def _check_stopped(self) -> None:
+        if self._stopped or self._stop_event.is_set():
+            raise RenderCancelledError()
+
+    def _report(self, stage: str, pct: int, message: str) -> None:
+        self._current_stage = stage
+        self._current_detail = message
+        self.progress(stage, pct, message)
+
+    def _console_log_path(self) -> str:
+        return os.path.join(self.dota2_dir, "game", "dota", "console.log")
+
+    def _tail_file(self, path: str, max_lines: int = 80) -> List[str]:
+        try:
+            with open(path, "r", errors="replace") as fh:
+                lines = fh.readlines()
+            return [line.rstrip("\r\n") for line in lines[-max_lines:]]
+        except OSError:
+            return []
+
+    def _is_dota_alive(self) -> bool:
+        """Return False if we launched a Dota 2 PID and it has already exited."""
+        pid = self._dota_pid
+        if pid is None:
+            return True
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return False
+        except PermissionError:
+            return True
+        except OSError:
+            return False
+        # Guard against zombie processes where kill(pid, 0) still succeeds.
+        try:
+            with open("/proc/%d/stat" % pid, "r") as fh:
+                stat = fh.read()
+            rparen = stat.rfind(")")
+            if rparen >= 0:
+                state = stat[rparen + 2:rparen + 3]
+                if state == "Z":
+                    return False
+        except OSError:
+            pass
+        return True
+
+    def _close_vc(self) -> None:
+        vc, self._vc = self._vc, None
+        if vc is not None:
+            vc.close()
+
+    def _wrap_vconsole_error(self, exc: Exception, action: str) -> RenderError:
+        if isinstance(exc, VConsoleClosedError) or self._stopped or self._stop_event.is_set():
+            return RenderCancelledError()
+        if not self._is_dota_alive():
+            return DotaCrashError(
+                "回放客户端在%s过程中意外退出，请重试本任务" % action,
+                detail="%s失败（Dota 2 进程 pid=%s 已退出）: %s" % (action, self._dota_pid, exc),
+                retryable=True,
+            )
+        return RenderError(
+            "回放控制通道连接中断，自动重连失败，请重试本任务",
+            detail="%s失败（VConsole2 %s:%d）: %s"
+            % (action, self.vconsole_host, self.vconsole_port, exc),
+            retryable=True,
+        )
 
     def _env(self) -> Dict[str, str]:
         env = dict(os.environ)
@@ -473,16 +606,35 @@ class ReplayRenderer:
         return env
 
     def _launch_dota(self, dem_path: str) -> None:
+        self._check_stopped()
+        self._dota_pid = None
         cmd = [os.path.join(SCRIPT_DIR, "launch-dota2.sh"), "-m", dem_path, "-s", self.size]
         log.info("launching Dota 2: %s", " ".join(cmd))
-        proc = subprocess.run(cmd, env=self._env(), capture_output=True, text=True,
-                              timeout=self.vconsole_wait)
+        try:
+            proc = subprocess.run(cmd, env=self._env(), capture_output=True, text=True,
+                                  timeout=self.vconsole_wait)
+        except subprocess.TimeoutExpired as exc:
+            raise ReplayLoadError(
+                "回放客户端启动超时，请稍后重试",
+                detail="launch-dota2.sh 启动超时（%.0fs）" % self.vconsole_wait,
+                retryable=True,
+            ) from exc
         if proc.returncode != 0:
-            raise RuntimeError("Dota 2 启动失败 (rc=%d): %s"
-                               % (proc.returncode, (proc.stderr or proc.stdout)[-800:]))
-        log.info("dota2 up: %s", proc.stdout.strip().splitlines()[-1:])
+            snippet = (proc.stderr or proc.stdout or "")[-800:].strip()
+            raise DotaCrashError(
+                "回放客户端启动失败，请稍后重试",
+                detail="Dota 2 启动失败 (rc=%d): %s" % (proc.returncode, snippet),
+                retryable=True,
+            )
+        lines = [line.strip() for line in (proc.stdout or "").splitlines() if line.strip()]
+        for line in reversed(lines):
+            if line.isdigit():
+                self._dota_pid = int(line)
+                break
+        log.info("dota2 up: pid=%s stdout=%s", self._dota_pid, lines[-1:])
 
     def _stop_dota(self) -> None:
+        self._dota_pid = None
         subprocess.run(["pkill", "-x", "dota2"], check=False)
         for _ in range(40):
             if subprocess.run(["pgrep", "-x", "dota2"], capture_output=True).returncode != 0:
@@ -492,19 +644,66 @@ class ReplayRenderer:
         subprocess.run(["pkill", "-x", "wf-recorder"], check=False)
 
     # -- replay control ----------------------------------------------------- #
+    def _inspect_console_fatal(self, content: str) -> Optional[RenderError]:
+        for pat in _DEMO_CORRUPT_MARKERS:
+            if pat in content:
+                return ReplayLoadError(
+                    "回放文件无法加载（可能已损坏或与当前客户端版本不兼容）",
+                    detail="console.log 命中回放错误特征 %r" % pat,
+                    retryable=False,
+                )
+        for pat in _DOTA_EXIT_MARKERS:
+            if pat in content:
+                return DotaCrashError(
+                    "回放客户端加载时意外退出，请重试本任务",
+                    detail="console.log 命中退出特征 %r" % pat,
+                    retryable=True,
+                )
+        return None
+
     def _wait_console_marker(self, marker: str, timeout: float = 300.0) -> bool:
-        """Wait for a ``-condebug`` console.log marker (client-side, file backed)."""
-        path = os.path.join(self.dota2_dir, "game", "dota", "console.log")
+        """Wait for a ``-condebug`` console.log marker (client-side, file backed).
+
+        Fails fast when Dota 2 exits, a fatal demo error is logged, or stop() is
+        signalled instead of stalling for the full 300s timeout.
+        """
+        path = self._console_log_path()
         deadline = time.monotonic() + timeout
-        while time.monotonic() < deadline:
+        while True:
+            self._check_stopped()
+            content = ""
             try:
                 with open(path, "r", errors="replace") as fh:
-                    if marker in fh.read():
-                        return True
+                    content = fh.read()
             except OSError:
                 pass
-            time.sleep(1.0)
-        return False
+            if marker in content:
+                return True
+            fatal = self._inspect_console_fatal(content)
+            if fatal is not None:
+                raise fatal
+            if not self._is_dota_alive():
+                # Re-read once in case Dota 2 flushed a final marker/error before exit.
+                try:
+                    with open(path, "r", errors="replace") as fh:
+                        content = fh.read()
+                except OSError:
+                    pass
+                if marker in content:
+                    return True
+                fatal = self._inspect_console_fatal(content)
+                if fatal is not None:
+                    raise fatal
+                raise DotaCrashError(
+                    "回放客户端加载时异常退出，可能是录像版本不兼容或环境异常，请稍后重试",
+                    detail="等待 %s 期间 Dota 2 进程 (pid=%s) 已退出" % (marker, self._dota_pid),
+                    retryable=True,
+                )
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return False
+            if self._stop_event.wait(min(1.0, remaining)):
+                raise RenderCancelledError()
 
     def _grim(self, path: str) -> int:
         subprocess.run(["grim", "-o", os.environ.get("RENDERER_WAYLAND_OUTPUT", "HEADLESS-1"),
@@ -523,18 +722,35 @@ class ReplayRenderer:
                        env=self._env(), capture_output=True, timeout=15)
 
     def prepare_replay(self, spectator_index: int) -> None:
-        """Connect to VConsole2, quiet the overlay and lock the camera on the player."""
-        vc = VConsole2(self.vconsole_host, self.vconsole_port).connect(
-            wait_seconds=self.vconsole_wait)
-        self._vc = vc
-        self.progress("loading_replay", 20, "等待回放加载（PregameHud）")
+        """Wait for the replay to load, then connect VConsole2 and lock the camera."""
+        self._check_stopped()
+        self._report("loading_replay", 15, "等待回放加载（PregameHud）")
         if not self._wait_console_marker("PregameHud", timeout=300):
-            log.warning("PregameHud marker not seen; continuing anyway")
-        # Observer hygiene + deterministic camera: kill the auto-director so the
-        # hero-chase camera we select stays put, and drop the chat feed.
-        vc.send_all(["tv_nochat 1", "spec_autodirector 0"])
-        self.follow_player(spectator_index)
-        self.apply_hud_mode()
+            log.warning("PregameHud marker not seen within timeout; continuing to VConsole2")
+        self._check_stopped()
+        self._report("loading_replay", 20, "连接回放控制通道（VConsole2）")
+        try:
+            vc = VConsole2(
+                self.vconsole_host,
+                self.vconsole_port,
+                is_alive=self._is_dota_alive,
+                stop_event=self._stop_event,
+            ).connect(wait_seconds=self.vconsole_wait)
+            self._vc = vc
+            if hasattr(vc, "ping"):
+                if not vc.ping(timeout=3.0):
+                    log.warning("VConsole2 initial ping did not echo within 3s; continuing")
+            self._check_stopped()
+            self._report("loading_replay", 23, "初始化观战视角与界面配置")
+            # Observer hygiene + deterministic camera: kill the auto-director so the
+            # hero-chase camera we select stays put, and drop the chat feed.
+            vc.send_all(["tv_nochat 1", "spec_autodirector 0"])
+            self.follow_player(spectator_index)
+            self.apply_hud_mode()
+        except RenderError:
+            raise
+        except (VConsoleError, OSError) as exc:
+            raise self._wrap_vconsole_error(exc, "初始化回放控制") from exc
 
     def apply_hud_mode(self) -> None:
         """Shape the on-screen HUD according to ``self.hud_mode`` (see docs)."""
@@ -667,6 +883,13 @@ class ReplayRenderer:
         deadline = time.monotonic() + timeout
         prev = 0
         while time.monotonic() < deadline:
+            self._check_stopped()
+            if not self._is_dota_alive():
+                raise DotaCrashError(
+                    "回放客户端在等待对局画面时意外退出，请重试本任务",
+                    detail="wait_in_game 期间 Dota 2 (pid=%s) 已退出" % self._dota_pid,
+                    retryable=True,
+                )
             size = self._in_game_frame()
             # Two consecutive frames above the in-game PNG floor suffice; using a
             # tight 2% size-diff check stalled for 10+ seconds during teamfight
@@ -674,8 +897,13 @@ class ReplayRenderer:
             if prev >= floor and size >= floor:
                 return size
             prev = size
-            time.sleep(0.5)
-        raise RuntimeError("回放画面未进入对局（最后一帧 %d 字节）" % prev)
+            if self._stop_event.wait(0.5):
+                raise RenderCancelledError()
+        raise NotInGameError(
+            "等待回放进入对局画面超时，请稍后重试",
+            detail="回放画面未进入对局（最后一帧 %d 字节）" % prev,
+            retryable=True,
+        )
 
     def seek(self, tick: int, attempts: int = 8) -> None:
         """Jump to ``tick`` and wait until the replay actually shows the game.
@@ -693,36 +921,58 @@ class ReplayRenderer:
         target_tick = max(0, int(tick))
         last_err: Optional[str] = None
         for attempt in range(1, attempts + 1):
-            self._vc.send_all(["demo_timescale 1", "demo_resume"])
-            time.sleep(0.2)
-            self._vc.send("demo_gototick %d" % target_tick)
-            time.sleep(1.0)
+            self._check_stopped()
+            if not self._is_dota_alive():
+                raise DotaCrashError(
+                    "回放客户端在定位片段时意外退出，请重试本任务",
+                    detail="seek tick=%d 前 Dota 2 (pid=%s) 已退出" % (target_tick, self._dota_pid),
+                    retryable=True,
+                )
+            try:
+                self._vc.send_all(["demo_timescale 1", "demo_resume"])
+                time.sleep(0.2)
+                self._vc.send("demo_gototick %d" % target_tick)
+                time.sleep(1.0)
+            except (VConsoleError, OSError) as exc:
+                raise self._wrap_vconsole_error(exc, "定位回放进度") from exc
             try:
                 self.wait_in_game(timeout=12.0)
-                # Precision snap-back: wait_in_game ran while unpaused (1.5–12s drift);
-                # now that shaders/in-game HUD are live, snap cleanly back to target_tick
-                # and pause within ~0.35s so clip-XX.mp4 t=0 aligns with clip.start_sec!
-                self._vc.send("demo_gototick %d" % target_tick)
-                time.sleep(0.35)
-                self._vc.send("demo_pause")
-                time.sleep(0.35)
-                if attempt > 1:
-                    log.info("seek to tick %d succeeded on attempt %d", target_tick, attempt)
-                return
+            except (RenderCancelledError, DotaCrashError, VConsoleError):
+                raise
             except RuntimeError as exc:
                 last_err = str(exc)
                 log.info("seek attempt %d/%d for tick %d not in-game yet", attempt, attempts, target_tick)
                 self._dismiss_broadcaster()
-                time.sleep(1.0)
-        raise RuntimeError("无法跳到 tick %d（%d 次尝试仍停在选人/加载画面）: %s"
-                           % (target_tick, attempts, last_err))
+                if self._stop_event.wait(1.0):
+                    raise RenderCancelledError()
+                continue
+            # Precision snap-back: wait_in_game ran while unpaused (1.5–12s drift);
+            # now that shaders/in-game HUD are live, snap cleanly back to target_tick
+            # and pause within ~0.35s so clip-XX.mp4 t=0 aligns with clip.start_sec!
+            try:
+                self._vc.send("demo_gototick %d" % target_tick)
+                time.sleep(0.35)
+                self._vc.send("demo_pause")
+                time.sleep(0.35)
+            except (VConsoleError, OSError) as exc:
+                raise self._wrap_vconsole_error(exc, "校准回放进度") from exc
+            if attempt > 1:
+                log.info("seek to tick %d succeeded on attempt %d", target_tick, attempt)
+            return
+        raise ReplayLoadError(
+            "回放未能进入对局画面，请稍后重试",
+            detail="无法跳到 tick %d（%d 次尝试仍停在选人/加载画面）: %s"
+            % (target_tick, attempts, last_err),
+            retryable=True,
+        )
 
     def record_clip(self, clip: Clip, spectator_index: int, index: int,
                     total: int) -> str:
         """Seek to the clip and capture it with the dual-process recorder."""
+        self._check_stopped()
         base = 25 + int(60 * (index - 1) / max(1, total))
-        self.progress("recording_clip", base,
-                      "录制第 %d/%d 段 %s (tick %d)" % (index, total, clip.label, clip.start_tick))
+        self._report("recording_clip", base,
+                     "录制第 %d/%d 段 %s (tick %d)" % (index, total, clip.label, clip.start_tick))
         # Pre-roll 1.5s before clip.start_tick so Dota 2 finishes streaming
         # shaders/particles after demo_gototick before wf-recorder starts
         # capturing (avoids frame-rate dips in the first few seconds).
@@ -730,7 +980,10 @@ class ReplayRenderer:
         seek_tick = max(0, clip.start_tick - int(round(preroll_sec * 30))) if clip.start_tick > 60 else clip.start_tick
         self.seek(seek_tick)
         spec_mode = VIEW_MODE_TO_SPEC.get(clip.camera_mode, SPEC_MODE_CHASE)
-        self.follow_player(spectator_index, mode=spec_mode)
+        try:
+            self.follow_player(spectator_index, mode=spec_mode)
+        except (VConsoleError, OSError) as exc:
+            raise self._wrap_vconsole_error(exc, "锁定观战视角") from exc
         self.collapse_replay_panel()
         out = os.path.join(self.work_dir, "%s-%02d.mp4" % (clip.id, index))
         cmd = build_record_cmd(out, clip.duration, size=self.size, fps=self.fps,
@@ -741,25 +994,48 @@ class ReplayRenderer:
         # Subtract the ~0.35s snap settle already consumed in seek() so t=0 of
         # the recorded MP4 lands squarely on clip.start_tick (±0.25s).
         if self._vc is not None:
-            self._vc.send_all(["demo_timescale 1", "demo_resume"])
+            try:
+                self._vc.send_all(["demo_timescale 1", "demo_resume"])
+            except (VConsoleError, OSError) as exc:
+                raise self._wrap_vconsole_error(exc, "恢复回放播放") from exc
         time.sleep(max(0.25, preroll_sec - 0.35))
         proc = self.procs.popen(cmd, env=self._env(), stdout=subprocess.PIPE,
                                 stderr=subprocess.STDOUT, text=True)
         try:
             stdout, _ = proc.communicate(timeout=clip.duration + 180)
-        except subprocess.TimeoutExpired:
+        except subprocess.TimeoutExpired as exc:
             proc.kill()
-            raise RuntimeError("第 %d 段录制超时（%.0fs）" % (index, clip.duration + 180))
+            raise ClipRecordError(
+                "第 %d 段高光录制超时，请重试本任务" % index,
+                detail="第 %d 段录制超时（%.0fs）" % (index, clip.duration + 180),
+                retryable=False,
+            ) from exc
+        self._check_stopped()
         if proc.returncode != 0:
-            raise RuntimeError("第 %d 段录制失败 (rc=%d): %s"
-                               % (index, proc.returncode, (stdout or "")[-800:]))
+            raise ClipRecordError(
+                "第 %d 段高光录制异常中断，请重试本任务" % index,
+                detail="第 %d 段录制失败 (rc=%d): %s"
+                % (index, proc.returncode, (stdout or "")[-800:]),
+                retryable=False,
+            )
         if self._vc is not None:
-            self._vc.send("demo_pause")
+            try:
+                self._vc.send("demo_pause")
+            except (VConsoleError, OSError) as exc:
+                log.warning("post-clip demo_pause failed (non-fatal if clip ok): %s", exc)
         if not os.path.exists(out) or os.path.getsize(out) < 64 * 1024:
-            raise RuntimeError("第 %d 段没有产出可用视频 (%s)" % (index, out))
+            raise ClipRecordError(
+                "第 %d 段高光未生成有效视频，请重试本任务" % index,
+                detail="第 %d 段没有产出可用视频 (%s)" % (index, out),
+                retryable=False,
+            )
         got = probe_duration(out)
         if got < clip.duration * 0.6:
-            raise RuntimeError("第 %d 段时长不足: %.2fs < %.2fs" % (index, got, clip.duration))
+            raise ClipRecordError(
+                "第 %d 段高光录制时长不足，请重试本任务" % index,
+                detail="第 %d 段时长不足: %.2fs < %.2fs" % (index, got, clip.duration),
+                retryable=False,
+            )
         log.info("clip %d ok: %.2fs %s", index, got, out)
         return out
 
@@ -919,12 +1195,108 @@ class ReplayRenderer:
                  master_dir, len(published), self.hud_mode)
         return published
 
+    def _save_failure_diagnostics(self, exc: Exception) -> Optional[str]:
+        """Persist a compact failure snapshot before cleanup wipes work_dir/console.log."""
+        if isinstance(exc, RenderCancelledError) or self._stopped:
+            return None
+        try:
+            dota_alive = self._is_dota_alive()
+            vc_stats: Dict[str, Any] = {}
+            vc_tail: List[str] = []
+            if self._vc is not None:
+                if hasattr(self._vc, "stats"):
+                    vc_stats = self._vc.stats()
+                if hasattr(self._vc, "tail"):
+                    vc_tail = self._vc.tail(30)
+            console_tail = self._tail_file(self._console_log_path(), max_lines=200)
+            dota2_log_path = os.environ.get("DOTA2_LOG", "/tmp/dota2.log")
+            dota2_tail = self._tail_file(dota2_log_path, max_lines=100)
+            key_console = [
+                line for line in console_tail
+                if any(k in line for k in ("VConComm", "PregameHud", "HostState", "Demo", "Disconnect", "Error", "ERROR"))
+            ][-10:]
+            log.error(
+                "render failure summary: job=%s match=%s stage=%s detail=%r err=%s(%s) "
+                "dota_pid=%s dota_alive=%s vconsole=%s console_key=%s",
+                self._current_job_id,
+                self._current_match_id,
+                self._current_stage,
+                self._current_detail,
+                type(exc).__name__,
+                getattr(exc, "detail", str(exc)),
+                self._dota_pid,
+                dota_alive,
+                vc_stats,
+                key_console[-4:],
+            )
+            if not self.diag_dir:
+                return None
+            os.makedirs(self.diag_dir, exist_ok=True)
+            stamp = time.strftime("%Y%m%d-%H%M%S", time.localtime())
+            safe_job = re.sub(r"[^A-Za-z0-9_.-]+", "_", self._current_job_id or "unknown")
+            bundle_dir = os.path.join(self.diag_dir, "%s-%s" % (stamp, safe_job))
+            os.makedirs(bundle_dir, exist_ok=True)
+            diag = {
+                "timestamp": time.strftime("%Y-%m-%dT%H:%M:%S%z", time.localtime()),
+                "job_id": self._current_job_id,
+                "match_id": self._current_match_id,
+                "stage": self._current_stage,
+                "stage_detail": self._current_detail,
+                "error_type": type(exc).__name__,
+                "user_message": getattr(exc, "user_message", str(exc)),
+                "detail": getattr(exc, "detail", str(exc)),
+                "retryable": bool(getattr(exc, "retryable", False)),
+                "dota_pid": self._dota_pid,
+                "dota_alive": dota_alive,
+                "vconsole": vc_stats,
+                "vconsole_tail": vc_tail,
+            }
+            with open(os.path.join(bundle_dir, "diag.json"), "w", encoding="utf-8") as fh:
+                json.dump(diag, fh, ensure_ascii=False, indent=2)
+                fh.write("\n")
+            if console_tail:
+                with open(os.path.join(bundle_dir, "console_tail.log"), "w", encoding="utf-8") as fh:
+                    fh.write("\n".join(console_tail) + "\n")
+            if dota2_tail:
+                with open(os.path.join(bundle_dir, "dota2_tail.log"), "w", encoding="utf-8") as fh:
+                    fh.write("\n".join(dota2_tail) + "\n")
+            for img_name in ("probe.png", "panel.png"):
+                src = os.path.join(self.work_dir, img_name)
+                if os.path.isfile(src):
+                    try:
+                        shutil.copy2(src, os.path.join(bundle_dir, img_name))
+                    except OSError:
+                        pass
+            self._prune_diag_bundles()
+            log.info("saved failure diagnostic bundle: %s", bundle_dir)
+            return bundle_dir
+        except Exception as diag_exc:  # noqa: BLE001 - diagnostics must never mask errors
+            log.warning("failed to save diagnostic bundle: %s", diag_exc)
+            return None
+
+    def _prune_diag_bundles(self) -> None:
+        if not self.diag_dir or not os.path.isdir(self.diag_dir):
+            return
+        entries = []
+        for name in os.listdir(self.diag_dir):
+            full = os.path.join(self.diag_dir, name)
+            if os.path.isdir(full):
+                try:
+                    entries.append((os.path.getmtime(full), full))
+                except OSError:
+                    pass
+        entries.sort(reverse=True)
+        for _, old_dir in entries[_MAX_DIAG_BUNDLES:]:
+            shutil.rmtree(old_dir, ignore_errors=True)
+
     # -- orchestration ------------------------------------------------------ #
     def render(self, highlights: Dict, dem_path: str, job_id: str,
                render_options: Optional[Dict] = None) -> str:
         """Full pipeline: master reuse | launch → capture → persist → compose."""
         clips, spectator_index, tick_rate = parse_highlights(highlights)
         meta = parse_match_meta(highlights)
+        self._current_job_id = str(job_id)
+        self._current_match_id = meta.match_id
         effective_opts = render_options if render_options is not None else self.render_options
         os.makedirs(self.work_dir, exist_ok=True)
         os.makedirs(self.outputs_dir, exist_ok=True)
@@ -948,42 +1320,60 @@ class ReplayRenderer:
                 master_clips = self.load_master(master_dir, clips)
             if master_clips:
                 self.master_reused = True
-                self.progress("loading_replay", 5,
-                              "命中干净母带 %s（hud_mode=%s，%d 段），跳过 Dota 2 录制"
-                              % (master_dir, self.hud_mode, len(master_clips)))
+                self._report("loading_replay", 5,
+                             "命中干净母带 %s（hud_mode=%s，%d 段），跳过 Dota 2 录制"
+                             % (master_dir, self.hud_mode, len(master_clips)))
                 log.info("master tape hit: %s (template=%s)", master_dir, self.template.id)
                 _run_compose(master_clips)
                 total = probe_duration(final)
-                self.progress("compositing", 99, "成片 %.2fs（复用母带 %d 段，tick_rate=%d）"
-                              % (total, len(clips), tick_rate))
+                self._report("compositing", 99, "成片 %.2fs（复用母带 %d 段，tick_rate=%d）"
+                             % (total, len(clips), tick_rate))
                 return final
             self.master_reused = False
-            self.progress("loading_replay", 5, "启动 Dota 2 回放 %s" % os.path.basename(dem_path))
-            self._launch_dota(dem_path)
-            self.prepare_replay(spectator_index)
+            for startup_try in range(1 + self.startup_retries):
+                self._check_stopped()
+                if startup_try == 0:
+                    self._report("loading_replay", 5, "启动 Dota 2 回放 %s" % os.path.basename(dem_path))
+                else:
+                    self._report("loading_replay", 8,
+                                 "回放引擎启动异常，正在第 %d 次自动重试..." % startup_try)
+                try:
+                    self._launch_dota(dem_path)
+                    self.prepare_replay(spectator_index)
+                    break
+                except RenderError as exc:
+                    if exc.retryable and startup_try < self.startup_retries and not self._stopped:
+                        log.warning("startup attempt %d/%d failed (%s), restarting Dota 2 cleanly",
+                                    startup_try + 1, 1 + self.startup_retries, exc.detail)
+                        self._close_vc()
+                        self._stop_dota()
+                        self._panel_attempted = False
+                        self._panel_collapsed = False
+                        if self._stop_event.wait(2.0):
+                            raise RenderCancelledError() from exc
+                        continue
+                    raise
             for i, clip in enumerate(clips, start=1):
-                if self._stopped:
-                    raise RuntimeError("收到停止信号，终止渲染")
+                self._check_stopped()
                 recorded.append(self.record_clip(clip, spectator_index, i, len(clips)))
             # Release Dota 2 immediately after recording finishes so FFmpeg
             # compositing gets full CPU/RAM/GPU headroom instead of competing
             # with a live Source 2 client until finally().
-            if self._vc is not None:
-                self._vc.close()
-                self._vc = None
+            self._close_vc()
             self._stop_dota()
             master_clips = self.persist_master(master_dir, clips, recorded, meta, tick_rate)
             _run_compose(master_clips)
             total = probe_duration(final)
-            self.progress("compositing", 99, "成片 %.2fs（%d 段，tick_rate=%d）" % (total, len(clips), tick_rate))
+            self._report("compositing", 99, "成片 %.2fs（%d 段，tick_rate=%d）" % (total, len(clips), tick_rate))
             return final
+        except Exception as exc:
+            self._save_failure_diagnostics(exc)
+            raise
         finally:
             self._cleanup(recorded)
 
     def _cleanup(self, clip_paths: Sequence[str]) -> None:
-        if self._vc is not None:
-            self._vc.close()
-            self._vc = None
+        self._close_vc()
         self._stop_dota()
         self.procs.terminate_all()
         if not self.keep_clips:

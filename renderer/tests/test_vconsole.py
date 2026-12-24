@@ -10,7 +10,8 @@ import unittest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from vconsole import (  # noqa: E402
-    Frame, HEADER_SIZE, MAGIC_COMMAND, PROTOCOL_VERSION, VConsole2, VConsoleError,
+    Frame, HEADER_SIZE, MAGIC_COMMAND, PROTOCOL_VERSION, VConsole2,
+    VConsoleClosedError, VConsoleDisconnectedError, VConsoleError,
     console_text_lines, iter_frames, pack_command_frame,
 )
 
@@ -100,6 +101,9 @@ class FakeConsoleServer:
         self.port = self.sock.getsockname()[1]
         self.received = []
         self.greeting = greeting
+        self.drop_first_after_greeting = False
+        self.connections = 0
+        self._active_conns = []
         self._stop = threading.Event()
         self.thread = threading.Thread(target=self._serve, daemon=True)
         self.thread.start()
@@ -110,12 +114,33 @@ class FakeConsoleServer:
                 conn, _ = self.sock.accept()
             except OSError:
                 return
-            threading.Thread(target=self._handle, args=(conn,), daemon=True).start()
+            self.connections += 1
+            self._active_conns.append(conn)
+            threading.Thread(
+                target=self._handle, args=(conn, self.connections), daemon=True
+            ).start()
 
-    def _handle(self, conn):
+    def drop_clients(self):
+        for conn in list(self._active_conns):
+            try:
+                conn.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+            try:
+                conn.close()
+            except OSError:
+                pass
+        self._active_conns.clear()
+
+    def _handle(self, conn, conn_num):
         with conn:
-            for line in self.greeting:
-                conn.sendall(prnt_frame(line + "\n"))
+            try:
+                for line in self.greeting:
+                    conn.sendall(prnt_frame(line + "\n"))
+            except OSError:
+                return
+            if self.drop_first_after_greeting and conn_num == 1:
+                return
             buf = b""
             while not self._stop.is_set():
                 try:
@@ -135,10 +160,14 @@ class FakeConsoleServer:
                     frame, buf = buf[:total], buf[total:]
                     self.received.append(frame)
                     cmd = frame[HEADER_SIZE:].rstrip(b"\x00").decode()
-                    conn.sendall(prnt_frame("echo " + cmd + "\n"))
+                    try:
+                        conn.sendall(prnt_frame("echo " + cmd + "\n"))
+                    except OSError:
+                        return
 
     def close(self):
         self._stop.set()
+        self.drop_clients()
         self.sock.close()
 
 
@@ -198,6 +227,65 @@ class ClientTests(unittest.TestCase):
     def test_send_without_connection_raises(self):
         with self.assertRaises(VConsoleError):
             self.vc.send("demo_pause")
+
+    def test_peer_disconnect_updates_connected_and_wakes_wait_for(self):
+        self.vc.connect(wait_seconds=5)
+        self.assertTrue(self.vc.wait_for("PregameHud", timeout=5))
+        t0 = time.monotonic()
+        threading.Timer(0.15, self.server.drop_clients).start()
+        found = self.vc.wait_for("never-arrives", timeout=5.0)
+        elapsed = time.monotonic() - t0
+        self.assertFalse(found)
+        self.assertLess(elapsed, 2.0, "wait_for should abort promptly on peer disconnect")
+        self.assertFalse(self.vc.connected)
+
+    def test_send_auto_reconnects_after_peer_drops(self):
+        self.server.drop_first_after_greeting = True
+        vc = VConsole2(port=self.server.port, reconnect_attempts=2, reconnect_wait=5.0,
+                       reconnect_interval=0.1)
+        try:
+            vc.connect(wait_seconds=5)
+            # Wait briefly for the first connection to be dropped by the peer.
+            deadline = time.monotonic() + 3.0
+            while vc.connected and time.monotonic() < deadline:
+                time.sleep(0.05)
+            self.assertFalse(vc.connected)
+            vc.send("tv_nochat 1")
+            self.assertTrue(vc.connected)
+            self.assertTrue(vc.wait_for("echo tv_nochat 1", timeout=5))
+            self.assertEqual(vc.stats()["reconnect_count"], 1)
+            self.assertGreaterEqual(self.server.connections, 2)
+        finally:
+            vc.close()
+
+    def test_send_aborts_immediately_when_peer_process_is_dead(self):
+        alive = {"ok": True}
+        vc = VConsole2(port=self.server.port, reconnect_attempts=2, reconnect_wait=5.0,
+                       is_alive=lambda: alive["ok"])
+        try:
+            vc.connect(wait_seconds=5)
+            self.server.drop_clients()
+            deadline = time.monotonic() + 2.0
+            while vc.connected and time.monotonic() < deadline:
+                time.sleep(0.05)
+            alive["ok"] = False
+            t0 = time.monotonic()
+            with self.assertRaises(VConsoleDisconnectedError):
+                vc.send("demo_pause")
+            self.assertLess(time.monotonic() - t0, 1.0)
+            self.assertEqual(vc.stats()["reconnect_count"], 0)
+        finally:
+            vc.close()
+
+    def test_send_after_close_raises_closed_error(self):
+        self.vc.connect(wait_seconds=5)
+        self.vc.close()
+        with self.assertRaises(VConsoleClosedError):
+            self.vc.send("demo_pause")
+
+    def test_ping_confirms_echo_roundtrip(self):
+        self.vc.connect(wait_seconds=5)
+        self.assertTrue(self.vc.ping(timeout=3.0))
 
 
 class FrameDataclassTests(unittest.TestCase):

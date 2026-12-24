@@ -37,7 +37,7 @@ import threading
 import time
 from collections import deque
 from dataclasses import dataclass
-from typing import Deque, Iterable, List, Optional
+from typing import Callable, Deque, Dict, Iterable, List, Optional
 
 log = logging.getLogger("vconsole")
 
@@ -55,6 +55,29 @@ SERVER_MAGICS = frozenset({b"AINF", b"CHAN", b"PRNT", b"ADON", b"CVRB", b"CMND"}
 
 class VConsoleError(RuntimeError):
     """Raised for protocol/connection problems."""
+
+
+class VConsoleDisconnectedError(VConsoleError):
+    """Raised when the VConsole2 peer closes/drops and cannot be reconnected."""
+
+
+class VConsoleClosedError(VConsoleError):
+    """Raised when an operation is attempted after close() or cancellation."""
+
+
+def _enable_tcp_keepalive(sock: socket.socket) -> None:
+    """Best-effort TCP keepalive so dead/half-open loopback peers are detected."""
+    try:
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
+    except OSError:
+        return
+    for opt_name, value in (("TCP_KEEPIDLE", 15), ("TCP_KEEPINTVL", 5), ("TCP_KEEPCNT", 3)):
+        opt = getattr(socket, opt_name, None)
+        if opt is not None:
+            try:
+                sock.setsockopt(socket.IPPROTO_TCP, opt, value)
+            except OSError:
+                pass
 
 
 # --------------------------------------------------------------------------- #
@@ -143,12 +166,32 @@ class VConsole2:
     """Threaded VConsole2 client: send commands, collect console output."""
 
     def __init__(self, host: str = "127.0.0.1", port: int = 29000,
-                 max_lines: int = 4000, name: str = "vconsole"):
+                 max_lines: int = 4000, name: str = "vconsole",
+                 *,
+                 auto_reconnect: bool = True,
+                 reconnect_attempts: int = 2,
+                 reconnect_wait: float = 10.0,
+                 reconnect_interval: float = 0.5,
+                 is_alive: Optional[Callable[[], bool]] = None,
+                 stop_event: Optional[threading.Event] = None):
         self.host = host
         self.port = port
         self.name = name
+        self.auto_reconnect = bool(auto_reconnect)
+        self.reconnect_attempts = max(0, int(reconnect_attempts))
+        self.reconnect_wait = float(reconnect_wait)
+        self.reconnect_interval = float(reconnect_interval)
+        self._is_alive = is_alive
+        self._external_stop = stop_event
+        self._sock_lock = threading.RLock()
         self._sock: Optional[socket.socket] = None
         self._reader: Optional[threading.Thread] = None
+        self._conn_id = 0
+        self._connect_count = 0
+        self._reconnect_count = 0
+        self._ever_connected = False
+        self._closed = False
+        self._disconnect_reason: Optional[str] = None
         self._stop = threading.Event()
         self._cond = threading.Condition()
         self._lines: Deque[str] = deque(maxlen=max_lines)
@@ -160,49 +203,157 @@ class VConsole2:
         self._raw_base = 0     # absolute stream offset of self._raw[0]
         self._partial_frames = b""
 
+    def _aborted(self) -> bool:
+        return self._closed or (self._external_stop is not None and self._external_stop.is_set())
+
+    def _peer_alive(self) -> bool:
+        if self._is_alive is None:
+            return True
+        try:
+            return bool(self._is_alive())
+        except Exception:  # noqa: BLE001 - defensive
+            return True
+
+    def _sleep(self, seconds: float) -> bool:
+        """Interruptible sleep; returns False if aborted while sleeping."""
+        if seconds <= 0:
+            return not self._aborted()
+        if self._external_stop is not None:
+            return not self._external_stop.wait(seconds) and not self._closed
+        deadline = time.monotonic() + seconds
+        while time.monotonic() < deadline:
+            if self._aborted():
+                return False
+            time.sleep(min(0.1, max(0.0, deadline - time.monotonic())))
+        return not self._aborted()
+
+    @staticmethod
+    def _close_sock(sock: Optional[socket.socket]) -> None:
+        if sock is None:
+            return
+        try:
+            sock.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
+        try:
+            sock.close()
+        except OSError:
+            pass
+
     # -- lifecycle ----------------------------------------------------------- #
-    def connect(self, wait_seconds: float = 180.0, retry_interval: float = 1.0,
-                timeout: float = 2.0) -> "VConsole2":
-        """Wait until the game's VConsole2 listener accepts a connection."""
+    def _open_connection(self, wait_seconds: float, retry_interval: float,
+                         timeout: float, *, is_reconnect: bool = False) -> "VConsole2":
         deadline = time.monotonic() + wait_seconds
         last_err: Optional[Exception] = None
-        while time.monotonic() < deadline:
+        while True:
+            if self._aborted():
+                raise VConsoleClosedError("VConsole2 连接已取消")
+            if not self._peer_alive():
+                raise VConsoleDisconnectedError(
+                    "目标游戏进程已退出，无法%s VConsole2 (%s:%d)"
+                    % ("重连" if is_reconnect else "连接", self.host, self.port))
             try:
                 sock = socket.create_connection((self.host, self.port), timeout=timeout)
                 sock.settimeout(0.25)
                 sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-                self._sock = sock
-                self._stop.clear()
-                self._reader = threading.Thread(target=self._read_loop, name=self.name + "-reader",
-                                                daemon=True)
-                self._reader.start()
-                log.info("connected to VConsole2 at %s:%d", self.host, self.port)
+                _enable_tcp_keepalive(sock)
+                old_sock: Optional[socket.socket] = None
+                with self._sock_lock:
+                    if self._aborted():
+                        self._close_sock(sock)
+                        raise VConsoleClosedError("VConsole2 连接已取消")
+                    old_sock = self._sock
+                    self._conn_id += 1
+                    conn_id = self._conn_id
+                    self._sock = sock
+                    self._stop.clear()
+                    self._partial_frames = b""
+                    self._disconnect_reason = None
+                    self._ever_connected = True
+                    self._connect_count += 1
+                    if is_reconnect:
+                        self._reconnect_count += 1
+                    reader = threading.Thread(
+                        target=self._read_loop,
+                        args=(sock, conn_id),
+                        name="%s-reader-%d" % (self.name, conn_id),
+                        daemon=True,
+                    )
+                    self._reader = reader
+                    reader.start()
+                if old_sock is not None:
+                    self._close_sock(old_sock)
+                if is_reconnect:
+                    log.info("reconnected to VConsole2 at %s:%d (reconnect #%d)",
+                             self.host, self.port, self._reconnect_count)
+                else:
+                    log.info("connected to VConsole2 at %s:%d", self.host, self.port)
                 return self
+            except VConsoleError:
+                raise
             except OSError as exc:
                 last_err = exc
-                time.sleep(retry_interval)
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    break
+                if not self._sleep(min(retry_interval, remaining)):
+                    raise VConsoleClosedError("VConsole2 连接已取消") from exc
+        if is_reconnect:
+            raise VConsoleDisconnectedError(
+                "VConsole2 %s:%d 重连失败（等待 %.1fs）: %s"
+                % (self.host, self.port, wait_seconds, last_err))
         raise VConsoleError("VConsole2 %s:%d not reachable after %.0fs: %s"
                             % (self.host, self.port, wait_seconds, last_err))
 
+    def connect(self, wait_seconds: float = 180.0, retry_interval: float = 1.0,
+                timeout: float = 2.0) -> "VConsole2":
+        """Wait until the game's VConsole2 listener accepts a connection."""
+        self._closed = False
+        return self._open_connection(wait_seconds, retry_interval, timeout, is_reconnect=False)
+
+    def _reconnect(self, reason: str, attempt: int) -> None:
+        log.warning("VConsole2 %s:%d 尝试第 %d/%d 次自动重连（原因: %s）",
+                    self.host, self.port, attempt, self.reconnect_attempts, reason)
+        self._open_connection(
+            wait_seconds=self.reconnect_wait,
+            retry_interval=self.reconnect_interval,
+            timeout=2.0,
+            is_reconnect=True,
+        )
+
     @property
     def connected(self) -> bool:
-        return self._sock is not None and not self._stop.is_set()
+        with self._sock_lock:
+            return (
+                self._sock is not None
+                and not self._stop.is_set()
+                and not self._closed
+            )
+
+    def stats(self) -> Dict[str, object]:
+        """Diagnostic snapshot of connection health for logs/failure bundles."""
+        with self._sock_lock:
+            return {
+                "host": self.host,
+                "port": self.port,
+                "connected": self.connected,
+                "connect_count": self._connect_count,
+                "reconnect_count": self._reconnect_count,
+                "disconnect_reason": self._disconnect_reason,
+            }
 
     def close(self) -> None:
-        self._stop.set()
-        sock, self._sock = self._sock, None
-        if sock is not None:
-            try:
-                sock.shutdown(socket.SHUT_RDWR)
-            except OSError:
-                pass
-            try:
-                sock.close()
-            except OSError:
-                pass
-        if self._reader is not None:
-            self._reader.join(timeout=2.0)
-            self._reader = None
+        with self._sock_lock:
+            self._closed = True
+            self._stop.set()
+            self._conn_id += 1
+            sock, self._sock = self._sock, None
+            reader, self._reader = self._reader, None
+        self._close_sock(sock)
+        with self._cond:
+            self._cond.notify_all()
+        if reader is not None and reader is not threading.current_thread():
+            reader.join(timeout=2.0)
         log.info("vconsole closed")
 
     def __enter__(self) -> "VConsole2":
@@ -212,19 +363,35 @@ class VConsole2:
         self.close()
 
     # -- reader ------------------------------------------------------------- #
-    def _read_loop(self) -> None:
-        buf = self._partial_frames
+    def _on_peer_disconnect(self, sock: socket.socket, conn_id: int, reason: str) -> None:
+        dropped = False
+        with self._sock_lock:
+            if self._conn_id == conn_id and self._sock is sock:
+                self._sock = None
+                self._disconnect_reason = reason
+                dropped = True
+        if dropped:
+            self._close_sock(sock)
+            if not self._stop.is_set() and not self._closed:
+                log.warning("VConsole2 peer disconnected (%s:%d): %s",
+                            self.host, self.port, reason)
+            with self._cond:
+                self._cond.notify_all()
+
+    def _read_loop(self, sock: socket.socket, conn_id: int) -> None:
+        buf = b""
         while not self._stop.is_set():
-            sock = self._sock
-            if sock is None:
+            if self._conn_id != conn_id:
                 return
             try:
                 chunk = sock.recv(1 << 16)
             except socket.timeout:
                 continue
-            except OSError:
+            except OSError as exc:
+                self._on_peer_disconnect(sock, conn_id, "recv error: %s" % exc)
                 return
             if not chunk:
+                self._on_peer_disconnect(sock, conn_id, "peer closed connection (EOF)")
                 return
             buf += chunk
             try:
@@ -258,18 +425,95 @@ class VConsole2:
 
     # -- commands ----------------------------------------------------------- #
     def send(self, command: str) -> int:
-        """Send one console command; returns the number of bytes written."""
-        sock = self._sock
-        if sock is None:
-            raise VConsoleError("not connected")
+        """Send one console command; auto-reconnects if the peer dropped mid-session."""
         frame = pack_command_frame(command)
-        sock.sendall(frame)
-        log.debug(">> %s", command)
-        return len(frame)
+        if not self._ever_connected:
+            raise VConsoleError("not connected")
+        if self._aborted():
+            raise VConsoleClosedError("VConsole2 已关闭")
+
+        max_retries = self.reconnect_attempts if self.auto_reconnect else 0
+        reconnects_used = 0
+        last_err: Optional[Exception] = None
+
+        while True:
+            with self._sock_lock:
+                sock = self._sock
+                conn_id = self._conn_id
+                reason = self._disconnect_reason or "connection lost"
+
+            if sock is None:
+                if self._aborted():
+                    raise VConsoleClosedError("VConsole2 已关闭")
+                if not self._peer_alive():
+                    raise VConsoleDisconnectedError(
+                        "目标游戏进程已退出，VConsole2 连接中断（%s）" % reason)
+                if reconnects_used >= max_retries:
+                    raise VConsoleDisconnectedError(
+                        "VConsole2 通道断开，重连 %d 次后仍失败（%s）: %s"
+                        % (reconnects_used, command, last_err or reason))
+                reconnects_used += 1
+                if reconnects_used > 1 and not self._sleep(0.5 * (reconnects_used - 1)):
+                    raise VConsoleClosedError("VConsole2 重连已取消")
+                try:
+                    self._reconnect(reason, reconnects_used)
+                except VConsoleError as exc:
+                    last_err = exc
+                    if not self._peer_alive() or isinstance(exc, VConsoleClosedError):
+                        raise
+                    continue
+                with self._sock_lock:
+                    sock = self._sock
+                    conn_id = self._conn_id
+                if sock is None:
+                    continue
+
+            try:
+                with self._sock_lock:
+                    if self._sock is not sock or self._conn_id != conn_id:
+                        raise ConnectionResetError("socket replaced concurrently")
+                    sock.sendall(frame)
+                log.debug(">> %s", command)
+                return len(frame)
+            except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError,
+                    TimeoutError, socket.timeout, OSError) as exc:
+                last_err = exc
+                self._on_peer_disconnect(
+                    sock, conn_id, "send %r failed (%s: %s)" % (command, type(exc).__name__, exc))
+                if self._aborted():
+                    raise VConsoleClosedError("VConsole2 已关闭") from exc
+                if not self._peer_alive():
+                    raise VConsoleDisconnectedError(
+                        "目标游戏进程已退出，VConsole2 发送命令失败: %s" % exc) from exc
+                if reconnects_used >= max_retries:
+                    raise VConsoleDisconnectedError(
+                        "VConsole2 通道断开，重连 %d 次后仍失败（%s）: %s"
+                        % (reconnects_used, command, exc)) from exc
+                # Back off slightly before the next loop iteration reconnects.
+                if not self._sleep(0.5 * (reconnects_used + 1)):
+                    raise VConsoleClosedError("VConsole2 重连已取消") from exc
 
     def send_all(self, commands: Iterable[str]) -> None:
         for cmd in commands:
             self.send(cmd)
+
+    def ping(self, timeout: float = 3.0) -> bool:
+        """Application-level liveness probe: send an echo and confirm PRNT echo."""
+        marker = "__vc_ping_%d" % int(time.monotonic() * 1000)
+        mark = self.mark()
+        self.send("echo %s" % marker)
+        deadline = time.monotonic() + timeout
+        with self._cond:
+            while True:
+                rel = max(0, mark - self._raw_base)
+                if marker in self._raw[rel:]:
+                    return True
+                if self._aborted() or self._sock is None:
+                    return False
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    return False
+                self._cond.wait(min(remaining, 0.25))
 
     # -- output ------------------------------------------------------------- #
     def poll(self, timeout: float = 0.0) -> List[str]:
@@ -290,6 +534,8 @@ class VConsole2:
                 rel = max(0, start_abs - self._raw_base)
                 if pattern in self._raw[rel:]:
                     return True
+                if self._aborted() or self._sock is None:
+                    return False
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     return False

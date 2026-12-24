@@ -826,6 +826,19 @@ func (s *Server) handleRecentMatches(w http.ResponseWriter, r *http.Request) {
 	if stale {
 		w.Header().Set("X-Cache-Stale", "true")
 	}
+	if s.Store != nil {
+		for i := range matches {
+			if !matches[i].ReplayExpired {
+				continue
+			}
+			mid := matches[i].MatchID
+			if ok, _ := replay.IsCompleteDem(s.Store.DemPath(mid)); ok ||
+				s.Store.HasValidPreview(mid, steam32ID) ||
+				s.Store.HasMasterTape(mid, steam32ID) {
+				matches[i].ReplayExpired = false
+			}
+		}
+	}
 	// 当对局为空时顺带探测玩家公开档案，帮助前端明确提示“未开启公开比赛数据 / 需刷新同步”。
 	if len(matches) == 0 {
 		if prof, pErr := s.OpenDota.PlayerProfileContext(r.Context(), steam32ID); pErr == nil && prof != nil {

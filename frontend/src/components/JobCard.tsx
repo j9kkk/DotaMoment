@@ -15,11 +15,13 @@ import {
   Play,
   RefreshCw,
   RotateCcw,
+  ScanSearch,
   Share2,
   Sparkles,
   Square,
   Star,
   Trash2,
+  Video,
   X,
 } from 'lucide-react';
 import { useEffect, useState } from 'react';
@@ -49,6 +51,7 @@ import {
 } from '../utils/format';
 import { heroPortraitURL } from '../utils/heroes';
 import { HeroPortrait } from './HeroPortrait';
+import { KdaText } from './KdaText';
 
 interface JobCardProps {
   job: Job;
@@ -279,7 +282,12 @@ export function JobCard({
       )}
     >
       {/* 顶部统一 16:9 视觉封面舞台 */}
-      <div className="relative aspect-video w-full overflow-hidden bg-[#06070a]">
+      <div
+        className={cn(
+          'relative aspect-video w-full overflow-hidden bg-[#06070a]',
+          active && 'min-h-[196px]',
+        )}
+      >
         {showPlayer && vurl ? (
           <video
             key={vurl}
@@ -382,8 +390,8 @@ export function JobCard({
                   ) : null}
                 </div>
 
-                {/* 中央进度监视面板：整合阶段进度、进度条与 4 步管线，保持卡片整体与其他卡片等高 */}
-                <div className="my-auto w-full rounded-lg border border-white/[0.08] bg-black/45 px-3 py-2.5 backdrop-blur-md">
+                {/* 中央进度监视面板：整合阶段进度、进度条与 4 步图标管线，保证间距舒展不挤压 */}
+                <div className="my-auto w-full rounded-xl border border-white/[0.1] bg-[#090b12]/72 px-3.5 py-3 shadow-[0_8px_28px_rgba(0,0,0,0.42)] backdrop-blur-md">
                   <div className="flex items-center justify-between gap-2 dm-tnum">
                     <span className="inline-flex min-w-0 items-center gap-1.5 text-xs font-semibold text-white/95">
                       <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-[#f0b849]" />
@@ -398,38 +406,84 @@ export function JobCard({
 
                   <div
                     className={cn(
-                      'bar !mt-2 !h-1.5 !bg-white/10',
+                      'bar !mt-2.5 !h-1.5 !bg-white/10',
                       showIndeterminate && 'indeterminate',
                     )}
                   >
-                    <i style={showIndeterminate ? undefined : { width: `${pct}%` }} />
+                    <i
+                      className="shadow-[0_0_10px_rgba(240,184,73,0.45)]"
+                      style={showIndeterminate ? undefined : { width: `${pct}%` }}
+                    />
                   </div>
 
-                  <div className="mt-2 grid grid-cols-4 gap-1 text-[10px]" aria-label="处理阶段进度">
+                  <div
+                    className="relative mt-3.5 grid grid-cols-4 gap-2"
+                    aria-label="处理阶段进度"
+                    data-testid="job-pipeline-steps"
+                  >
+                    {/* 贯穿 4 个节点的进度连线 */}
+                    <div
+                      aria-hidden="true"
+                      className="pointer-events-none absolute left-[12.5%] right-[12.5%] top-[13px] h-[2px] rounded-full bg-white/10"
+                    >
+                      <div
+                        className="h-full rounded-full bg-gradient-to-r from-[#30d18d] via-[#30d18d] to-[#f0b849] transition-all duration-500"
+                        style={{
+                          width: `${Math.max(0, Math.min(100, ((pipelineStep - 1) / 3) * 100))}%`,
+                        }}
+                      />
+                    </div>
+
                     {(
                       [
-                        [1, '1.解析'],
-                        [2, '2.排队'],
-                        [3, '3.实录'],
-                        [4, '4.出片'],
+                        { idx: 1, label: '解析', Icon: ScanSearch },
+                        { idx: 2, label: '排队', Icon: Clock },
+                        { idx: 3, label: '实录', Icon: Video },
+                        { idx: 4, label: '出片', Icon: Sparkles },
                       ] as const
-                    ).map(([stepIdx, label]) => {
+                    ).map(({ idx: stepIdx, label, Icon }) => {
                       const done = pipelineStep > stepIdx;
                       const current = pipelineStep === stepIdx;
                       return (
                         <div
                           key={stepIdx}
-                          className={cn(
-                            'rounded px-1 py-0.5 text-center font-semibold leading-tight transition-colors',
-                            done
-                              ? 'bg-[#30d18d]/15 text-[#30d18d]'
-                              : current
-                                ? 'bg-[#f0b849]/20 text-[#f0b849] ring-1 ring-inset ring-[#f0b849]/30'
-                                : 'bg-white/[0.05] text-white/35',
-                          )}
+                          data-step-idx={stepIdx}
+                          data-step-state={done ? 'done' : current ? 'current' : 'pending'}
+                          className="relative z-10 flex min-w-0 flex-col items-center gap-1.5"
                         >
-                          {done ? '✓ ' : ''}
-                          {label}
+                          <div
+                            className={cn(
+                              'flex h-7 w-7 shrink-0 items-center justify-center rounded-full border transition-all duration-300',
+                              done
+                                ? 'border-[#30d18d]/60 bg-[#0d241b] text-[#30d18d] shadow-[0_0_12px_rgba(48,209,141,0.3)]'
+                                : current
+                                  ? 'border-[#f0b849] bg-gradient-to-br from-[#2d210b] to-[#261114] text-[#ffd479] ring-2 ring-[#f0b849]/30 shadow-[0_0_14px_rgba(240,184,73,0.45)]'
+                                  : 'border-white/12 bg-[#0d1018] text-white/35',
+                            )}
+                          >
+                            {done ? (
+                              <Check className="h-3.5 w-3.5 stroke-[2.75]" />
+                            ) : (
+                              <Icon
+                                className={cn(
+                                  'h-3.5 w-3.5',
+                                  current && 'animate-pulse',
+                                )}
+                              />
+                            )}
+                          </div>
+                          <span
+                            className={cn(
+                              'whitespace-nowrap text-[11px] leading-none tracking-tight transition-colors',
+                              done
+                                ? 'font-semibold text-[#30d18d]'
+                                : current
+                                  ? 'font-bold text-[#ffd479]'
+                                  : 'font-medium text-white/40',
+                            )}
+                          >
+                            {label}
+                          </span>
                         </div>
                       );
                     })}
@@ -600,7 +654,13 @@ export function JobCard({
                   </span>
                 )}
                 {kda && (
-                  <span className="mono shrink-0 text-[11px] font-bold text-[#30d18d]">{kda}</span>
+                  <KdaText
+                    kills={h?.kills}
+                    deaths={h?.deaths}
+                    assists={h?.assists}
+                    kda={kda}
+                    className="shrink-0 text-[11px]"
+                  />
                 )}
               </div>
               <div className="mt-0.5 flex flex-wrap items-center gap-2 text-[11px] text-white/50">
@@ -974,7 +1034,15 @@ export function JobCard({
                   <div className="min-w-0 flex-1">
                     <div className="flex items-center gap-1.5 text-sm font-bold text-white">
                       <span className="truncate">{hero}</span>
-                      {kda && <span className="mono text-xs text-[#30d18d]">{kda}</span>}
+                      {kda && (
+                        <KdaText
+                          kills={h?.kills}
+                          deaths={h?.deaths}
+                          assists={h?.assists}
+                          kda={kda}
+                          className="shrink-0 text-xs"
+                        />
+                      )}
                     </div>
                     <div className="mt-0.5 truncate text-[11px] text-white/50">
                       {tplName} · match #{job.match_id}

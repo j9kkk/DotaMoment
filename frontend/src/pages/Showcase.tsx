@@ -14,6 +14,7 @@ import { Link } from 'react-router-dom';
 import { trackEvent } from '../api/analytics';
 import { listShowcase, recordShowcaseView, toggleShowcaseLike } from '../api/showcase';
 import { HeroPortrait } from '../components/HeroPortrait';
+import { KdaText } from '../components/KdaText';
 import type { ShowcaseItem, ShowcaseSort } from '../types/api';
 import { cn } from '../utils/cn';
 import { isSafeURL, makeSharePath } from '../utils/format';
@@ -313,9 +314,13 @@ export function Showcase() {
                               </span>
                             )}
                             {kdaText && (
-                              <span className="mono text-[11px] font-bold text-[#30d18d]">
-                                {kdaText}
-                              </span>
+                              <KdaText
+                                kills={item.kills}
+                                deaths={item.deaths}
+                                assists={item.assists}
+                                kda={kdaText}
+                                className="shrink-0 text-[11px]"
+                              />
                             )}
                           </div>
                           <div className="mt-0.5 truncate text-[11px] text-white/50">

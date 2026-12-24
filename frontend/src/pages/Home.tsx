@@ -5,6 +5,7 @@ import { trackEvent } from '../api/analytics';
 import { listTemplates } from '../api/jobs';
 import { listShowcase } from '../api/showcase';
 import { HeroPortrait } from '../components/HeroPortrait';
+import { KdaText } from '../components/KdaText';
 import { useAuth } from '../context/AuthContext';
 import type { ShowcaseItem, Template } from '../types/api';
 import { cn } from '../utils/cn';
@@ -597,7 +598,7 @@ export function Home() {
                   <div className="min-w-0 flex-1">
                     <div className="flex items-center gap-2 text-sm font-extrabold text-white">
                       <span>{m.heroCn}</span>
-                      <span className="text-xs font-bold text-[#30d18d] dm-tnum">{m.kda}</span>
+                      <KdaText kda={m.kda} className="text-xs" />
                     </div>
                     <div className="mt-1 text-xs text-white/60">{m.sub}</div>
                   </div>

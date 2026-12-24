@@ -150,4 +150,59 @@ describe('TemplatePicker', () => {
     expect(getCard('combat-rush-9x16')).toHaveAttribute('data-previewing', 'true');
     expect(screen.getByText('样片播放：极速高能战斗剪辑 (9:16)')).toBeInTheDocument();
   });
+
+  it('uses two-column detail panel to show full unclipped description and inspect templates without sample', async () => {
+    const user = userEvent.setup();
+    const onSelect = vi.fn();
+    const onClose = vi.fn();
+    const longDesc =
+      '赛事直播级纯享横屏集锦：自然通透调色 + 轻度 0.72x 高潮特写推镜（保留流畅操作观感）+ 无闪白无震屏 + 动态战况解说条 + 智能音频避让与响度标准化，适合 B站/YouTube 深度复盘与赛事向观看。';
+
+    const listWithProCast: Template[] = [
+      ...MOCK_TEMPLATES,
+      {
+        id: 'pro-cast-16x9',
+        name: '赛事纯享解说 (16:9)',
+        description: longDesc,
+        aspect: '16:9',
+        width: 1920,
+        height: 1080,
+        fps: 60,
+        is_default: false,
+        default_bgm: 'epic',
+        editing_mode: 'cinema_montage',
+        is_montage: true,
+        callout_enabled: true,
+        has_sample: false,
+      },
+    ];
+
+    render(
+      <TemplatePicker
+        open
+        templates={listWithProCast}
+        selectedId="cinema-combat-16x9"
+        premiumTemplateIds={['phonk-montage-9x16']}
+        onSelect={onSelect}
+        onClose={onClose}
+      />,
+    );
+
+    // 点击无样片的模板卡片应切到右侧详情舞台展示完整描述，而不是误关闭弹窗
+    const proCard = getCard('pro-cast-16x9');
+    await user.click(proCard);
+    expect(onSelect).not.toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
+
+    const detailPanel = screen.getByTestId('template-detail-panel');
+    expect(within(detailPanel).getByTestId('template-detail-description')).toHaveTextContent(
+      longDesc,
+    );
+    expect(detailPanel).toHaveTextContent('支持战况解说条');
+
+    // 在右侧点击主 CTA 才确认选用并关闭
+    await user.click(within(detailPanel).getByRole('button', { name: '选用此模板并关闭' }));
+    expect(onSelect).toHaveBeenCalledWith('pro-cast-16x9');
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
 });

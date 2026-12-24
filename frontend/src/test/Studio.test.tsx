@@ -185,6 +185,97 @@ describe('Studio page', () => {
     expect(fetchMock).toHaveBeenCalled();
   });
 
+  it('allows clicking 预览高光 even when replay_expired is true', async () => {
+    const user = userEvent.setup();
+    let previewCalled = false;
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      const method = (init?.method || 'GET').toUpperCase();
+
+      if (url === '/api/auth/me') {
+        return jsonResponse({
+          auth_enabled: false,
+          authenticated: false,
+          is_guest: false,
+          guest_id: '',
+          user: null,
+          balance: 0,
+          frozen: 0,
+          subscription: null,
+          guest_quota: { day: '2026-12-24', used: 0, limit: 2, remaining: 2 },
+          features: {
+            dev_login_enabled: false,
+            wechat_web_enabled: false,
+            wechat_mp_enabled: false,
+            payment_provider: 'sandbox',
+          },
+        });
+      }
+      if (url === '/api/templates') {
+        return jsonResponse({ default_template_id: 'cinema-combat-16x9', templates: [] });
+      }
+      if (url === '/api/billing/plans') {
+        return jsonResponse({ plans: [], pricing: { premium_template_ids: [] } });
+      }
+      if (url.startsWith('/api/jobs?')) return jsonResponse([]);
+      if (url === '/api/players/172287252/recent-matches') {
+        return jsonResponse([
+          {
+            match_id: 9111984664,
+            hero_id: 74,
+            hero_cn: '祈求者',
+            win: true,
+            kills: 9,
+            deaths: 2,
+            assists: 17,
+            duration: 2067,
+            start_time: Math.floor(Date.now() / 1000) - 23 * 86400,
+            game_mode: 23,
+            lobby_type: 0,
+            replay_expired: true,
+          },
+        ]);
+      }
+      if (url === '/api/matches/9111984664/preview' && method === 'POST') {
+        previewCalled = true;
+        return jsonResponse({
+          match_id: 9111984664,
+          steam32_id: 172287252,
+          hero_name: 'npc_dota_hero_invoker',
+          hero_cn: '祈求者',
+          kills: 9,
+          deaths: 2,
+          assists: 17,
+          win: true,
+          match_duration_sec: 2067,
+          has_master_tape: true,
+          cached: true,
+          clips: [],
+        });
+      }
+      return jsonResponse({});
+    });
+
+    render(
+      <MemoryRouter initialEntries={['/studio?steam32=172287252']}>
+        <AuthProvider>
+          <Studio />
+        </AuthProvider>
+      </MemoryRouter>,
+    );
+
+    await user.click(await screen.findByRole('button', { name: '查近期战绩' }));
+    const previewBtn = await screen.findByRole('button', { name: '预览高光' });
+    expect(previewBtn).not.toBeDisabled();
+
+    await user.click(previewBtn);
+    await waitFor(() => {
+      expect(previewCalled).toBe(true);
+      expect(screen.getByTestId('highlight-preview-modal')).toBeInTheDocument();
+    });
+  });
+
   it('formats match mode accurately by combining game_mode and lobby_type', () => {
     expect(formatMatchMode(22, 7)).toBe('天梯全选');
     expect(formatMatchMode(22, 0)).toBe('普通全选');

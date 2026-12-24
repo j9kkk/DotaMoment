@@ -424,10 +424,9 @@ export function StudioLeftWorkspace({
                     <button
                       type="button"
                       className="dm-btn secondary sm"
-                      disabled={m.replay_expired}
                       title={
                         m.replay_expired
-                          ? '回放可能已过期'
+                          ? '超过 10 天的对局官方 CDN 回放可能已清理，仍可 0 积分免费尝试解析或命中本地缓存'
                           : '0 积分免费解析并勾选高光片段'
                       }
                       onClick={(e) => {

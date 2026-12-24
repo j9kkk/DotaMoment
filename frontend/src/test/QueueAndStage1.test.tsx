@@ -99,6 +99,20 @@ describe('Queue ETA & Stage 1 UI', () => {
       stage: 'downloading_replay',
       stage_detail: '已下载 42.0 MiB / 110.0 MiB',
       progress: 24,
+      highlights: {
+        match_id: 9001,
+        steam32_id: 1001,
+        player_slot: 0,
+        hero_name: 'npc_dota_hero_invoker',
+        hero_cn: '祈求者',
+        kills: 9,
+        deaths: 2,
+        assists: 17,
+        win: true,
+        tick_rate: 30,
+        replay_url: '',
+        clips: [],
+      },
       queue_info: {
         ...queuedJob.queue_info!,
         analyze_queue_position: 1,
@@ -109,6 +123,14 @@ describe('Queue ETA & Stage 1 UI', () => {
     );
     expect(screen.getByTestId('analyze-queue-badge').textContent).toContain('解析排队 #2');
     expect(screen.getByTestId('job-eta-hint').textContent).toContain('已下载 42.0 MiB / 110.0 MiB');
+
+    // 验证 4 步进度图标节点状态 & KDA 语义配色结构 (.k / .d / .a)
+    const stepper = screen.getByTestId('job-pipeline-steps');
+    expect(stepper.querySelector('[data-step-idx="1"]')).toHaveAttribute('data-step-state', 'current');
+    expect(stepper.querySelector('[data-step-idx="2"]')).toHaveAttribute('data-step-state', 'pending');
+    expect(document.querySelector('.kda .k')?.textContent).toBe('9');
+    expect(document.querySelector('.kda .d')?.textContent).toBe('2');
+    expect(document.querySelector('.kda .a')?.textContent).toBe('17');
 
     const offlineJob: Job = {
       ...queuedJob,

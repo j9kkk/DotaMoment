@@ -1,13 +1,27 @@
-import { ArrowRight, Ban, Check, Download, Home, RefreshCw, Share2, Sparkles } from 'lucide-react';
+import {
+  ArrowRight,
+  Ban,
+  Check,
+  Download,
+  Eye,
+  Heart,
+  Home,
+  ImageDown,
+  RefreshCw,
+  Share2,
+  Sparkles,
+} from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useParams, useSearchParams } from 'react-router-dom';
 import { trackEvent } from '../api/analytics';
 import { ApiError } from '../api/client';
 import { getJob, listTemplates } from '../api/jobs';
+import { recordShowcaseView, toggleShowcaseLike } from '../api/showcase';
 import { BrandMark } from '../components/BrandMark';
 import { HeroPortrait } from '../components/HeroPortrait';
 import type { Job, Template } from '../types/api';
 import { cn } from '../utils/cn';
+import { downloadCanvasDataURL, generateSharePosterPNG } from '../utils/posterCanvas';
 import {
   ACTIVE_JOB_STATUSES,
   FALLBACK_TEMPLATE,
@@ -39,7 +53,13 @@ export function Share() {
   const [error, setError] = useState('');
   const [errorKind, setErrorKind] = useState<'not_found' | 'forbidden' | 'network' | ''>('');
   const [copied, setCopied] = useState(false);
+  const [liked, setLiked] = useState(false);
+  const [likeCount, setLikeCount] = useState(0);
+  const [viewCount, setViewCount] = useState(0);
+  const [liking, setLiking] = useState(false);
+  const [generatingPoster, setGeneratingPoster] = useState(false);
   const trackedOpenJobIdRef = useRef('');
+  const viewedJobIdRef = useRef('');
 
   useEffect(() => {
     let cancelled = false;
@@ -62,6 +82,9 @@ export function Share() {
     try {
       const data = await getJob(id, shareToken || undefined);
       setJob(data);
+      setLiked(Boolean(data.liked_by_me));
+      setLikeCount(Number(data.like_count) || 0);
+      setViewCount(Number(data.view_count) || 0);
       setError('');
       setErrorKind('');
     } catch (e) {
@@ -113,6 +136,20 @@ export function Share() {
     });
   }, [job?.job_id, job?.template_id, refCode]);
 
+  useEffect(() => {
+    if (!job?.job_id || job.status !== 'done' || viewedJobIdRef.current === job.job_id) return;
+    viewedJobIdRef.current = job.job_id;
+    void recordShowcaseView(job.job_id)
+      .then((res) => {
+        if (typeof res?.view_count === 'number') {
+          setViewCount(res.view_count);
+        }
+      })
+      .catch(() => {
+        // best-effort view recording
+      });
+  }, [job?.job_id, job?.status]);
+
   const matchedTpl = job ? templates.find((t) => t.id === job.template_id) : undefined;
   const isVertical = Boolean(
     matchedTpl?.aspect === '9:16' ||
@@ -132,6 +169,10 @@ export function Share() {
   const pct = Math.max(0, Math.min(100, Number(job?.progress) || 0));
   const studioParams = new URLSearchParams();
   if (job?.template_id) studioParams.set('template', job.template_id);
+  if (job?.render_options?.bgm) studioParams.set('bgm', job.render_options.bgm);
+  if (typeof job?.render_options?.show_callout === 'boolean') {
+    studioParams.set('callout', job.render_options.show_callout ? '1' : '0');
+  }
   if (refCode) studioParams.set('ref', refCode);
   studioParams.set('src', 'share');
   const studioHref = `/studio?${studioParams.toString()}`;
@@ -143,6 +184,53 @@ export function Share() {
     if (ok) {
       setCopied(true);
       window.setTimeout(() => setCopied(false), 2200);
+    }
+  };
+
+  const handleToggleLike = async () => {
+    if (!job || liking) return;
+    setLiking(true);
+    try {
+      const res = await toggleShowcaseLike(job.job_id);
+      setLiked(Boolean(res.liked));
+      if (typeof res.like_count === 'number') {
+        setLikeCount(res.like_count);
+      }
+    } catch {
+      // ignore transient like errors
+    } finally {
+      setLiking(false);
+    }
+  };
+
+  const handleDownloadPoster = async () => {
+    if (!job || generatingPoster) return;
+    setGeneratingPoster(true);
+    try {
+      const topClip = h && Array.isArray(h.clips) && h.clips.length > 0 ? h.clips[0] : undefined;
+      const topLabelCn = topClip ? clipLabelCN(topClip.type, topClip.label, topClip.label_cn) : '';
+      const shareUrl = makeShareURL(job.job_id, shareToken || job.share_token, refCode || undefined);
+      const { dataUrl, filename } = await generateSharePosterPNG({
+        jobId: job.job_id,
+        matchId: job.match_id,
+        heroCn: hero,
+        kda: formatKDA(h),
+        win: h?.win,
+        topLabelCn,
+        topSummary: topClip?.summary,
+        templateName: matchedTpl?.name || job.template_id,
+        posterUrl,
+        shareUrl,
+      });
+      downloadCanvasDataURL(dataUrl, filename);
+      trackEvent({
+        event_name: 'poster_download',
+        source: 'share',
+        job_id: job.job_id,
+        template_id: job.template_id || undefined,
+      });
+    } finally {
+      setGeneratingPoster(false);
     }
   };
 
@@ -379,6 +467,45 @@ export function Share() {
                     >
                       {copied ? <Check className="h-4 w-4 text-[#30d18d]" /> : <Share2 className="h-4 w-4" />}
                       {copied ? '已复制分享链接 ✓' : '复制分享链接'}
+                    </button>
+                  </div>
+
+                  <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2.5">
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        disabled={liking}
+                        data-testid="share-like-btn"
+                        onClick={() => void handleToggleLike()}
+                        className={cn(
+                          'dm-btn secondary sm',
+                          liked && '!border-[#ff6b68]/50 !bg-[#ff6b68]/12 !text-[#ff8a87]',
+                        )}
+                      >
+                        <Heart className={cn('h-3.5 w-3.5', liked && 'fill-current')} />
+                        <span>{liked ? '已赞' : '点赞'}</span>
+                        <span className="dm-tnum">{likeCount}</span>
+                      </button>
+                      {viewCount > 0 && (
+                        <span
+                          className="inline-flex items-center gap-1 rounded-lg border border-white/10 bg-white/[0.03] px-2.5 py-1.5 text-xs text-white/65 dm-tnum"
+                          data-testid="share-view-count"
+                        >
+                          <Eye className="h-3.5 w-3.5" />
+                          {viewCount} 次观看
+                        </span>
+                      )}
+                    </div>
+
+                    <button
+                      type="button"
+                      disabled={generatingPoster}
+                      data-testid="share-poster-btn"
+                      onClick={() => void handleDownloadPoster()}
+                      className="dm-btn secondary sm"
+                    >
+                      <ImageDown className="h-3.5 w-3.5 text-[#f0b849]" />
+                      {generatingPoster ? '海报生成中…' : '保存战报海报'}
                     </button>
                   </div>
                 </>

@@ -3,11 +3,12 @@ import { ArrowRight, Play, Sparkles, Volume2, VolumeX } from 'lucide-react';
 import { Link, useNavigate } from 'react-router-dom';
 import { trackEvent } from '../api/analytics';
 import { listTemplates } from '../api/jobs';
+import { listShowcase } from '../api/showcase';
 import { HeroPortrait } from '../components/HeroPortrait';
 import { useAuth } from '../context/AuthContext';
-import type { Template } from '../types/api';
+import type { ShowcaseItem, Template } from '../types/api';
 import { cn } from '../utils/cn';
-import { STORAGE_STEAM_KEY, safeLocalStorageGet } from '../utils/format';
+import { STORAGE_STEAM_KEY, isSafeURL, safeLocalStorageGet } from '../utils/format';
 
 interface HeroScene {
   id: string;
@@ -161,6 +162,7 @@ export function Home() {
   const [expandedSliceId, setExpandedSliceId] = useState<string>('cinema-combat-16x9');
   const [hoveredSliceId, setHoveredSliceId] = useState<string>('');
   const [templates, setTemplates] = useState<Template[]>([]);
+  const [featuredShowcase, setFeaturedShowcase] = useState<ShowcaseItem[]>([]);
   const [parallax, setParallax] = useState({ nx: 0, ny: 0, scrollY: 0 });
   const [heroInputErr, setHeroInputErr] = useState('');
 
@@ -188,6 +190,15 @@ export function Home() {
       })
       .catch(() => {
         // 使用预设样片回退
+      });
+    listShowcase({ sort: 'featured', limit: 3 })
+      .then((res) => {
+        if (!cancelled && Array.isArray(res.items) && res.items.length > 0) {
+          setFeaturedShowcase(res.items.slice(0, 3));
+        }
+      })
+      .catch(() => {
+        // 离线或无精选作品时平滑回退至内置演示
       });
     return () => {
       cancelled = true;
@@ -242,8 +253,55 @@ export function Home() {
     });
   }, [templates]);
 
+  const showcaseMatches = useMemo(() => {
+    if (featuredShowcase.length === 0) {
+      return DEMO_MATCHES.map((m) => ({ ...m, isReal: false, cloneHref: `/studio?template=${encodeURIComponent(m.templateId)}` }));
+    }
+    return featuredShowcase.map((item, idx) => {
+      const fallback = DEMO_MATCHES[idx % DEMO_MATCHES.length];
+      const heroSlug = (item.hero_name || '').replace(/^npc_dota_hero_/, '') || fallback.heroSlug;
+      const heroCn = item.hero_cn || fallback.heroCn;
+      const hasKda =
+        typeof item.kills === 'number' ||
+        typeof item.deaths === 'number' ||
+        typeof item.assists === 'number';
+      const kda = hasKda ? `${item.kills ?? 0}/${item.deaths ?? 0}/${item.assists ?? 0}` : fallback.kda;
+      const mediaImg =
+        (isSafeURL(item.cover_url) && item.cover_url) ||
+        (isSafeURL(item.poster_url) && item.poster_url) ||
+        fallback.img16;
+      const sp = new URLSearchParams();
+      if (item.template_id) sp.set('template', item.template_id);
+      if (item.render_options?.bgm) sp.set('bgm', item.render_options.bgm);
+      if (typeof item.render_options?.show_callout === 'boolean') {
+        sp.set('callout', item.render_options.show_callout ? '1' : '0');
+      }
+      sp.set('src', 'showcase');
+      return {
+        id: item.job_id,
+        heroSlug,
+        heroCn,
+        kda,
+        sub: [
+          item.top_label_cn || '精选高光',
+          item.author_nickname ? `by ${item.author_nickname}` : '',
+          `赞 ${item.like_count ?? 0} · 浏览 ${item.view_count ?? 0}`,
+        ]
+          .filter(Boolean)
+          .join(' · '),
+        templateId: item.template_id || fallback.templateId,
+        img16: mediaImg,
+        img9: mediaImg,
+        cap16: `${heroCn} · ${kda} · ${item.template_name || item.template_id}`,
+        cap9: item.top_label_cn ? `${item.top_label_cn} · 广场精选` : fallback.cap9,
+        isReal: true,
+        cloneHref: `/studio?${sp.toString()}`,
+      };
+    });
+  }, [featuredShowcase]);
+
   const activeScene = heroScenes[sceneIdx] || heroScenes[0];
-  const activeMatch = DEMO_MATCHES[activeMatchIdx] || DEMO_MATCHES[0];
+  const activeMatch = showcaseMatches[activeMatchIdx] || showcaseMatches[0];
 
   const handleHeroSubmit = (ev: React.FormEvent) => {
     ev.preventDefault();
@@ -480,19 +538,30 @@ export function Home() {
           INSTANT
         </div>
 
-        <div className="relative z-10 mb-8">
-          <div className="mb-2 text-[11px] font-extrabold uppercase tracking-[0.22em] text-[#e5484d]">
-            FROM MATCH TO MASTERPIECE
+        <div className="relative z-10 mb-8 flex flex-wrap items-end justify-between gap-4">
+          <div>
+            <div className="mb-2 text-[11px] font-extrabold uppercase tracking-[0.22em] text-[#e5484d]">
+              {featuredShowcase.length > 0 ? 'COMMUNITY FEATURED SHOWCASE' : 'FROM MATCH TO MASTERPIECE'}
+            </div>
+            <h2 className="m-0 text-[clamp(26px,3.6vw,40px)] font-black tracking-[-0.03em] text-white">
+              {featuredShowcase.length > 0
+                ? '社区精选高光，点一下即刻做同款'
+                : '点一下对局，横竖双屏瞬间成型'}
+            </h2>
           </div>
-          <h2 className="m-0 text-[clamp(26px,3.6vw,40px)] font-black tracking-[-0.03em] text-white">
-            点一下对局，横竖双屏瞬间成型
-          </h2>
+          <Link
+            to="/showcase"
+            data-testid="home-showcase-link"
+            className="inline-flex items-center gap-1 text-xs font-semibold text-[#f0b849] no-underline hover:text-[#ffd479]"
+          >
+            探索全部高光广场 →
+          </Link>
         </div>
 
         <div className="relative z-10 grid grid-cols-1 items-center gap-10 lg:grid-cols-[0.92fr_1.25fr]">
           {/* 左：无框对局流，悬停/点击联动右侧双屏 */}
-          <div className="flex flex-col">
-            {DEMO_MATCHES.map((m, idx) => {
+          <div className="flex flex-col" data-testid="home-showcase-list">
+            {showcaseMatches.map((m, idx) => {
               const active = idx === activeMatchIdx;
               return (
                 <div
@@ -500,14 +569,14 @@ export function Home() {
                   onMouseEnter={() => setActiveMatchIdx(idx)}
                   onClick={() => {
                     setActiveMatchIdx(idx);
-                    navigate(`/studio?template=${encodeURIComponent(m.templateId)}`);
+                    navigate(m.cloneHref);
                   }}
                   role="button"
                   tabIndex={0}
                   onKeyDown={(e) => {
                     if (e.key === 'Enter' || e.key === ' ') {
                       e.preventDefault();
-                      navigate(`/studio?template=${encodeURIComponent(m.templateId)}`);
+                      navigate(m.cloneHref);
                     }
                   }}
                   className={cn(

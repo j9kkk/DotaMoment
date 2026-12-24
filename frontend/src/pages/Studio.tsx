@@ -75,6 +75,8 @@ export function Studio() {
   const initialSteamFromQuery = searchParams.get('steam32')?.trim() || '';
   const initialTemplateFromQuery = searchParams.get('template')?.trim() || '';
   const initialMatchFromQuery = searchParams.get('match_id')?.trim() || '';
+  const initialBgmFromQuery = searchParams.get('bgm')?.trim() || '';
+  const initialCalloutFromQuery = searchParams.get('callout')?.trim() || '';
 
   // 模板与定价
   const [templates, setTemplates] = useState<Template[]>([FALLBACK_TEMPLATE]);
@@ -94,11 +96,16 @@ export function Studio() {
 
   // 全局渲染选项
   const [quality, setQuality] = useState<'social' | 'high'>('social');
-  const [bgm, setBgm] = useState<string>('');
+  const [bgm, setBgm] = useState<string>(initialBgmFromQuery);
   const [customTag, setCustomTag] = useState<string>('');
   const [customTagWarning, setCustomTagWarning] = useState<string>('');
   const [removeWatermark, setRemoveWatermark] = useState<boolean>(false);
-  const [showCallout, setShowCallout] = useState<boolean>(true);
+  const [showCallout, setShowCallout] = useState<boolean>(() => {
+    if (initialCalloutFromQuery === '0' || initialCalloutFromQuery.toLowerCase() === 'false') {
+      return false;
+    }
+    return true;
+  });
   const userModifiedDraftRef = useRef<boolean>(false);
   const watermarkTouchedRef = useRef<boolean>(false);
   const defaultPresetAppliedRef = useRef<boolean>(false);
@@ -307,13 +314,13 @@ export function Studio() {
     void refreshCreatorMeta();
   }, [refreshCreatorMeta, auth.subscription?.status]);
 
-  // 默认预设（★）自动生效：无 URL ?template= 覆盖且用户尚未手改配置时自动应用
+  // 默认预设（★）自动生效：无 URL ?template=/?bgm=/?callout= 覆盖且用户尚未手改配置时自动应用
   useEffect(() => {
     if (
       !templatesLoaded ||
       presets.length === 0 ||
       defaultPresetAppliedRef.current ||
-      Boolean(initialTemplateFromQuery) ||
+      Boolean(initialTemplateFromQuery || initialBgmFromQuery || initialCalloutFromQuery) ||
       userModifiedDraftRef.current
     ) {
       return;

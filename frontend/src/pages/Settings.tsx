@@ -70,6 +70,10 @@ export function Settings() {
   const [watchLastCheckedAt, setWatchLastCheckedAt] = useState<string | number | null>(null);
   const [watchEnabledDraft, setWatchEnabledDraft] = useState(false);
   const [watchMinKillsDraft, setWatchMinKillsDraft] = useState('10');
+  const [watchAutoRenderDraft, setWatchAutoRenderDraft] = useState(false);
+  const [watchDailyLimitDraft, setWatchDailyLimitDraft] = useState(2);
+  const [watchEmailNotifyDraft, setWatchEmailNotifyDraft] = useState(false);
+  const [watchAutoRenderedToday, setWatchAutoRenderedToday] = useState(0);
   const [localSteamDraft, setLocalSteamDraft] = useState(() => safeLocalStorageGet(STORAGE_STEAM_KEY));
   const [inlineSteamDraft, setInlineSteamDraft] = useState('');
   const [inlineSteamSaving, setInlineSteamSaving] = useState(false);
@@ -141,6 +145,16 @@ export function Settings() {
         setWatcherEnabledOnServer(Boolean(watchRes.value.watcher_enabled));
         setWatchLastCheckedAt(watchRes.value.last_checked_at ?? w?.last_checked_at ?? null);
         setWatchEnabledDraft(Boolean(w?.enabled));
+        setWatchAutoRenderDraft(Boolean(w?.auto_render));
+        if (typeof w?.auto_render_daily_limit === 'number' && w.auto_render_daily_limit >= 1) {
+          setWatchDailyLimitDraft(Math.max(1, Math.min(5, Math.round(w.auto_render_daily_limit))));
+        } else {
+          setWatchDailyLimitDraft(2);
+        }
+        setWatchEmailNotifyDraft(Boolean(w?.email_notify));
+        setWatchAutoRenderedToday(
+          Number(watchRes.value.auto_rendered_today ?? w?.auto_rendered_today ?? 0) || 0,
+        );
         if (w?.min_kills) {
           setWatchMinKillsDraft(String(w.min_kills));
         }
@@ -310,6 +324,8 @@ export function Settings() {
       ? Math.max(5, Math.min(30, Math.round(parsedMinKills)))
       : 10;
 
+    const dailyLimit = Math.max(1, Math.min(5, Math.round(Number(watchDailyLimitDraft) || 2)));
+
     setWatchSaving(true);
     try {
       const res = await updateWatchConfig({
@@ -317,11 +333,22 @@ export function Settings() {
         enabled: enabledVal,
         min_kills: minKills,
         notify_wechat: false,
+        auto_render: watchAutoRenderDraft,
+        auto_render_daily_limit: dailyLimit,
+        email_notify: watchEmailNotifyDraft,
       });
       setWatchConfig(res.watch);
       setWatchEligible(Boolean(res.eligible));
       setWatchEnabledDraft(Boolean(res.watch.enabled));
       setWatchMinKillsDraft(String(res.watch.min_kills));
+      setWatchAutoRenderDraft(Boolean(res.watch.auto_render));
+      if (typeof res.watch.auto_render_daily_limit === 'number' && res.watch.auto_render_daily_limit >= 1) {
+        setWatchDailyLimitDraft(Math.max(1, Math.min(5, Math.round(res.watch.auto_render_daily_limit))));
+      }
+      setWatchEmailNotifyDraft(Boolean(res.watch.email_notify));
+      setWatchAutoRenderedToday(
+        Number(res.auto_rendered_today ?? res.watch.auto_rendered_today ?? 0) || 0,
+      );
       if (res.watch.last_checked_at) {
         setWatchLastCheckedAt(res.watch.last_checked_at);
       }
@@ -755,75 +782,130 @@ export function Settings() {
               </div>
             ) : (
               <form
-                className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-white/8 bg-[#08090e]/85 p-4"
+                className="space-y-3 rounded-xl border border-white/8 bg-[#08090e]/85 p-4"
                 onSubmit={(e) => void handleSaveWatch(e)}
                 data-testid="watch-config-form"
               >
-                <div className="flex flex-wrap items-center gap-5">
-                  <label className="check text-xs" htmlFor="watch-enabled">
-                    <input
-                      id="watch-enabled"
-                      type="checkbox"
-                      checked={watchEnabledDraft}
-                      disabled={watchFeatureBlocked || watchSaving || watchLoading}
-                      onChange={(e) => setWatchEnabledDraft(e.target.checked)}
-                    />
-                    <span>开启赛后自动监测</span>
-                  </label>
-
-                  {!auth.auth_enabled && (
-                    <label className="mb-0 inline-flex items-center gap-2 text-xs text-white/65">
-                      <span>监测 Steam32</span>
+                <div className="flex flex-wrap items-center justify-between gap-4">
+                  <div className="flex flex-wrap items-center gap-5">
+                    <label className="check text-xs" htmlFor="watch-enabled">
                       <input
-                        type="text"
-                        inputMode="numeric"
-                        aria-label="监测 Steam32"
-                        placeholder="如 172287252"
-                        value={localSteamDraft}
-                        onChange={(e) => setLocalSteamDraft(e.target.value)}
-                        className="mono !w-32 !py-1 !px-2 text-xs"
+                        id="watch-enabled"
+                        type="checkbox"
+                        checked={watchEnabledDraft}
+                        disabled={watchFeatureBlocked || watchSaving || watchLoading}
+                        onChange={(e) => setWatchEnabledDraft(e.target.checked)}
                       />
+                      <span>开启赛后自动监测</span>
                     </label>
-                  )}
 
-                  <label className="mb-0 inline-flex items-center gap-2 text-xs text-white/65">
-                    <span>最低击杀阈值</span>
-                    <input
-                      type="number"
-                      min={5}
-                      max={30}
-                      aria-label="最低击杀阈值"
-                      value={watchMinKillsDraft}
-                      disabled={watchFeatureBlocked || watchSaving || watchLoading}
-                      onChange={(e) => setWatchMinKillsDraft(e.target.value)}
-                      className="!w-16 !py-1 !px-2 text-xs dm-tnum"
-                    />
-                    <span className="text-[11px] text-white/45">杀（5–30）</span>
-                  </label>
+                    {!auth.auth_enabled && (
+                      <label className="mb-0 inline-flex items-center gap-2 text-xs text-white/65">
+                        <span>监测 Steam32</span>
+                        <input
+                          type="text"
+                          inputMode="numeric"
+                          aria-label="监测 Steam32"
+                          placeholder="如 172287252"
+                          value={localSteamDraft}
+                          onChange={(e) => setLocalSteamDraft(e.target.value)}
+                          className="mono !w-32 !py-1 !px-2 text-xs"
+                        />
+                      </label>
+                    )}
+
+                    <label className="mb-0 inline-flex items-center gap-2 text-xs text-white/65">
+                      <span>最低击杀阈值</span>
+                      <input
+                        type="number"
+                        min={5}
+                        max={30}
+                        aria-label="最低击杀阈值"
+                        value={watchMinKillsDraft}
+                        disabled={watchFeatureBlocked || watchSaving || watchLoading}
+                        onChange={(e) => setWatchMinKillsDraft(e.target.value)}
+                        className="!w-16 !py-1 !px-2 text-xs dm-tnum"
+                      />
+                      <span className="text-[11px] text-white/45">杀（5–30）</span>
+                    </label>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="submit"
+                      className="dm-btn sm"
+                      disabled={
+                        watchSaving ||
+                        watchLoading ||
+                        membershipWatchDisabled ||
+                        (serverWatcherDisabled && watchEnabledDraft)
+                      }
+                    >
+                      {watchSaving ? '保存中…' : '保存监测设置'}
+                    </button>
+                    <button
+                      type="button"
+                      className="dm-btn secondary sm"
+                      disabled={watchFeatureBlocked || watchChecking || watchLoading}
+                      onClick={() => void handleCheckWatchNow()}
+                    >
+                      <RefreshCw className={watchChecking ? 'h-3.5 w-3.5 animate-spin' : 'h-3.5 w-3.5'} />
+                      {watchChecking ? '检测中…' : '立即检测'}
+                    </button>
+                  </div>
                 </div>
 
-                <div className="flex flex-wrap items-center gap-2">
-                  <button
-                    type="submit"
-                    className="dm-btn sm"
-                    disabled={
-                      watchSaving ||
-                      watchLoading ||
-                      membershipWatchDisabled ||
-                      (serverWatcherDisabled && watchEnabledDraft)
-                    }
-                  >
-                    {watchSaving ? '保存中…' : '保存监测设置'}
-                  </button>
-                  <button
-                    type="button"
-                    className="dm-btn secondary sm"
-                    disabled={watchFeatureBlocked || watchChecking || watchLoading}
-                    onClick={() => void handleCheckWatchNow()}
-                  >
-                    <RefreshCw className={watchChecking ? 'h-3.5 w-3.5 animate-spin' : 'h-3.5 w-3.5'} />
-                    {watchChecking ? '检测中…' : '立即检测'}
-                  </button>
+                {/* WS4: 自动入队渲染 & 邮件触达 */}
+                <div className="flex flex-wrap items-center gap-5 border-t border-white/[0.06] pt-3">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <label className="check text-xs" htmlFor="watch-auto-render">
+                      <input
+                        id="watch-auto-render"
+                        type="checkbox"
+                        checked={watchAutoRenderDraft}
+                        disabled={watchFeatureBlocked || watchSaving || watchLoading}
+                        onChange={(e) => setWatchAutoRenderDraft(e.target.checked)}
+                      />
+                      <span>高光自动入队渲染</span>
+                    </label>
+                    <span className="pill ok !text-[10px]">
+                      仅使用月卡免费额度，绝不扣付费积分
+                    </span>
+                    {watchAutoRenderedToday > 0 && (
+                      <span className="text-[11px] text-white/55 dm-tnum" data-testid="watch-auto-today">
+                        今日已自动入队 {watchAutoRenderedToday}/{watchDailyLimitDraft}
+                      </span>
+                    )}
+                  </div>
+
+                  <label className="mb-0 inline-flex items-center gap-2 text-xs text-white/65" htmlFor="watch-daily-limit">
+                    <span>每日自动上限</span>
+                    <select
+                      id="watch-daily-limit"
+                      aria-label="每日自动上限"
+                      value={watchDailyLimitDraft}
+                      disabled={watchFeatureBlocked || watchSaving || watchLoading}
+                      onChange={(e) => setWatchDailyLimitDraft(Number(e.target.value))}
+                      className="!w-20 !py-1 !px-2 text-xs dm-tnum"
+                    >
+                      {[1, 2, 3, 4, 5].map((n) => (
+                        <option key={n} value={n}>
+                          {n} 次/天
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+
+                  <label className="check text-xs" htmlFor="watch-email-notify">
+                    <input
+                      id="watch-email-notify"
+                      type="checkbox"
+                      checked={watchEmailNotifyDraft}
+                      disabled={watchFeatureBlocked || watchSaving || watchLoading}
+                      onChange={(e) => setWatchEmailNotifyDraft(e.target.checked)}
+                    />
+                    <span>高光邮件通知</span>
+                  </label>
                 </div>
               </form>
             )}
@@ -861,6 +943,15 @@ export function Settings() {
                         </span>
                         <span className="text-white/65">{a.reason}</span>
                         <span className="mono text-[11px] text-white/40">#{a.match_id}</span>
+                        {a.auto_job_id && (
+                          <Link
+                            to="/jobs"
+                            className="pill ok no-underline"
+                            data-testid={`settings-alert-auto-job-${a.alert_id}`}
+                          >
+                            已自动入队 →
+                          </Link>
+                        )}
                       </div>
                       <div className="flex shrink-0 items-center gap-1.5">
                         <Link

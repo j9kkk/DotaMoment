@@ -16,9 +16,11 @@ export function AdminJobsTab({
   jobsLoading,
   jobStatusFilter,
   templateNameMap,
+  featuringJobId,
   onFilterChange,
   onPageChange,
   onDangerAction,
+  onFeatureJob,
 }: {
   jobs: AdminJobItem[];
   jobsTotal: number;
@@ -26,9 +28,14 @@ export function AdminJobsTab({
   jobsLoading: boolean;
   jobStatusFilter: string;
   templateNameMap: Record<string, string>;
+  featuringJobId?: string;
   onFilterChange: (nextStatus: string) => void;
   onPageChange: (nextPage: number) => void;
   onDangerAction: (action: DangerConfirmAction) => void;
+  onFeatureJob?: (
+    job: AdminJobItem,
+    patch: { is_featured?: boolean; is_public?: boolean },
+  ) => Promise<void>;
 }) {
   return (
     <section className="card" data-testid="admin-jobs-panel">
@@ -96,7 +103,16 @@ export function AdminJobsTab({
                       <div className="field-help dm-tnum">重试 {j.retry_count ?? 0} 次</div>
                     </td>
                     <td>
-                      <span className={`status ${j.status}`}>{statusText(j.status)}</span>
+                      <div className="flex flex-wrap items-center gap-1">
+                        <span className={`status ${j.status}`}>{statusText(j.status)}</span>
+                        {j.is_featured && <span className="pill gold">精选</span>}
+                        {j.is_public && !j.is_featured && <span className="pill ok">已公开</span>}
+                      </div>
+                      {((j.view_count ?? 0) > 0 || (j.like_count ?? 0) > 0) && (
+                        <div className="field-help dm-tnum">
+                          浏览 {j.view_count ?? 0} · 赞 {j.like_count ?? 0}
+                        </div>
+                      )}
                       {j.error && (
                         <div
                           className="mt-1 max-w-[220px] truncate text-[11px] text-[#ff9390]"
@@ -108,17 +124,51 @@ export function AdminJobsTab({
                     </td>
                     <td className="num">{fmtISOTime(j.updated_at)}</td>
                     <td>
-                      {canForceCancel ? (
-                        <button
-                          type="button"
-                          className="dm-btn secondary sm"
-                          onClick={() => onDangerAction({ kind: 'cancel_job', job: j })}
-                        >
-                          强制终止并退还
-                        </button>
-                      ) : (
-                        '—'
-                      )}
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {canForceCancel && (
+                          <button
+                            type="button"
+                            className="dm-btn secondary sm"
+                            onClick={() => onDangerAction({ kind: 'cancel_job', job: j })}
+                          >
+                            强制终止并退还
+                          </button>
+                        )}
+                        {j.status === 'done' && onFeatureJob && (
+                          <>
+                            <button
+                              type="button"
+                              className="dm-btn secondary sm"
+                              disabled={featuringJobId === j.job_id}
+                              data-testid={`admin-feature-job-${j.job_id}`}
+                              onClick={() =>
+                                void onFeatureJob(
+                                  j,
+                                  j.is_featured
+                                    ? { is_featured: false }
+                                    : { is_featured: true, is_public: true },
+                                )
+                              }
+                            >
+                              {j.is_featured ? '取消精选' : '精选'}
+                            </button>
+                            {(j.is_public || j.is_featured) && (
+                              <button
+                                type="button"
+                                className="dm-btn secondary sm"
+                                disabled={featuringJobId === j.job_id}
+                                data-testid={`admin-unpublish-job-${j.job_id}`}
+                                onClick={() =>
+                                  void onFeatureJob(j, { is_public: false, is_featured: false })
+                                }
+                              >
+                                下架广场
+                              </button>
+                            )}
+                          </>
+                        )}
+                        {!canForceCancel && j.status !== 'done' && '—'}
+                      </div>
                     </td>
                   </tr>
                 );

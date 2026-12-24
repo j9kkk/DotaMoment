@@ -1,4 +1,4 @@
-import { Crown, Film, LogOut, Settings, ShieldCheck, Sparkles } from 'lucide-react';
+import { Compass, Crown, Film, LogOut, Settings, ShieldCheck, Sparkles } from 'lucide-react';
 import { Link, NavLink, useLocation } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import { cn } from '../utils/cn';
@@ -48,6 +48,10 @@ export function Navbar() {
             <NavLink to="/studio" className={navLinkClass}>
               <Sparkles className="w-3.5 h-3.5 text-[#f0b849]" />
               创作台
+            </NavLink>
+            <NavLink to="/showcase" className={navLinkClass}>
+              <Compass className="w-3.5 h-3.5 text-[#f0b849]" />
+              广场
             </NavLink>
             <NavLink to="/jobs" className={navLinkClass}>
               <Film className="w-3.5 h-3.5 text-white/60" />
@@ -187,6 +191,9 @@ export function Navbar() {
         </NavLink>
         <NavLink to="/studio" className={navLinkClass}>
           创作台
+        </NavLink>
+        <NavLink to="/showcase" className={navLinkClass}>
+          广场
         </NavLink>
         <NavLink to="/jobs" className={navLinkClass}>
           成片库

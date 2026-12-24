@@ -6,7 +6,10 @@ import {
   Clock,
   Download,
   ExternalLink,
+  Eye,
   Film,
+  Globe,
+  Heart,
   Layers,
   Loader2,
   Play,
@@ -15,14 +18,16 @@ import {
   Share2,
   Sparkles,
   Square,
+  Star,
   Trash2,
   X,
 } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Link, useInRouterContext } from 'react-router-dom';
+import { publishJobToShowcase } from '../api/showcase';
 import { useAuth } from '../context/AuthContext';
-import type { Job, Template } from '../types/api';
+import type { Job, PublishJobResponse, Template } from '../types/api';
 import { cn } from '../utils/cn';
 import {
   ACTIVE_JOB_STATUSES,
@@ -53,6 +58,7 @@ interface JobCardProps {
   onOpenReRender?: (job: Job) => void;
   onRetryRender?: (job: Job) => Promise<void>;
   onOpenPublishKit?: (job: Job) => void;
+  onPublishChange?: (jobId: string, res: PublishJobResponse) => void;
   onNotify?: (msg: string, kind?: '' | 'ok' | 'error') => void;
 }
 
@@ -64,6 +70,7 @@ export function JobCard({
   onOpenReRender,
   onRetryRender,
   onOpenPublishKit,
+  onPublishChange,
   onNotify,
 }: JobCardProps) {
   const { auth } = useAuth();
@@ -77,6 +84,14 @@ export function JobCard({
   const [copied, setCopied] = useState(false);
   const [showPlayer, setShowPlayer] = useState(false);
   const [heroBgFailed, setHeroBgFailed] = useState(false);
+  const [isPublic, setIsPublic] = useState(Boolean(job.is_public));
+  const [isFeatured, setIsFeatured] = useState(Boolean(job.is_featured));
+  const [publishing, setPublishing] = useState(false);
+
+  useEffect(() => {
+    setIsPublic(Boolean(job.is_public));
+    setIsFeatured(Boolean(job.is_featured));
+  }, [job.is_public, job.is_featured]);
 
   const h = job.highlights;
   const tpl = templates.find((t) => t.id === job.template_id);
@@ -222,6 +237,32 @@ export function JobCard({
       window.setTimeout(() => setCopied(false), 2000);
     } else {
       onNotify?.(`复制失败，分享链接为：${url}`, 'error');
+    }
+  };
+
+  const handleTogglePublish = async () => {
+    if (publishing || job.status !== 'done') return;
+    const nextPublic = !isPublic;
+    setPublishing(true);
+    try {
+      const res = await publishJobToShowcase(job.job_id, nextPublic);
+      setIsPublic(Boolean(res.is_public));
+      setIsFeatured(Boolean(res.is_featured));
+      onPublishChange?.(job.job_id, res);
+      if (res.is_public) {
+        onNotify?.(
+          res.pending_review
+            ? '已提交广场投稿，待审核通过后将展示在高光广场'
+            : '已成功投稿至高光广场！',
+          'ok',
+        );
+      } else {
+        onNotify?.('已从高光广场撤回该作品', '');
+      }
+    } catch (e) {
+      onNotify?.(`广场投稿操作失败：${e instanceof Error ? e.message : '未知错误'}`, 'error');
+    } finally {
+      setPublishing(false);
     }
   };
 
@@ -463,6 +504,17 @@ export function JobCard({
                         批次 #{batchShort}
                       </span>
                     )}
+                    {job.status === 'done' && isFeatured && (
+                      <span className="pill gold !px-1.5 !py-0.5 !text-[10px]" data-testid="job-featured-badge">
+                        <Star className="h-2.5 w-2.5 fill-current" />
+                        广场精选
+                      </span>
+                    )}
+                    {job.status === 'done' && isPublic && !isFeatured && (
+                      <span className="pill ok !px-1.5 !py-0.5 !text-[10px]" data-testid="job-public-badge">
+                        已公开广场
+                      </span>
+                    )}
                   </div>
                   {job.billing_state === 'refunded' && (
                     <span className="pill ok !px-1.5 !py-0.5 !text-[10px]">已退还</span>
@@ -551,8 +603,29 @@ export function JobCard({
                   <span className="mono shrink-0 text-[11px] font-bold text-[#30d18d]">{kda}</span>
                 )}
               </div>
-              <div className="mt-0.5 truncate text-[11px] text-white/50" title={tplName}>
-                {tplName}
+              <div className="mt-0.5 flex flex-wrap items-center gap-2 text-[11px] text-white/50">
+                <span className="truncate" title={tplName}>
+                  {tplName}
+                </span>
+                {((job.view_count ?? 0) > 0 || (job.like_count ?? 0) > 0) && (
+                  <span
+                    className="inline-flex items-center gap-2 text-[10px] text-white/60 dm-tnum"
+                    data-testid="job-engagement-stats"
+                  >
+                    {(job.view_count ?? 0) > 0 && (
+                      <span className="inline-flex items-center gap-0.5">
+                        <Eye className="h-3 w-3" />
+                        {job.view_count}
+                      </span>
+                    )}
+                    {(job.like_count ?? 0) > 0 && (
+                      <span className="inline-flex items-center gap-0.5 text-[#ff8a87]">
+                        <Heart className="h-3 w-3" />
+                        {job.like_count}
+                      </span>
+                    )}
+                  </span>
+                )}
               </div>
             </div>
           </div>
@@ -797,8 +870,8 @@ export function JobCard({
               ) : null}
             </div>
 
-            <div className="flex min-h-[25px] items-center justify-between gap-2 border-t border-white/[0.06] pt-2 text-[11px] text-white/60">
-              <div className="flex items-center gap-3">
+            <div className="flex min-h-[25px] flex-wrap items-center justify-between gap-2 border-t border-white/[0.06] pt-2 text-[11px] text-white/60">
+              <div className="flex flex-wrap items-center gap-2.5">
                 {vurl && (
                   <a
                     href={vurl}
@@ -824,6 +897,22 @@ export function JobCard({
                     <Share2 className="h-3.5 w-3.5" />
                   )}
                   {copied ? '已复制' : '分享'}
+                </button>
+                <button
+                  type="button"
+                  disabled={publishing}
+                  data-testid="toggle-publish-btn"
+                  onClick={() => void handleTogglePublish()}
+                  title={isPublic ? '从高光广场撤回公开展示' : '将成片投稿到社区高光广场'}
+                  className={cn(
+                    'inline-flex items-center gap-1 border-0 bg-transparent p-0 text-[11px] transition cursor-pointer',
+                    isPublic
+                      ? 'text-[#30d18d] hover:text-white'
+                      : 'text-white/70 hover:text-[#f0b849]',
+                  )}
+                >
+                  <Globe className="h-3.5 w-3.5" />
+                  {publishing ? '处理中…' : isPublic ? '已公开(撤回)' : '投稿广场'}
                 </button>
               </div>
               <a

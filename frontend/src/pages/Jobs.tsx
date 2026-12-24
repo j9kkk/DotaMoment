@@ -3,11 +3,12 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { getBillingPlans } from '../api/billing';
 import { cancelJob, createJob, deleteJob, listJobs, listTemplates } from '../api/jobs';
+import { CreatorRecapCard } from '../components/CreatorRecapCard';
 import { JobCard } from '../components/JobCard';
 import { PublishKitModal } from '../components/PublishKitModal';
 import { ReRenderModal } from '../components/ReRenderModal';
 import { useAuth } from '../context/AuthContext';
-import type { Job, Template } from '../types/api';
+import type { Job, PublishJobResponse, Template } from '../types/api';
 import { ACTIVE_JOB_STATUSES, FALLBACK_TEMPLATE, statusText } from '../utils/format';
 
 const TERMINAL_JOB_STATUSES = new Set(['done', 'failed', 'cancelled']);
@@ -204,6 +205,16 @@ export function Jobs() {
     }
   };
 
+  const handlePublishChange = useCallback((jobId: string, res: PublishJobResponse) => {
+    setJobs((prev) =>
+      prev.map((item) =>
+        item.job_id === jobId
+          ? { ...item, is_public: res.is_public, is_featured: res.is_featured }
+          : item,
+      ),
+    );
+  }, []);
+
   return (
     <div className="dm-shell-bg">
       <main className="page-main">
@@ -231,6 +242,9 @@ export function Jobs() {
             </Link>
           </div>
         </div>
+
+        {/* WS5: 创作者生涯回顾卡片（仅登录用户展示） */}
+        {auth.authenticated && <CreatorRecapCard />}
 
         <div className="filter-tabs" role="tablist" aria-label="任务状态过滤">
           {(
@@ -300,6 +314,7 @@ export function Jobs() {
                 onOpenReRender={(item) => setReRenderJob(item)}
                 onRetryRender={handleRetryRender}
                 onOpenPublishKit={(item) => setPublishKitJob(item)}
+                onPublishChange={handlePublishChange}
                 onNotify={showNotice}
               />
             ))}

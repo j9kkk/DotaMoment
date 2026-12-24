@@ -9,6 +9,7 @@ import { Home } from './pages/Home';
 import { Jobs } from './pages/Jobs';
 import { Settings } from './pages/Settings';
 import { Share } from './pages/Share';
+import { Showcase } from './pages/Showcase';
 import { Studio } from './pages/Studio';
 
 function AppShell() {
@@ -21,6 +22,7 @@ function AppShell() {
       <Routes>
         <Route path="/" element={<Home />} />
         <Route path="/studio" element={<Studio />} />
+        <Route path="/showcase" element={<Showcase />} />
         <Route path="/jobs" element={<Jobs />} />
         <Route path="/billing" element={<Billing />} />
         <Route path="/settings" element={<Settings />} />

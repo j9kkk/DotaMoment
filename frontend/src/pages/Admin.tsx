@@ -2,15 +2,19 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   adjustAdminUserCredits,
   cancelAdminJob,
+  createAdminPromos,
+  featureAdminJob,
   getAdminAuditLogs,
   getAdminFunnel,
   getAdminJobs,
   getAdminMetricsSummary,
   getAdminOrders,
   getAdminOverview,
+  getAdminPromos,
   getAdminUsers,
   refundAdminOrder,
   triggerAdminBackup,
+  updateAdminPromo,
   updateAdminUserRole,
   updateAdminUserStatus,
 } from '../api/admin';
@@ -21,6 +25,7 @@ import {
   AdminAdjustCreditsModal,
   AdminDangerConfirmModal,
 } from '../components/admin/AdminModals';
+import { AdminPromosTab } from '../components/admin/AdminPromosTab';
 import {
   AdminJobsTab,
   AdminOrdersTab,
@@ -35,6 +40,7 @@ import {
 } from '../components/admin/adminUtils';
 import { useAuth } from '../context/AuthContext';
 import type {
+  AdminCreatePromoRequest,
   AdminJobItem,
   AdminMetricsSummary,
   AdminOverview,
@@ -42,6 +48,7 @@ import type {
   AuditLogEntry,
   FunnelReport,
   Order,
+  PromoCodeItem,
 } from '../types/api';
 import { fmtYuan } from '../utils/format';
 
@@ -104,6 +111,15 @@ export function Admin() {
   const [auditLoading, setAuditLoading] = useState(false);
   const [auditError, setAuditError] = useState('');
   const auditReqIdRef = useRef(0);
+
+  // 活动码管理（按需加载 + 分页）
+  const [promos, setPromos] = useState<PromoCodeItem[]>([]);
+  const [promosTotal, setPromosTotal] = useState(0);
+  const [promosLoaded, setPromosLoaded] = useState(false);
+  const [promosLoading, setPromosLoading] = useState(false);
+  const [promosPage, setPromosPage] = useState(0);
+  const promosReqIdRef = useRef(0);
+  const [featuringJobId, setFeaturingJobId] = useState('');
 
   const [authError, setAuthError] = useState<{ status: number; message: string } | null>(null);
   const [notice, setNotice] = useState('');
@@ -336,6 +352,97 @@ export function Admin() {
     }
   }, []);
 
+  const loadPromos = useCallback(async (page: number) => {
+    const reqId = ++promosReqIdRef.current;
+    setPromosLoading(true);
+    try {
+      const res = await getAdminPromos({
+        limit: PAGE_SIZE,
+        offset: page * PAGE_SIZE,
+      });
+      if (reqId !== promosReqIdRef.current) return;
+      setPromos(res.items || []);
+      setPromosTotal(res.total ?? (res.items || []).length);
+      setPromosLoaded(true);
+    } catch (e) {
+      if (reqId !== promosReqIdRef.current) return;
+      if (e instanceof ApiError && (e.status === 401 || e.status === 403)) {
+        setAuthError({ status: e.status, message: e.message });
+      } else {
+        setNotice(`加载活动码列表失败：${e instanceof Error ? e.message : '未知错误'}`);
+        setNoticeKind('error');
+      }
+    } finally {
+      if (reqId === promosReqIdRef.current) {
+        setPromosLoading(false);
+      }
+    }
+  }, []);
+
+  const handleCreatePromos = useCallback(
+    async (req: AdminCreatePromoRequest): Promise<PromoCodeItem[]> => {
+      const res = await createAdminPromos(req);
+      const items = Array.isArray(res.items) ? res.items : [];
+      setNotice(`已成功生成 ${items.length} 个活动码`);
+      setNoticeKind('ok');
+      setPromosPage(0);
+      await loadPromos(0);
+      return items;
+    },
+    [loadPromos],
+  );
+
+  const handleTogglePromoStatus = useCallback(
+    async (promo: PromoCodeItem) => {
+      const nextStatus: 'active' | 'disabled' =
+        promo.status === 'active' ? 'disabled' : 'active';
+      try {
+        await updateAdminPromo(promo.id, { status: nextStatus });
+        setNotice(
+          nextStatus === 'active'
+            ? `已重新启用活动码 ${promo.code}`
+            : `已停用活动码 ${promo.code}`,
+        );
+        setNoticeKind('ok');
+        await loadPromos(promosPage);
+      } catch (e) {
+        setNotice(`更新活动码失败：${e instanceof Error ? e.message : '未知错误'}`);
+        setNoticeKind('error');
+      }
+    },
+    [loadPromos, promosPage],
+  );
+
+  const handleFeatureJob = useCallback(
+    async (job: AdminJobItem, patch: { is_featured?: boolean; is_public?: boolean }) => {
+      setFeaturingJobId(job.job_id);
+      try {
+        const res = await featureAdminJob(job.job_id, patch);
+        setJobs((prev) =>
+          prev.map((item) =>
+            item.job_id === job.job_id
+              ? { ...item, is_public: res.is_public, is_featured: res.is_featured }
+              : item,
+          ),
+        );
+        const msg =
+          patch.is_public === false
+            ? `已将任务 ${job.job_id} 从广场下架`
+            : res.is_featured
+              ? `已将任务 ${job.job_id} 设为广场精选`
+              : `已取消任务 ${job.job_id} 的广场精选`;
+        setNotice(msg);
+        setNoticeKind('ok');
+      } catch (e) {
+        setNotice(`广场状态更新失败：${e instanceof Error ? e.message : '未知错误'}`);
+        setNoticeKind('error');
+      } finally {
+        setFeaturingJobId('');
+      }
+    },
+    [],
+  );
+
   // 独立刷新 Overview
   useEffect(() => {
     void loadOverview();
@@ -356,6 +463,11 @@ export function Admin() {
     if (tab !== 'users') return;
     void loadUsers(debouncedUserQuery, usersPage);
   }, [tab, debouncedUserQuery, usersPage, loadUsers, auth.authenticated, auth.user?.role]);
+
+  useEffect(() => {
+    if (tab !== 'promos') return;
+    void loadPromos(promosPage);
+  }, [tab, promosPage, loadPromos, auth.authenticated, auth.user?.role]);
 
   useEffect(() => {
     if (tab !== 'funnel') return;
@@ -380,6 +492,7 @@ export function Admin() {
     if (tab === 'jobs') tasks.push(loadJobs(jobStatusFilter, jobsPage));
     else if (tab === 'orders') tasks.push(loadOrders(orderStatusFilter, ordersPage));
     else if (tab === 'users') tasks.push(loadUsers(debouncedUserQuery, usersPage));
+    else if (tab === 'promos') tasks.push(loadPromos(promosPage));
     else if (tab === 'funnel') tasks.push(loadFunnel(funnelDays));
     else if (tab === 'audit') {
       tasks.push(loadAuditLogs(auditActionFilter, debouncedAuditUserFilter, auditPage));
@@ -397,6 +510,8 @@ export function Admin() {
     loadUsers,
     debouncedUserQuery,
     usersPage,
+    loadPromos,
+    promosPage,
     loadFunnel,
     funnelDays,
     loadAuditLogs,
@@ -675,6 +790,13 @@ export function Admin() {
           </button>
           <button
             type="button"
+            className={`filter-tab${tab === 'promos' ? ' active' : ''}`}
+            onClick={() => setTab('promos')}
+          >
+            活动码{promosLoaded ? ` (${promosTotal})` : ''}
+          </button>
+          <button
+            type="button"
             className={`filter-tab${tab === 'funnel' ? ' active' : ''}`}
             onClick={() => setTab('funnel')}
           >
@@ -699,12 +821,14 @@ export function Admin() {
             jobsLoading={jobsLoading}
             jobStatusFilter={jobStatusFilter}
             templateNameMap={templateNameMap}
+            featuringJobId={featuringJobId}
             onFilterChange={(nextStatus) => {
               setJobStatusFilter(nextStatus);
               setJobsPage(0);
             }}
             onPageChange={setJobsPage}
             onDangerAction={openDangerConfirm}
+            onFeatureJob={handleFeatureJob}
           />
         ) : tab === 'orders' ? (
           <AdminOrdersTab
@@ -741,6 +865,16 @@ export function Admin() {
               setAdjustError('');
             }}
             onDangerAction={openDangerConfirm}
+          />
+        ) : tab === 'promos' ? (
+          <AdminPromosTab
+            promos={promos}
+            promosTotal={promosTotal}
+            promosPage={promosPage}
+            promosLoading={promosLoading}
+            onPageChange={setPromosPage}
+            onCreatePromos={handleCreatePromos}
+            onTogglePromoStatus={handleTogglePromoStatus}
           />
         ) : tab === 'funnel' ? (
           <AdminFunnelTab

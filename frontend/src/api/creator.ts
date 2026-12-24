@@ -5,6 +5,7 @@ import type {
   BatchEstimateResponse,
   CreatePresetRequest,
   CreatorPreset,
+  CreatorRecapResponse,
   PresetsListResponse,
   PreviewRequest,
   PreviewResponse,
@@ -137,4 +138,10 @@ export function checkWatchNow(): Promise<WatchCheckNowResponse> {
   return apiRequest<WatchCheckNowResponse>('/api/me/watch/check-now', {
     method: 'POST',
   });
+}
+
+export function getCreatorRecap(days = 30): Promise<CreatorRecapResponse> {
+  return apiRequest<CreatorRecapResponse>(
+    `/api/me/recap?days=${encodeURIComponent(String(days))}`,
+  );
 }

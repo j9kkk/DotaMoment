@@ -1,6 +1,6 @@
 import type { AdminJobItem, AdminUserItem, Order } from '../../types/api';
 
-export type AdminTab = 'jobs' | 'orders' | 'users' | 'funnel' | 'audit';
+export type AdminTab = 'jobs' | 'orders' | 'users' | 'promos' | 'funnel' | 'audit';
 
 export type DangerConfirmAction =
   | { kind: 'role'; user: AdminUserItem }
@@ -29,6 +29,9 @@ export const AUDIT_ACTION_LABELS: Record<string, string> = {
   order_refund: '订单退款',
   admin_order_refund: '订单退款',
   admin_job_cancel: '强制终止任务',
+  admin_job_feature: '广场精选运营',
+  admin_promo_create: '创建活动码',
+  admin_promo_update: '更新活动码',
 };
 
 export const BUILTIN_TEMPLATE_NAMES: Record<string, string> = {

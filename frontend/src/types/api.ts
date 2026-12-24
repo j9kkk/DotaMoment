@@ -17,6 +17,11 @@ export interface APIErrorPayload {
     | 'CODE_EXPIRED'
     | 'CODE_TOO_MANY_ATTEMPTS'
     | 'HAS_INFLIGHT_JOBS'
+    | 'PROMO_NOT_FOUND'
+    | 'PROMO_DISABLED'
+    | 'PROMO_EXPIRED'
+    | 'PROMO_EXHAUSTED'
+    | 'PROMO_ALREADY_REDEEMED'
     | 'FORBIDDEN'
     | 'UNAUTHORIZED'
     | string;
@@ -214,6 +219,23 @@ export interface ReferralStats {
   total_earned_credits: number;
 }
 
+export interface ReferralMilestone {
+  key: string;
+  target_count: number;
+  reward_kind: 'credits' | 'trial_sub' | string;
+  reward_value: number;
+  reward_label: string;
+  unlocked: boolean;
+  unlocked_at?: string | null;
+}
+
+export interface ReferralNextMilestone {
+  key: string;
+  target_count: number;
+  remaining: number;
+  reward_label: string;
+}
+
 export interface ReferralInfoResponse {
   referral_code: string;
   share_url: string;
@@ -221,6 +243,8 @@ export interface ReferralInfoResponse {
   reward_inviter: number;
   reward_invitee: number;
   stats: ReferralStats;
+  milestones?: ReferralMilestone[];
+  next_milestone?: ReferralNextMilestone | null;
 }
 
 export interface BindReferralResponse {
@@ -429,6 +453,11 @@ export interface Job {
   cost_credits?: number;
   billing_state?: BillingState | string;
   share_token?: string;
+  is_public?: boolean;
+  is_featured?: boolean;
+  view_count?: number;
+  like_count?: number;
+  liked_by_me?: boolean;
   media_expired?: boolean;
   media_expired_at?: string;
   media_expires_at?: string;
@@ -729,6 +758,10 @@ export interface AdminJobItem {
   retry_count: number;
   worker_id?: string;
   error?: string;
+  is_public?: boolean;
+  is_featured?: boolean;
+  view_count?: number;
+  like_count?: number;
   created_at: string;
   updated_at: string;
 }
@@ -774,7 +807,11 @@ export type ClientAnalyticsEventName =
   | 'subscribe_accept'
   | 'share_open'
   | 'share_cta_click'
-  | 'save_album';
+  | 'save_album'
+  | 'showcase_open'
+  | 'showcase_clone_click'
+  | 'promo_redeem'
+  | 'poster_download';
 
 export interface AnalyticsEventInput {
   event_name: ClientAnalyticsEventName | string;
@@ -988,6 +1025,10 @@ export interface WatchConfig {
   enabled: boolean;
   min_kills: number;
   notify_wechat: boolean;
+  auto_render?: boolean;
+  auto_render_daily_limit?: number;
+  email_notify?: boolean;
+  auto_rendered_today?: number;
   last_seen_match_id: number;
   last_checked_at?: string | number | null;
   created_at: string;
@@ -999,6 +1040,9 @@ export interface UpdateWatchRequest {
   enabled: boolean;
   min_kills?: number;
   notify_wechat?: boolean;
+  auto_render?: boolean;
+  auto_render_daily_limit?: number;
+  email_notify?: boolean;
 }
 
 export interface WatchAlert {
@@ -1013,6 +1057,7 @@ export interface WatchAlert {
   win: boolean;
   reason: string;
   status: 'unread' | 'dismissed' | 'rendered' | string;
+  auto_job_id?: string;
   created_at: string;
 }
 
@@ -1023,12 +1068,14 @@ export interface WatchStatusResponse {
   watcher_enabled: boolean;
   last_checked_at?: string | number | null;
   bound_steam32_id?: number;
+  auto_rendered_today?: number;
 }
 
 export interface WatchUpdateResponse {
   ok: boolean;
   watch: WatchConfig;
   eligible: boolean;
+  auto_rendered_today?: number;
 }
 
 export interface WatchAlertsResponse {
@@ -1041,4 +1088,166 @@ export interface WatchCheckNowResponse {
   checked_matches: number;
   new_alerts: WatchAlert[];
   unread_count: number;
+}
+
+// ==================== Stage A (v0.7-growth) 增长、活动码、广场与生涯回顾契约 ====================
+
+export type PromoRewardKind = 'credits' | 'trial_sub';
+
+export interface PromoCodeItem {
+  id: number;
+  code: string;
+  reward_kind: PromoRewardKind | string;
+  credits_amount: number;
+  trial_days: number;
+  trial_quota: number;
+  max_uses: number;
+  used_count: number;
+  per_user_limit: number;
+  campaign: string;
+  status: 'active' | 'disabled' | string;
+  expires_at?: string | null;
+  note?: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface RedeemPromoResponse {
+  ok: boolean;
+  code: string;
+  reward_kind: PromoRewardKind | string;
+  credits_granted: number;
+  trial_days: number;
+  trial_quota: number;
+  balance: number;
+  subscription: Subscription | null;
+  message: string;
+}
+
+export interface AdminCreatePromoRequest {
+  code?: string;
+  prefix?: string;
+  count?: number;
+  reward_kind: PromoRewardKind | string;
+  credits_amount?: number;
+  trial_days?: number;
+  trial_quota?: number;
+  max_uses: number;
+  per_user_limit?: number;
+  campaign?: string;
+  expires_at?: string;
+  note?: string;
+}
+
+export interface AdminUpdatePromoRequest {
+  status: 'active' | 'disabled';
+  note?: string;
+}
+
+export type ShowcaseSort = 'featured' | 'hot' | 'latest';
+
+export interface ShowcaseItem {
+  job_id: string;
+  share_token?: string;
+  author_nickname?: string;
+  template_id: string;
+  template_name?: string;
+  aspect?: string;
+  hero_name?: string;
+  hero_cn?: string;
+  kills?: number;
+  deaths?: number;
+  assists?: number;
+  win?: boolean;
+  top_label_cn?: string;
+  top_summary?: string;
+  clip_count?: number;
+  video_url?: string;
+  poster_url?: string;
+  cover_url?: string;
+  is_featured?: boolean;
+  view_count: number;
+  like_count: number;
+  liked_by_me?: boolean;
+  render_options?: {
+    bgm?: string;
+    quality?: string;
+    show_callout?: boolean;
+  };
+  created_at: string;
+}
+
+export interface ShowcaseListResponse {
+  items: ShowcaseItem[];
+  total: number;
+  require_approval: boolean;
+}
+
+export interface PublishJobResponse {
+  ok: boolean;
+  job_id: string;
+  is_public: boolean;
+  is_featured: boolean;
+  pending_review: boolean;
+}
+
+export interface ShowcaseLikeResponse {
+  ok: boolean;
+  job_id: string;
+  liked: boolean;
+  like_count: number;
+}
+
+export interface ShowcaseViewResponse {
+  ok: boolean;
+  job_id: string;
+  view_count: number;
+}
+
+export interface AdminFeatureJobResponse {
+  ok: boolean;
+  job_id: string;
+  is_public: boolean;
+  is_featured: boolean;
+}
+
+export interface RecapTopHero {
+  hero_name: string;
+  hero_cn: string;
+  count: number;
+  wins: number;
+  avg_kills: number;
+}
+
+export interface RecapTopClip {
+  job_id: string;
+  match_id: number;
+  hero_cn: string;
+  label_cn: string;
+  summary?: string;
+  score: number;
+  created_at: string;
+}
+
+export interface RecapFavoriteTemplate {
+  template_id: string;
+  count: number;
+}
+
+export interface RecapWeeklyTrendItem {
+  week: string;
+  jobs: number;
+}
+
+export interface CreatorRecapResponse {
+  days: number;
+  total_jobs: number;
+  done_jobs: number;
+  total_clips: number;
+  total_views: number;
+  total_likes: number;
+  top_heroes: RecapTopHero[];
+  top_clips: RecapTopClip[];
+  favorite_template?: RecapFavoriteTemplate | null;
+  weekly_trend: RecapWeeklyTrendItem[];
 }

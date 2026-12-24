@@ -1,16 +1,20 @@
 import type {
+  AdminCreatePromoRequest,
   AdminCreditAdjustRequest,
   AdminCreditAdjustResult,
+  AdminFeatureJobResponse,
   AdminJobCancelResult,
   AdminJobItem,
   AdminMetricsSummary,
   AdminOrderRefundResult,
   AdminOverview,
+  AdminUpdatePromoRequest,
   AdminUserItem,
   AuditLogEntry,
   BackupStatus,
   FunnelReport,
   Order,
+  PromoCodeItem,
 } from '../types/api';
 import { apiRequest } from './client';
 
@@ -167,4 +171,51 @@ export function triggerAdminBackup(): Promise<{
   status: BackupStatus;
 }> {
   return apiRequest('/api/admin/backup', { method: 'POST' });
+}
+
+export function getAdminPromos(params: {
+  limit?: number;
+  offset?: number;
+} = {}): Promise<{ items: PromoCodeItem[]; total: number }> {
+  const sp = new URLSearchParams();
+  sp.set('limit', String(params.limit ?? 50));
+  sp.set('offset', String(params.offset ?? 0));
+  return apiRequest<{ items: PromoCodeItem[]; total: number }>(
+    `/api/admin/promos?${sp.toString()}`,
+  );
+}
+
+export function createAdminPromos(
+  req: AdminCreatePromoRequest,
+): Promise<{ items: PromoCodeItem[] }> {
+  return apiRequest<{ items: PromoCodeItem[] }>('/api/admin/promos', {
+    method: 'POST',
+    body: JSON.stringify(req),
+  });
+}
+
+export function updateAdminPromo(
+  id: number,
+  req: AdminUpdatePromoRequest,
+): Promise<{ ok: boolean; promo: PromoCodeItem }> {
+  return apiRequest<{ ok: boolean; promo: PromoCodeItem }>(
+    `/api/admin/promos/${encodeURIComponent(String(id))}`,
+    {
+      method: 'PATCH',
+      body: JSON.stringify(req),
+    },
+  );
+}
+
+export function featureAdminJob(
+  jobId: string,
+  req: { is_featured?: boolean; is_public?: boolean; reason?: string },
+): Promise<AdminFeatureJobResponse> {
+  return apiRequest<AdminFeatureJobResponse>(
+    `/api/admin/jobs/${encodeURIComponent(jobId)}/feature`,
+    {
+      method: 'PATCH',
+      body: JSON.stringify(req),
+    },
+  );
 }

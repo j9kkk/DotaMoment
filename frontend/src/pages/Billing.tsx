@@ -1,6 +1,7 @@
 import {
   AlertTriangle,
   ArrowLeft,
+  Award,
   Check,
   Copy,
   Crown,
@@ -8,10 +9,12 @@ import {
   RefreshCw,
   ShieldCheck,
   Sparkles,
+  Ticket,
   Zap,
 } from 'lucide-react';
 import React, { useCallback, useEffect, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
+import { trackEvent } from '../api/analytics';
 import { bindReferral, getReferralInfo } from '../api/auth';
 import {
   cancelOrder,
@@ -22,6 +25,8 @@ import {
   getOrder,
   listOrders,
 } from '../api/billing';
+import { ApiError } from '../api/client';
+import { redeemPromoCode } from '../api/promo';
 import { CheckoutModal } from '../components/CheckoutModal';
 import { useAuth } from '../context/AuthContext';
 import type {
@@ -122,6 +127,12 @@ export function Billing() {
 
   const [bindCodeInput, setBindCodeInput] = useState('');
   const [bindingRef, setBindingRef] = useState(false);
+
+  const [promoCodeInput, setPromoCodeInput] = useState('');
+  const [redeemingPromo, setRedeemingPromo] = useState(false);
+  const [promoFeedback, setPromoFeedback] = useState<{ kind: 'ok' | 'error'; text: string } | null>(
+    null,
+  );
 
   const [notice, setNotice] = useState('');
   const [noticeKind, setNoticeKind] = useState<'' | 'ok' | 'error'>('');
@@ -283,6 +294,51 @@ export function Billing() {
       showNotice(`绑定邀请码失败：${e instanceof Error ? e.message : '未知错误'}`, 'error');
     } finally {
       setBindingRef(false);
+    }
+  };
+
+  const handleRedeemPromo = async (ev: React.FormEvent) => {
+    ev.preventDefault();
+    if (auth.auth_enabled && !auth.authenticated) {
+      openAuthModal('login');
+      return;
+    }
+    const clean = promoCodeInput.trim().toUpperCase();
+    if (!clean) {
+      setPromoFeedback({ kind: 'error', text: '请输入福利码或活动兑换码' });
+      return;
+    }
+    setRedeemingPromo(true);
+    setPromoFeedback(null);
+    try {
+      const res = await redeemPromoCode(clean);
+      setPromoCodeInput('');
+      const summary =
+        res.message ||
+        (res.reward_kind === 'trial_sub'
+          ? `兑换成功！已到账 ${res.trial_days} 天体验会员（含 ${res.trial_quota} 次免扣额度）`
+          : `兑换成功！已到账 +${res.credits_granted} 积分，当前可用 ${res.balance} 积分`);
+      setPromoFeedback({ kind: 'ok', text: summary });
+      showNotice(summary, 'ok');
+      trackEvent({
+        event_name: 'promo_redeem',
+        source: 'web',
+        meta: { reward_kind: res.reward_kind, code: res.code },
+      });
+      await Promise.all([refreshAuth(), loadBillingData()]);
+    } catch (e) {
+      let msg = e instanceof Error ? e.message : '兑换失败，请稍后重试';
+      if (e instanceof ApiError) {
+        if (e.code === 'PROMO_NOT_FOUND') msg = '福利码不存在，请核对拼写后重试';
+        else if (e.code === 'PROMO_DISABLED') msg = '该福利码已停用';
+        else if (e.code === 'PROMO_EXPIRED') msg = '该福利码已过期';
+        else if (e.code === 'PROMO_EXHAUSTED') msg = '该福利码已被领完';
+        else if (e.code === 'PROMO_ALREADY_REDEEMED') msg = '你已兑换过该福利码，不能重复领取';
+      }
+      setPromoFeedback({ kind: 'error', text: msg });
+      showNotice(`福利码兑换失败：${msg}`, 'error');
+    } finally {
+      setRedeemingPromo(false);
     }
   };
 
@@ -460,6 +516,60 @@ export function Billing() {
             </div>
           </section>
         )}
+
+        {/* 兑换福利码 */}
+        <section className="card" data-testid="promo-redeem-card" aria-label="兑换福利码">
+          <div className="card-title">
+            <span className="inline-flex items-center gap-2">
+              <Ticket className="h-4 w-4 text-[#f0b849]" />
+              兑换福利码
+            </span>
+            <span className="hint">支持活动积分码与体验会员码，兑换后实时到账</span>
+          </div>
+          <form
+            className="flex flex-col gap-2.5 sm:flex-row sm:items-center"
+            onSubmit={(e) => void handleRedeemPromo(e)}
+          >
+            <input
+              aria-label="福利码"
+              value={promoCodeInput}
+              onChange={(e) => {
+                setPromoCodeInput(e.target.value);
+                if (promoFeedback) setPromoFeedback(null);
+              }}
+              placeholder="输入福利码 / 活动兑换码（如 DOTA2026）"
+              maxLength={48}
+              className="mono flex-1 uppercase"
+              data-testid="promo-code-input"
+            />
+            <button
+              type="submit"
+              className="dm-btn gold shrink-0"
+              disabled={redeemingPromo}
+              data-testid="promo-redeem-btn"
+            >
+              <Ticket className="h-4 w-4" />
+              {redeemingPromo
+                ? '兑换中…'
+                : auth.auth_enabled && !auth.authenticated
+                  ? '登录后兑换'
+                  : '立即兑换'}
+            </button>
+          </form>
+          {promoFeedback && (
+            <div
+              className={`mt-3 rounded-xl border px-3.5 py-2.5 text-xs ${
+                promoFeedback.kind === 'ok'
+                  ? 'border-[#30d18d]/35 bg-[#30d18d]/10 text-[#9df0ca]'
+                  : 'border-[#ef5350]/35 bg-[#ef5350]/10 text-[#ffb3b1]'
+              }`}
+              role={promoFeedback.kind === 'error' ? 'alert' : 'status'}
+              data-testid="promo-redeem-feedback"
+            >
+              {promoFeedback.text}
+            </div>
+          )}
+        </section>
 
         {/* 权益对比表：访客 / 按需积分 / 创作者月卡 / 管理员 */}
         <section className="card" data-testid="benefits-comparison-table" aria-label="方案权益对比">
@@ -717,6 +827,90 @@ export function Billing() {
                 )}
               </div>
             </div>
+
+            {/* WS3: 阶梯裂变里程碑进度条 */}
+            {Array.isArray(referral.milestones) && referral.milestones.length > 0 && (() => {
+              const sorted = [...referral.milestones].sort(
+                (a, b) => a.target_count - b.target_count,
+              );
+              const maxTarget = Math.max(1, sorted[sorted.length - 1]?.target_count || 10);
+              const rewardedCount = referral.stats?.rewarded_count ?? 0;
+              const progressPct = Math.max(
+                0,
+                Math.min(100, Math.round((rewardedCount / maxTarget) * 100)),
+              );
+              return (
+                <div
+                  className="mt-4 rounded-xl border border-white/8 bg-[#090b12] p-4"
+                  data-testid="referral-milestones"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <span className="inline-flex items-center gap-1.5 font-bold text-white">
+                      <Award className="h-4 w-4 text-[#f0b849]" />
+                      邀请里程碑奖励
+                    </span>
+                    <span className="text-white/65 dm-tnum">
+                      {referral.next_milestone ? (
+                        <>
+                          已达标 <strong className="text-white">{rewardedCount}</strong> 人 · 距离「
+                          <span className="text-[#f0b849]">
+                            {referral.next_milestone.reward_label}
+                          </span>
+                          」还差{' '}
+                          <strong className="text-[#f0b849]">
+                            {referral.next_milestone.remaining}
+                          </strong>{' '}
+                          人
+                        </>
+                      ) : (
+                        <span className="font-semibold text-[#30d18d]">
+                          已解锁全部邀请里程碑（累计达标 {rewardedCount} 人）
+                        </span>
+                      )}
+                    </span>
+                  </div>
+
+                  <div className="mt-2.5 h-2 w-full overflow-hidden rounded-full bg-white/10">
+                    <div
+                      className="h-full rounded-full bg-gradient-to-r from-[#30d18d] via-[#f0b849] to-[#ff613d] transition-all"
+                      style={{ width: `${progressPct}%` }}
+                      data-testid="referral-milestone-progress"
+                    />
+                  </div>
+
+                  <div className="mt-3 grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                    {sorted.map((m) => (
+                      <div
+                        key={m.key}
+                        data-testid={`milestone-${m.key}`}
+                        className={`flex items-center justify-between gap-2 rounded-xl border px-3 py-2.5 text-xs ${
+                          m.unlocked
+                            ? 'border-[#30d18d]/35 bg-[#30d18d]/10'
+                            : 'border-white/8 bg-white/[0.02]'
+                        }`}
+                      >
+                        <div>
+                          <div className="font-bold text-white dm-tnum">
+                            邀请达 {m.target_count} 人
+                          </div>
+                          <div className="mt-0.5 text-[11px] text-white/65">{m.reward_label}</div>
+                        </div>
+                        {m.unlocked ? (
+                          <span className="pill ok shrink-0">
+                            <Check className="h-3 w-3" />
+                            已解锁
+                          </span>
+                        ) : (
+                          <span className="pill neutral shrink-0 dm-tnum">
+                            还差 {Math.max(0, m.target_count - rewardedCount)} 人
+                          </span>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              );
+            })()}
           </section>
         )}
 

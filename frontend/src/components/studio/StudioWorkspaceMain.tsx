@@ -114,6 +114,16 @@ export function StudioWatchAndMobileBanners({
                   </span>
                   <span className="text-xs text-white/75">{alert.reason}</span>
                   <span className="mono text-[11px] text-white/40">#{alert.match_id}</span>
+                  {alert.auto_job_id && (
+                    <Link
+                      to="/jobs"
+                      data-testid={`watch-alert-auto-job-${alert.alert_id}`}
+                      className="pill ok no-underline"
+                      title={`已自动入队任务 ${alert.auto_job_id}`}
+                    >
+                      已自动入队 →
+                    </Link>
+                  )}
                 </div>
 
                 <div className="flex items-center gap-1.5">

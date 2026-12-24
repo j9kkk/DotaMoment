@@ -98,6 +98,7 @@ type Clip struct {
 	ID        string      `json:"id"`
 	Type      string      `json:"type"`
 	Label     string      `json:"label"`
+	LabelCN   string      `json:"label_cn,omitempty"`
 	Summary   string      `json:"summary,omitempty"`
 	StartTick uint32      `json:"start_tick"`
 	EndTick   uint32      `json:"end_tick"`
@@ -114,6 +115,7 @@ type CustomClipInput struct {
 	StartSec float64     `json:"start_sec"`
 	EndSec   float64     `json:"end_sec"`
 	Label    string      `json:"label,omitempty"`
+	LabelCN  string      `json:"label_cn,omitempty"`
 	Type     string      `json:"type,omitempty"`
 	Tags     []string    `json:"tags,omitempty"`
 	Camera   *CameraPlan `json:"camera,omitempty"`

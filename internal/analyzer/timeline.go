@@ -226,6 +226,7 @@ type MatchTimeline struct {
 	HeroSaves      []HeroSaveRecord
 	Interrupts     []InterruptRecord
 	SpellDodges    []SpellDodgeRecord
+	SpellAbsorbs   []SpellDodgeRecord
 	Teleports      []TeleportRecord
 	BuildingKills  []BuildingKillRecord
 	FirstBlood     *FirstBloodRecord
@@ -269,6 +270,7 @@ func (tl *MatchTimeline) Finalize() {
 	sort.SliceStable(tl.HeroSaves, func(i, j int) bool { return tl.HeroSaves[i].Sec < tl.HeroSaves[j].Sec })
 	sort.SliceStable(tl.Interrupts, func(i, j int) bool { return tl.Interrupts[i].Sec < tl.Interrupts[j].Sec })
 	sort.SliceStable(tl.SpellDodges, func(i, j int) bool { return tl.SpellDodges[i].Sec < tl.SpellDodges[j].Sec })
+	sort.SliceStable(tl.SpellAbsorbs, func(i, j int) bool { return tl.SpellAbsorbs[i].Sec < tl.SpellAbsorbs[j].Sec })
 	sort.SliceStable(tl.Teleports, func(i, j int) bool { return tl.Teleports[i].Sec < tl.Teleports[j].Sec })
 	sort.SliceStable(tl.BuildingKills, func(i, j int) bool { return tl.BuildingKills[i].Sec < tl.BuildingKills[j].Sec })
 

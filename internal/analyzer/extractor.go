@@ -256,6 +256,7 @@ func ExtractTimeline(path string, opts Options) (*MatchTimeline, error) {
 		rawHeroSaves     []rawHeroSaveEntry
 		rawInterrupts    []rawInterruptEntry
 		rawSpellDodges   []rawSpellDodgeEntry
+		rawSpellAbsorbs  []rawSpellDodgeEntry
 		rawTeleports     []rawTeleportEntry
 		rawBuildingKills []rawBuildingKillEntry
 		rawFirstBlood    *rawFirstBloodEntry
@@ -709,12 +710,14 @@ func ExtractTimeline(path string, opts Options) (*MatchTimeline, error) {
 
 		case dota.DOTA_COMBATLOG_TYPES_DOTA_COMBATLOG_SPELL_ABSORB:
 			if m.GetIsTargetHero() && !m.GetIsTargetIllusion() {
-				rawSpellDodges = append(rawSpellDodges, rawSpellDodgeEntry{
+				entry := rawSpellDodgeEntry{
 					tick:     p.Tick,
 					evader:   lookupName(m.GetTargetName()),
 					attacker: lookupName(m.GetAttackerName()),
 					ability:  lookupName(m.GetInflictorName()),
-				})
+				}
+				rawSpellDodges = append(rawSpellDodges, entry)
+				rawSpellAbsorbs = append(rawSpellAbsorbs, entry)
 			}
 
 		case dota.DOTA_COMBATLOG_TYPES_DOTA_COMBATLOG_UNIT_TELEPORTED:
@@ -1128,6 +1131,14 @@ func ExtractTimeline(path string, opts Options) (*MatchTimeline, error) {
 			Evader:   sd.evader,
 			Attacker: sd.attacker,
 			Ability:  sd.ability,
+		})
+	}
+	for _, sa := range rawSpellAbsorbs {
+		tl.SpellAbsorbs = append(tl.SpellAbsorbs, SpellDodgeRecord{
+			Sec:      toSec(sa.tick),
+			Evader:   sa.evader,
+			Attacker: sa.attacker,
+			Ability:  sa.ability,
 		})
 	}
 	for _, tp := range rawTeleports {

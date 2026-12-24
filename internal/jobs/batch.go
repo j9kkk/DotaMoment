@@ -31,6 +31,7 @@ type batchCreateJobReq struct {
 	Quality     string          `json:"quality"`
 	BGM         string          `json:"bgm"`
 	Watermark   *bool           `json:"watermark"`
+	ShowCallout *bool           `json:"show_callout"`
 	CustomTag   string          `json:"custom_tag"`
 	CustomClips []CustomClipReq `json:"custom_clips"`
 	ClipSource  string          `json:"clip_source"`
@@ -323,6 +324,7 @@ func (s *Server) handleEstimateBatch(w http.ResponseWriter, r *http.Request) {
 		Quality:     req.Quality,
 		BGM:         req.BGM,
 		Watermark:   req.Watermark,
+		ShowCallout: req.ShowCallout,
 		CustomTag:   req.CustomTag,
 		CustomClips: req.CustomClips,
 		ClipSource:  req.ClipSource,
@@ -398,6 +400,7 @@ func (s *Server) handleCreateBatch(w http.ResponseWriter, r *http.Request) {
 		Quality:     req.Quality,
 		BGM:         req.BGM,
 		Watermark:   req.Watermark,
+		ShowCallout: req.ShowCallout,
 		CustomTag:   req.CustomTag,
 		CustomClips: req.CustomClips,
 		ClipSource:  req.ClipSource,

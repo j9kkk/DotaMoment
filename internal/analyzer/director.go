@@ -1,5 +1,21 @@
 package analyzer
 
+import (
+	"os"
+	"sort"
+	"strings"
+)
+
+const (
+	maxCameraCues             = 2
+	minCameraCueSpacingSec    = 1.8
+	minSkillshotCueClipDurSec = 4.5
+)
+
+func cameraCuesEnabled() bool {
+	return strings.TrimSpace(os.Getenv("ENABLE_CAMERA_CUES")) != "0"
+}
+
 // CameraRule 描述一条基于 Clip 标签/类型的镜头模式规则（L2 优先级）。
 type CameraRule struct {
 	Name        string
@@ -69,10 +85,12 @@ func (d *CameraDirector) Plan(clip Clip, tl *MatchTimeline) *CameraPlan {
 			if reason == "" {
 				reason = "rule:" + rule.Name
 			}
-			return &CameraPlan{
+			plan := &CameraPlan{
 				Mode:   rule.Mode,
 				Reason: reason,
 			}
+			d.attachCues(plan, clip, tl)
+			return plan
 		}
 	}
 
@@ -85,15 +103,17 @@ func (d *CameraDirector) Plan(clip Clip, tl *MatchTimeline) *CameraPlan {
 			}
 			dist := k.Distance
 			if dist <= 0 {
-				if d, ok := tl.DistanceBetween(k.Attacker, k.Target, k.Sec); ok {
-					dist = d
+				if distVal, ok := tl.DistanceBetween(k.Attacker, k.Target, k.Sec); ok {
+					dist = distVal
 				}
 			}
 			if dist >= 1600.0 {
-				return &CameraPlan{
+				plan := &CameraPlan{
 					Mode:   ViewModePlayerView,
 					Reason: "rule:skillshot_long_range",
 				}
+				d.attachCues(plan, clip, tl)
+				return plan
 			}
 		}
 	}
@@ -101,10 +121,12 @@ func (d *CameraDirector) Plan(clip Clip, tl *MatchTimeline) *CameraPlan {
 	// L3: 场景级默认模式
 	if len(d.cfg.SceneDefaults) > 0 {
 		if mode, ok := d.cfg.SceneDefaults[clip.Type]; ok && mode != "" {
-			return &CameraPlan{
+			plan := &CameraPlan{
 				Mode:   mode,
 				Reason: "scene_default:" + clip.Type,
 			}
+			d.attachCues(plan, clip, tl)
+			return plan
 		}
 	}
 
@@ -113,10 +135,131 @@ func (d *CameraDirector) Plan(clip Clip, tl *MatchTimeline) *CameraPlan {
 	if mode == "" {
 		mode = ViewModeHeroChase
 	}
-	return &CameraPlan{
+	plan := &CameraPlan{
 		Mode:   mode,
 		Reason: "default",
 	}
+	d.attachCues(plan, clip, tl)
+	return plan
+}
+
+// attachCues 在 ENABLE_CAMERA_CUES != "0" 时为特定高光场景生成确定性镜头切换 Cues
+// （单段最多 2 条，相邻间距 >= 1.8s，且首条不早于 1.8s）。
+func (d *CameraDirector) attachCues(plan *CameraPlan, clip Clip, tl *MatchTimeline) {
+	if plan == nil || !cameraCuesEnabled() {
+		return
+	}
+	clipDur := clip.EndSec - clip.StartSec
+
+	var rawCues []CameraCue
+	switch clip.Type {
+	case TypeSkillshotKill:
+		// 远距/盲狙 skillshot_kill 以 player_view 起手，在命中前 0.3s（或命中点）切回 hero_chase 展示后续收割。
+		if plan.Mode == ViewModePlayerView && clipDur >= minSkillshotCueClipDurSec {
+			if impactSec, ok := findSkillshotImpactSec(clip, tl); ok {
+				impactOffset := impactSec - clip.StartSec
+				atSec := round2(impactOffset - 0.3)
+				if atSec < minCameraCueSpacingSec && impactOffset >= minCameraCueSpacingSec {
+					atSec = round2(impactOffset)
+				}
+				if atSec >= minCameraCueSpacingSec && atSec <= clipDur-0.5 {
+					rawCues = append(rawCues, CameraCue{
+						AtSec: atSec,
+						Mode:  ViewModeHeroChase,
+					})
+				}
+			}
+		}
+
+	case TypeTPCountergank:
+		// 千里支援以 player_view 观察战场切屏起手，TP 落地瞬间切换为 hero_chase 贴身跟拍反打。
+		if tpSec, ok := findTPArrivalSec(clip, tl); ok {
+			tpOffset := round2(tpSec - clip.StartSec)
+			if tpOffset >= minCameraCueSpacingSec && (clipDur <= 0 || tpOffset <= clipDur-0.5) {
+				if plan.Reason == "default" {
+					plan.Mode = ViewModePlayerView
+					plan.Reason = "rule:tp_countergank"
+				}
+				rawCues = append(rawCues, CameraCue{
+					AtSec: tpOffset,
+					Mode:  ViewModeHeroChase,
+				})
+			}
+		}
+	}
+
+	if len(rawCues) > 0 {
+		plan.Cues = sanitizeCameraCues(rawCues, clipDur)
+	}
+}
+
+func findSkillshotImpactSec(clip Clip, tl *MatchTimeline) (float64, bool) {
+	for _, ke := range clip.KeyEvents {
+		if ke.Type == "kill" && ke.Sec >= clip.StartSec-0.05 && ke.Sec <= clip.EndSec+0.05 {
+			return ke.Sec, true
+		}
+	}
+	if tl != nil && tl.Target != nil {
+		targetNPC := tl.TargetNPC()
+		for _, k := range tl.Kills {
+			if k.Attacker == targetNPC && k.Sec >= clip.StartSec-0.05 && k.Sec <= clip.EndSec+0.05 {
+				return k.Sec, true
+			}
+		}
+	}
+	return 0, false
+}
+
+func findTPArrivalSec(clip Clip, tl *MatchTimeline) (float64, bool) {
+	for _, ke := range clip.KeyEvents {
+		if ke.Type == "tp_arrival" && ke.Sec >= clip.StartSec-0.05 && ke.Sec <= clip.EndSec+0.05 {
+			return ke.Sec, true
+		}
+	}
+	if tl != nil && tl.Target != nil {
+		targetNPC := tl.TargetNPC()
+		for _, tp := range tl.Teleports {
+			if tp.Hero == targetNPC && tp.Sec >= clip.StartSec-0.05 && tp.Sec <= clip.EndSec+0.05 {
+				return tp.Sec, true
+			}
+		}
+	}
+	return 0, false
+}
+
+func sanitizeCameraCues(cues []CameraCue, clipDur float64) []CameraCue {
+	if len(cues) == 0 {
+		return nil
+	}
+	sorted := make([]CameraCue, len(cues))
+	copy(sorted, cues)
+	sort.SliceStable(sorted, func(i, j int) bool {
+		return sorted[i].AtSec < sorted[j].AtSec
+	})
+	var out []CameraCue
+	lastAt := -1e9
+	for _, c := range sorted {
+		at := round2(c.AtSec)
+		if at < minCameraCueSpacingSec {
+			continue
+		}
+		if clipDur > 0 && at > clipDur-0.5 {
+			continue
+		}
+		if len(out) > 0 && at-lastAt < minCameraCueSpacingSec-1e-6 {
+			continue
+		}
+		c.AtSec = at
+		out = append(out, c)
+		lastAt = at
+		if len(out) >= maxCameraCues {
+			break
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
 }
 
 // PlanAll 为一批 Clip 批量填充 Camera 字段。

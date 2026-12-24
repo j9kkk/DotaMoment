@@ -19,37 +19,50 @@ var templateIDRe = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}$`)
 
 // Template 是模板清单的声明式视图（GET /api/templates 返回项）。
 type Template struct {
-	ID           string `json:"id"`
-	Name         string `json:"name"`
-	Description  string `json:"description"`
-	Aspect       string `json:"aspect"`
-	Width        int    `json:"width"`
-	Height       int    `json:"height"`
-	FPS          int    `json:"fps"`
-	IsDefault    bool   `json:"is_default"`
-	DefaultBGM   string `json:"default_bgm"`
-	IsPremium    bool   `json:"is_premium"`
-	ExtraCredits int    `json:"extra_credits"`
-	HasSample    bool   `json:"has_sample,omitempty"`
-	SampleURL    string `json:"sample_url,omitempty"`
-	PosterURL    string `json:"poster_url,omitempty"`
+	ID             string `json:"id"`
+	Name           string `json:"name"`
+	Description    string `json:"description"`
+	Aspect         string `json:"aspect"`
+	Width          int    `json:"width"`
+	Height         int    `json:"height"`
+	FPS            int    `json:"fps"`
+	IsDefault      bool   `json:"is_default"`
+	DefaultBGM     string `json:"default_bgm"`
+	EditingMode    string `json:"editing_mode,omitempty"`
+	IsMontage      bool   `json:"is_montage"`
+	CalloutEnabled bool   `json:"callout_enabled"`
+	IsPremium      bool   `json:"is_premium"`
+	ExtraCredits   int    `json:"extra_credits"`
+	HasSample      bool   `json:"has_sample,omitempty"`
+	SampleURL      string `json:"sample_url,omitempty"`
+	PosterURL      string `json:"poster_url,omitempty"`
 }
 
 type templateAudioFile struct {
 	BGMFile string `yaml:"bgm_file"`
 }
 
+type templateEditingFile struct {
+	Mode string `yaml:"mode"`
+}
+
+type templateCalloutFile struct {
+	Enabled bool `yaml:"enabled"`
+}
+
 type templateFile struct {
-	ID          string            `yaml:"id"`
-	Name        string            `yaml:"name"`
-	Description string            `yaml:"description"`
-	Aspect      string            `yaml:"aspect"`
-	Width       int               `yaml:"width"`
-	Height      int               `yaml:"height"`
-	FPS         int               `yaml:"fps"`
-	IsDefault   bool              `yaml:"is_default"`
-	DefaultBGM  string            `yaml:"default_bgm"`
-	Audio       templateAudioFile `yaml:"audio"`
+	ID          string              `yaml:"id"`
+	Name        string              `yaml:"name"`
+	Description string              `yaml:"description"`
+	Aspect      string              `yaml:"aspect"`
+	Width       int                 `yaml:"width"`
+	Height      int                 `yaml:"height"`
+	FPS         int                 `yaml:"fps"`
+	IsDefault   bool                `yaml:"is_default"`
+	DefaultBGM  string              `yaml:"default_bgm"`
+	Audio       templateAudioFile   `yaml:"audio"`
+	Editing     templateEditingFile `yaml:"editing"`
+	Callout     templateCalloutFile `yaml:"callout"`
 }
 
 func normalizeTemplateBGM(raw string) string {
@@ -76,6 +89,8 @@ func fallbackTemplate() Template {
 		Height:      1080,
 		FPS:         60,
 		IsDefault:   true,
+		EditingMode: "cinema_montage",
+		IsMontage:   true,
 	}
 }
 
@@ -126,16 +141,21 @@ func LoadTemplates(dir string) (templates []Template, defaultID string, loaded b
 		if defaultBGM == "" {
 			defaultBGM = normalizeTemplateBGM(tf.Audio.BGMFile)
 		}
+		editingMode := strings.ToLower(strings.TrimSpace(tf.Editing.Mode))
+		isMontage := editingMode == "cinema_montage" || editingMode == "combat_fast"
 		templates = append(templates, Template{
-			ID:          tf.ID,
-			Name:        name,
-			Description: strings.TrimSpace(tf.Description),
-			Aspect:      tf.Aspect,
-			Width:       tf.Width,
-			Height:      tf.Height,
-			FPS:         tf.FPS,
-			IsDefault:   tf.IsDefault,
-			DefaultBGM:  defaultBGM,
+			ID:             tf.ID,
+			Name:           name,
+			Description:    strings.TrimSpace(tf.Description),
+			Aspect:         tf.Aspect,
+			Width:          tf.Width,
+			Height:         tf.Height,
+			FPS:            tf.FPS,
+			IsDefault:      tf.IsDefault,
+			DefaultBGM:     defaultBGM,
+			EditingMode:    editingMode,
+			IsMontage:      isMontage,
+			CalloutEnabled: tf.Callout.Enabled,
 		})
 	}
 	if len(templates) == 0 {

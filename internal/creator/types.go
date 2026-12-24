@@ -45,14 +45,27 @@ type TextModerator interface {
 	CheckText(ctx context.Context, text, mpOpenID string) (allowed bool, message string)
 }
 
+// KeyEventSnapshot 是单段高光内部关键时刻的只读快照，供剪映草稿高光打点标记使用。
+type KeyEventSnapshot struct {
+	Sec    float64
+	Type   string
+	Target string
+	Role   string
+	Detail string
+	Desc   string
+}
+
 // ClipSnapshot 是单段高光片段的只读快照，供发布文案与剪映草稿时间轴生成使用。
 type ClipSnapshot struct {
-	ID       string
-	Type     string
-	Label    string
-	StartSec float64
-	EndSec   float64
-	Score    int
+	ID        string
+	Type      string
+	Label     string
+	LabelCN   string
+	Summary   string
+	StartSec  float64
+	EndSec    float64
+	Score     int
+	KeyEvents []KeyEventSnapshot
 }
 
 // JobSnapshot 是单个任务的只读快照，供 publish-kit 与 jianying-draft 使用。
@@ -127,6 +140,7 @@ type CreatorPreset struct {
 	Quality     string    `json:"quality"`
 	BGM         string    `json:"bgm"`
 	Watermark   *bool     `json:"watermark"`
+	ShowCallout *bool     `json:"show_callout,omitempty"`
 	CustomTag   string    `json:"custom_tag"`
 	IsDefault   bool      `json:"is_default"`
 	CreatedAt   time.Time `json:"created_at"`

@@ -12,15 +12,19 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/j9kkk/dotamoment/internal/analyzer"
 )
 
 const (
 	JianyingModeFull = "full"
 	JianyingModeMeta = "meta"
 
-	jianyingDraftPathPlaceholder = "##_draftpath_placeholder_0E685133-18CE-45ED-8CB8-2904A212EC80##"
-	jianyingTitleMaxDurationUS   = int64(3_000_000) // 每段高光标题字幕默认显示前 3 秒
-	jianyingDefaultClipDurSec    = 5.0
+	jianyingDraftPathPlaceholder  = "##_draftpath_placeholder_0E685133-18CE-45ED-8CB8-2904A212EC80##"
+	jianyingTitleMaxDurationUS    = int64(3_000_000) // 每段高光标题字幕默认显示前 3 秒
+	jianyingSummaryDelayUS        = int64(400_000)   // 战况解说轨默认延迟 0.4 秒入场
+	jianyingSummaryMaxDurationUS  = int64(3_500_000) // 战况解说轨默认显示 3.5 秒
+	jianyingDefaultClipDurSec     = 5.0
 )
 
 var clipFileNameRe = regexp.MustCompile(`^clip-\d{2,3}\.mp4$`)
@@ -144,17 +148,29 @@ type jianyingSegment struct {
 type jianyingTrack struct {
 	ID       string            `json:"id"`
 	Type     string            `json:"type"`
+	Name     string            `json:"name,omitempty"`
 	Segments []jianyingSegment `json:"segments"`
 }
 
+// jianyingKeyEventMarker 记录单条高光关键事件在剪映时间轴中的微秒级打点与中文描述。
+type jianyingKeyEventMarker struct {
+	ClipID       string `json:"clip_id"`
+	TimeUS       int64  `json:"time_us"`
+	ClipOffsetUS int64  `json:"clip_offset_us"`
+	Type         string `json:"type"`
+	Role         string `json:"role,omitempty"`
+	Description  string `json:"description"`
+}
+
 type jianyingDraftContent struct {
-	ID           string               `json:"id"`
-	Name         string               `json:"name"`
-	FPS          int                  `json:"fps"`
-	Duration     int64                `json:"duration"`
-	CanvasConfig jianyingCanvasConfig `json:"canvas_config"`
-	Materials    jianyingMaterials    `json:"materials"`
-	Tracks       []jianyingTrack      `json:"tracks"`
+	ID           string                   `json:"id"`
+	Name         string                   `json:"name"`
+	FPS          int                      `json:"fps"`
+	Duration     int64                    `json:"duration"`
+	CanvasConfig jianyingCanvasConfig     `json:"canvas_config"`
+	Materials    jianyingMaterials        `json:"materials"`
+	Tracks       []jianyingTrack          `json:"tracks"`
+	KeyEvents    []jianyingKeyEventMarker `json:"key_events,omitempty"`
 }
 
 type jianyingDraftMetaInfo struct {
@@ -263,6 +279,8 @@ func buildJianyingDraftDocs(
 	texts := make([]jianyingTextMaterial, 0, len(clips))
 	videoSegs := make([]jianyingSegment, 0, len(clips))
 	textSegs := make([]jianyingSegment, 0, len(clips))
+	var commentarySegs []jianyingSegment
+	var keyEventMarkers []jianyingKeyEventMarker
 
 	var cursorUS int64
 	for i, c := range clips {
@@ -336,8 +354,120 @@ func buildJianyingDraftDocs(
 			Volume:          0,
 		})
 
+		// 战况解说轨（下三分之一字幕样式，携带本段 Summary 金句）。
+		if summaryText := strings.TrimSpace(c.Summary); summaryText != "" {
+			subMatID := fmt.Sprintf("sub-mat-%02d", i+1)
+			subPayload, _ := json.Marshal(map[string]any{
+				"text":        summaryText,
+				"position":    "lower_third",
+				"transform_y": -0.78,
+				"background": map[string]any{
+					"color": []float64{0.05, 0.08, 0.14},
+					"alpha": 0.72,
+				},
+				"styles": []map[string]any{
+					{
+						"fill": map[string]any{
+							"content": map[string]any{
+								"solid": map[string]any{"color": []float64{0.97, 0.98, 1.0}},
+							},
+						},
+						"size":  8.5,
+						"range": []int{0, len([]rune(summaryText))},
+					},
+				},
+			})
+			texts = append(texts, jianyingTextMaterial{
+				ID:      subMatID,
+				Type:    "text",
+				Content: string(subPayload),
+			})
+
+			delayUS := jianyingSummaryDelayUS
+			if durUS <= delayUS*2 {
+				delayUS = 0
+			}
+			subDurUS := jianyingSummaryMaxDurationUS
+			if avail := durUS - delayUS; avail < subDurUS {
+				subDurUS = avail
+			}
+			if subDurUS > 0 {
+				commentarySegs = append(commentarySegs, jianyingSegment{
+					ID:              fmt.Sprintf("sub-seg-%02d", i+1),
+					MaterialID:      subMatID,
+					SourceTimeRange: jianyingTimeRange{Start: 0, Duration: subDurUS},
+					TargetTimeRange: jianyingTimeRange{Start: cursorUS + delayUS, Duration: subDurUS},
+					Speed:           1.0,
+					Volume:          0,
+				})
+			}
+		}
+
+		// 嵌入关键高光事件微秒级打点标记（供二次精剪卡点定位）。
+		clipIDLabel := strings.TrimSpace(c.ID)
+		if clipIDLabel == "" {
+			clipIDLabel = fmt.Sprintf("clip-%d", i+1)
+		}
+		for _, ke := range c.KeyEvents {
+			offsetSec := ke.Sec - c.StartSec
+			if math.IsNaN(offsetSec) || math.IsInf(offsetSec, 0) || offsetSec < 0 {
+				offsetSec = 0
+			}
+			if offsetSec > durSec {
+				offsetSec = durSec
+			}
+			offsetUS := int64(math.Round(offsetSec * 1_000_000))
+			if offsetUS > durUS {
+				offsetUS = durUS
+			}
+			desc := strings.TrimSpace(ke.Desc)
+			if desc == "" {
+				desc = analyzer.FormatKeyEventDesc(analyzer.KeyEvent{
+					Sec:    ke.Sec,
+					Type:   ke.Type,
+					Target: ke.Target,
+					Role:   ke.Role,
+					Detail: ke.Detail,
+				})
+			}
+			keyEventMarkers = append(keyEventMarkers, jianyingKeyEventMarker{
+				ClipID:       clipIDLabel,
+				TimeUS:       cursorUS + offsetUS,
+				ClipOffsetUS: offsetUS,
+				Type:         ke.Type,
+				Role:         ke.Role,
+				Description:  desc,
+			})
+		}
+
 		cursorUS += durUS
 	}
+
+	tracks := []jianyingTrack{
+		{
+			ID:       "track-video-main",
+			Type:     "video",
+			Segments: videoSegs,
+		},
+		{
+			ID:       "track-text-highlights",
+			Type:     "text",
+			Segments: textSegs,
+		},
+	}
+	if len(commentarySegs) > 0 {
+		tracks = append(tracks, jianyingTrack{
+			ID:       "track-text-commentary",
+			Type:     "text",
+			Name:     "战况解说轨",
+			Segments: commentarySegs,
+		})
+	}
+	tracks = append(tracks, jianyingTrack{
+		ID:       "track-audio-bgm",
+		Type:     "audio",
+		Segments: []jianyingSegment{},
+	})
 
 	content := jianyingDraftContent{
 		ID:       draftID,
@@ -354,23 +484,8 @@ func buildJianyingDraftDocs(
 			Texts:  texts,
 			Audios: []jianyingAudioMaterial{},
 		},
-		Tracks: []jianyingTrack{
-			{
-				ID:       "track-video-main",
-				Type:     "video",
-				Segments: videoSegs,
-			},
-			{
-				ID:       "track-text-highlights",
-				Type:     "text",
-				Segments: textSegs,
-			},
-			{
-				ID:       "track-audio-bgm",
-				Type:     "audio",
-				Segments: []jianyingSegment{},
-			},
-		},
+		Tracks:    tracks,
+		KeyEvents: keyEventMarkers,
 	}
 
 	nowUS := now.UTC().UnixMicro()
@@ -410,7 +525,7 @@ func buildJianyingReadme(job *JobSnapshot, rootDir string, width, height, fps in
 	b.WriteString("2. 将该文件夹复制到剪映专业版草稿目录 JianyingPro Drafts 下：\n")
 	b.WriteString("   - Windows 默认路径：C:\\Users\\<用户名>\\AppData\\Local\\JianyingPro\\User Data\\Projects\\com.lveditor.draft\\\n")
 	b.WriteString("   - macOS 默认路径：~/Movies/JianyingPro/User Data/Projects/com.lveditor.draft/\n")
-	b.WriteString("3. 重启或刷新剪映专业版，即可在首页草稿列表中打开二次精剪（已预置视频轨、高光中文标题字幕轨与空 BGM 音频轨）。\n")
+	b.WriteString("3. 重启或刷新剪映专业版，即可在首页草稿列表中打开二次精剪（已预置视频轨、高光中文标题字幕轨、战况解说字幕轨（如有摘要）、关键事件微秒打点与空 BGM 音频轨）。\n")
 	if !includeMedia {
 		b.WriteString("4. 如提示素材离线，请先在 DotaMoment 成片库下载成片视频，或重新录制以生成本地干净母带后再导入。\n")
 	}

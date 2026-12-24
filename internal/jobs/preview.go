@@ -393,6 +393,9 @@ func (s *Server) buildPreviewResponse(matchID, steam32ID int64, h *analyzer.High
 }
 
 func previewClipLabelCN(c analyzer.Clip) string {
+	if cn := strings.TrimSpace(c.LabelCN); cn != "" {
+		return cn
+	}
 	if t := strings.TrimSpace(c.Type); t != "" {
 		cn := analyzer.ClipLabelCN(t)
 		if cn != t {

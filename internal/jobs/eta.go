@@ -80,13 +80,33 @@ const (
 type ETACalculator struct {
 	store *Store
 
-	mu       sync.Mutex
-	baseline etaBaselines
+	mu               sync.Mutex
+	baseline         etaBaselines
+	templatesDir     string
+	montageByID      map[string]bool
+	montageLoaded    bool
+	montageUpdatedAt time.Time
 }
 
 // NewETACalculator 构造队列 ETA 计算器。
 func NewETACalculator(store *Store) *ETACalculator {
 	return &ETACalculator{store: store}
+}
+
+// SetTemplatesDir 绑定声明式模板目录，供 ETACalculator 基于 template.yaml 的 editing.mode 判定混剪模板。
+func (e *ETACalculator) SetTemplatesDir(dir string) {
+	if e == nil {
+		return
+	}
+	cleaned := strings.TrimSpace(dir)
+	e.mu.Lock()
+	if e.templatesDir != cleaned {
+		e.templatesDir = cleaned
+		e.montageUpdatedAt = time.Time{}
+		e.montageLoaded = false
+		e.montageByID = nil
+	}
+	e.mu.Unlock()
 }
 
 // Invalidate 在任务终结后刷新历史耗时基线缓存。
@@ -96,7 +116,53 @@ func (e *ETACalculator) Invalidate() {
 	}
 	e.mu.Lock()
 	e.baseline.updatedAt = time.Time{}
+	e.montageUpdatedAt = time.Time{}
 	e.mu.Unlock()
+}
+
+func (e *ETACalculator) isMontageTemplate(tplID string) bool {
+	id := strings.TrimSpace(tplID)
+	if id == "" {
+		return false
+	}
+	if e == nil {
+		return isMontageTemplateID(id)
+	}
+	now := time.Now()
+	e.mu.Lock()
+	dir := e.templatesDir
+	fresh := !e.montageUpdatedAt.IsZero() && now.Sub(e.montageUpdatedAt) < etaBaselineTTL
+	loaded := e.montageLoaded
+	cachedMap := e.montageByID
+	e.mu.Unlock()
+
+	if dir == "" {
+		return isMontageTemplateID(id)
+	}
+	if !fresh {
+		list, _, ok := LoadTemplates(dir)
+		m := make(map[string]bool, len(list))
+		if ok {
+			for _, t := range list {
+				m[t.ID] = t.IsMontage
+			}
+		}
+		e.mu.Lock()
+		if e.templatesDir == dir {
+			e.montageByID = m
+			e.montageLoaded = ok
+			e.montageUpdatedAt = now
+		}
+		e.mu.Unlock()
+		loaded = ok
+		cachedMap = m
+	}
+	if loaded {
+		if isM, exists := cachedMap[id]; exists {
+			return isM
+		}
+	}
+	return isMontageTemplateID(id)
 }
 
 func isMontageTemplateID(tplID string) bool {
@@ -161,7 +227,7 @@ func (e *ETACalculator) baselines(now time.Time) etaBaselines {
 					continue
 				}
 				if s.MasterReused {
-					if isMontageTemplateID(s.TemplateID) {
+					if e.isMontageTemplate(s.TemplateID) {
 						reuseMontageDurs = append(reuseMontageDurs, d)
 					} else {
 						reuseStdDurs = append(reuseStdDurs, d)
@@ -192,7 +258,7 @@ func (e *ETACalculator) baselines(now time.Time) etaBaselines {
 }
 
 func (e *ETACalculator) reuseRenderSec(tplID string, b etaBaselines) int {
-	if isMontageTemplateID(tplID) {
+	if e.isMontageTemplate(tplID) {
 		return b.avgReuseMontageSec
 	}
 	return b.avgReuseStandard

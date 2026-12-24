@@ -8,10 +8,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"os"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -92,7 +94,74 @@ func normalizeClipCameraMode(raw string) string {
 	}
 }
 
-// ClipsSignature 计算高光片段集合的确定性 SHA-256 指纹（与 Python recorder.clips_signature 严格对齐）。
+func normalizeCameraCueMode(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "directed":
+		return "directed"
+	case "free":
+		return "free"
+	case "player_view":
+		return "player_view"
+	default:
+		return "hero_chase"
+	}
+}
+
+type canonicalCueTuple struct {
+	atMS     int
+	mode     string
+	slot     int
+	shoulder int
+}
+
+// canonicalCuesJSON 将 CameraCue 列表规范化为与 Python recorder.clips_signature 字节一致的紧凑 JSON 数组：
+// [[at_ms,mode,slot_or_neg1,shoulder_0_or_1],...]（按 (at_ms,mode,slot,shoulder) 升序排列）；空切片返回 ""。
+func canonicalCuesJSON(cues []analyzer.CameraCue) string {
+	if len(cues) == 0 {
+		return ""
+	}
+	tuples := make([]canonicalCueTuple, len(cues))
+	for i, cue := range cues {
+		slot := -1
+		if cue.SubjectSlot != nil {
+			slot = *cue.SubjectSlot
+		}
+		shoulder := 0
+		if cue.ShoulderView {
+			shoulder = 1
+		}
+		tuples[i] = canonicalCueTuple{
+			atMS:     int(math.Round(cue.AtSec * 1000.0)),
+			mode:     normalizeCameraCueMode(string(cue.Mode)),
+			slot:     slot,
+			shoulder: shoulder,
+		}
+	}
+	sort.SliceStable(tuples, func(i, j int) bool {
+		if tuples[i].atMS != tuples[j].atMS {
+			return tuples[i].atMS < tuples[j].atMS
+		}
+		if tuples[i].mode != tuples[j].mode {
+			return tuples[i].mode < tuples[j].mode
+		}
+		if tuples[i].slot != tuples[j].slot {
+			return tuples[i].slot < tuples[j].slot
+		}
+		return tuples[i].shoulder < tuples[j].shoulder
+	})
+	arr := make([][4]any, len(tuples))
+	for i, t := range tuples {
+		arr[i] = [4]any{t.atMS, t.mode, t.slot, t.shoulder}
+	}
+	raw, err := json.Marshal(arr)
+	if err != nil {
+		return ""
+	}
+	return string(raw)
+}
+
+// ClipsSignature 计算高光片段集合的确定性 SHA-256 指纹（与 Python recorder.clips_signature 严格字节对齐）。
+// 无 cues 时保持 "%s|%d|%d|%s" 原样以保证历史母带 100% 命中；含 cues 时追加 "|" + 规范化紧凑 JSON 元组数组。
 func ClipsSignature(h *analyzer.Highlights) string {
 	if h == nil || len(h.Clips) == 0 {
 		return ""
@@ -103,10 +172,18 @@ func ClipsSignature(h *analyzer.Highlights) string {
 			b.WriteByte('\n')
 		}
 		cam := "hero_chase"
-		if c.Camera != nil && c.Camera.Mode != "" {
-			cam = normalizeClipCameraMode(string(c.Camera.Mode))
+		var cues []analyzer.CameraCue
+		if c.Camera != nil {
+			if c.Camera.Mode != "" {
+				cam = normalizeClipCameraMode(string(c.Camera.Mode))
+			}
+			cues = c.Camera.Cues
 		}
 		fmt.Fprintf(&b, "%s|%d|%d|%s", strings.TrimSpace(c.ID), c.StartTick, c.EndTick, cam)
+		if cj := canonicalCuesJSON(cues); cj != "" {
+			b.WriteByte('|')
+			b.WriteString(cj)
+		}
 	}
 	sum := sha256.Sum256([]byte(b.String()))
 	return hex.EncodeToString(sum[:])
@@ -118,13 +195,15 @@ type localMasterTimeline struct {
 	Size          string `json:"size"`
 	FPS           int    `json:"fps"`
 	Clips         []struct {
-		ID         string `json:"id"`
-		File       string `json:"file"`
-		StartTick  uint32 `json:"start_tick"`
-		EndTick    uint32 `json:"end_tick"`
-		CameraMode string `json:"camera_mode"`
+		ID         string               `json:"id"`
+		File       string               `json:"file"`
+		StartTick  uint32               `json:"start_tick"`
+		EndTick    uint32               `json:"end_tick"`
+		CameraMode string               `json:"camera_mode"`
+		CameraCues []analyzer.CameraCue `json:"camera_cues"`
 		Camera     *struct {
-			Mode string `json:"mode"`
+			Mode string               `json:"mode"`
+			Cues []analyzer.CameraCue `json:"cues"`
 		} `json:"camera"`
 	} `json:"clips"`
 }
@@ -164,6 +243,17 @@ func (s *Store) MatchesLocalMasterTape(job *Job) bool {
 			gotCamRaw = got.Camera.Mode
 		}
 		if normalizeClipCameraMode(gotCamRaw) != wantCam {
+			return false
+		}
+		var wantCues []analyzer.CameraCue
+		if want.Camera != nil {
+			wantCues = want.Camera.Cues
+		}
+		gotCues := got.CameraCues
+		if got.Camera != nil && len(got.Camera.Cues) > 0 {
+			gotCues = got.Camera.Cues
+		}
+		if canonicalCuesJSON(gotCues) != canonicalCuesJSON(wantCues) {
 			return false
 		}
 		name := filepath.Base(strings.TrimSpace(got.File))

@@ -261,6 +261,7 @@ func (s *ClipSynthesizer) Synthesize(moments []Moment, tl *MatchTimeline) []Clip
 		clips = append(clips, Clip{
 			Type:      cand.typ,
 			Label:     cand.label,
+			LabelCN:   sceneLabelCNFor(cand.typ, cand.label, s.scenes),
 			StartTick: startTick,
 			EndTick:   endTick,
 			StartSec:  startSec,

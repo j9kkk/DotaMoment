@@ -798,6 +798,7 @@ func BuildClips(events []Event, tickRate float64, gameStartTick uint32) []Clip {
 			clip: Clip{
 				Type:      iv.event.Type,
 				Label:     iv.event.label(),
+				LabelCN:   sceneLabelCNFor(iv.event.Type, iv.event.label(), nil),
 				StartTick: startTick,
 				EndTick:   endTick,
 				// 由 tick 反算秒，保证 start_tick/start_sec 精确对应。
@@ -895,9 +896,22 @@ func BuildCustomClips(inputs []CustomClipInput, tickRate float64, gameStartTick 
 		if endTick <= startTick {
 			endTick = startTick + 1
 		}
+		labelCN := strings.TrimSpace(in.LabelCN)
+		if labelCN == "" {
+			if typ != "" && typ != TypeCustom {
+				cn := ClipLabelCN(typ)
+				if cn != typ {
+					labelCN = cn
+				}
+			}
+			if labelCN == "" {
+				labelCN = ClipLabelCN(label)
+			}
+		}
 		clips = append(clips, Clip{
 			Type:      typ,
 			Label:     label,
+			LabelCN:   labelCN,
 			Summary:   strings.TrimSpace(in.Summary),
 			StartTick: startTick,
 			EndTick:   endTick,

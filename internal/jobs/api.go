@@ -256,6 +256,13 @@ func (s *Server) etaCalc() *ETACalculator {
 	if s.ETA == nil && s.Store != nil {
 		s.ETA = NewETACalculator(s.Store)
 	}
+	if s.ETA != nil {
+		dir := s.TemplatesDir
+		if dir == "" {
+			dir = TemplatesDirFromEnv()
+		}
+		s.ETA.SetTemplatesDir(dir)
+	}
 	return s.ETA
 }
 
@@ -952,6 +959,7 @@ type createJobReq struct {
 	Quality     string          `json:"quality"`
 	BGM         string          `json:"bgm"`
 	Watermark   *bool           `json:"watermark"`
+	ShowCallout *bool           `json:"show_callout"`
 	CustomTag   string          `json:"custom_tag"`
 	CustomClips []CustomClipReq `json:"custom_clips"`
 	ClipSource  string          `json:"clip_source"`
@@ -979,6 +987,7 @@ func (s *Server) handleCreateJob(w http.ResponseWriter, r *http.Request) {
 		Quality:     req.Quality,
 		BGM:         req.BGM,
 		Watermark:   req.Watermark,
+		ShowCallout: req.ShowCallout,
 		CustomTag:   req.CustomTag,
 		CustomClips: req.CustomClips,
 		ClipSource:  req.ClipSource,
@@ -2836,13 +2845,30 @@ func (s *Server) buildCreatorJobSnapshot(r *http.Request, job *Job, isShareVisit
 		if len(h.Clips) > 0 {
 			snap.Clips = make([]creator.ClipSnapshot, 0, len(h.Clips))
 			for _, c := range h.Clips {
+				var kes []creator.KeyEventSnapshot
+				if len(c.KeyEvents) > 0 {
+					kes = make([]creator.KeyEventSnapshot, 0, len(c.KeyEvents))
+					for _, ke := range c.KeyEvents {
+						kes = append(kes, creator.KeyEventSnapshot{
+							Sec:    ke.Sec,
+							Type:   ke.Type,
+							Target: ke.Target,
+							Role:   ke.Role,
+							Detail: ke.Detail,
+							Desc:   ke.Desc,
+						})
+					}
+				}
 				snap.Clips = append(snap.Clips, creator.ClipSnapshot{
-					ID:       c.ID,
-					Type:     c.Type,
-					Label:    c.Label,
-					StartSec: c.StartSec,
-					EndSec:   c.EndSec,
-					Score:    c.Score,
+					ID:        c.ID,
+					Type:      c.Type,
+					Label:     c.Label,
+					LabelCN:   c.LabelCN,
+					Summary:   c.Summary,
+					StartSec:  c.StartSec,
+					EndSec:    c.EndSec,
+					Score:     c.Score,
+					KeyEvents: kes,
 				})
 			}
 		}

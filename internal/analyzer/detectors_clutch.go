@@ -564,3 +564,405 @@ func (ClutchSaveDetector) Detect(tl *MatchTimeline) []Moment {
 	}
 	return out
 }
+
+// channeledUltTokens 覆盖高价值敌方持续施法大招/标志性吟唱技能关键字（用于极限断大判定）。
+var channeledUltTokens = []string{
+	"black_hole",
+	"freezing_field",
+	"death_ward",
+	"fiends_grip",
+	"epicenter",
+	"illuminate",
+	"dismember",
+	"shackles",
+	"upheaval",
+	"life_drain",
+	"pulverize",
+	"sharpshooter",
+	"mortimer_kisses",
+	"tame_the_beasts",
+	"rearm",
+}
+
+func isChanneledUltimateAbility(name string) bool {
+	if name == "" {
+		return false
+	}
+	lower := strings.ToLower(strings.TrimSpace(name))
+	for _, tok := range channeledUltTokens {
+		if strings.Contains(lower, tok) {
+			return true
+		}
+	}
+	return knownUltimateAbilities[lower]
+}
+
+func isTeleportAbility(name string) bool {
+	if name == "" {
+		return false
+	}
+	lower := strings.ToLower(strings.TrimSpace(name))
+	return strings.Contains(lower, "tpscroll") ||
+		strings.Contains(lower, "travel_boots") ||
+		strings.Contains(lower, "teleport")
+}
+
+// ClutchInterruptDetector 识别极限断大与断 TP 击杀：
+//   - 打断敌方持续施法大招（黑洞、极寒领域、死亡守卫、魔爪、地震、冲击波等）直接产出高光（BaseScore=58）；
+//   - 打断敌方 TP（回城卷轴/飞鞋/先知/TK 传送）且在 6 秒内击杀该敌人同样产出高光。
+type ClutchInterruptDetector struct{}
+
+func (ClutchInterruptDetector) ID() string { return TypeClutchInterrupt }
+
+func (ClutchInterruptDetector) Meta() SceneMeta {
+	m, _ := LookupScene(TypeClutchInterrupt)
+	return m
+}
+
+func (ClutchInterruptDetector) Detect(tl *MatchTimeline) []Moment {
+	const (
+		interruptDedupGap  = 6.0
+		tpKillFollowWindow = 6.0
+	)
+
+	if tl == nil || tl.Target == nil || len(tl.Interrupts) == 0 {
+		return nil
+	}
+	meta := ClutchInterruptDetector{}.Meta()
+	targetNPC := tl.TargetNPC()
+
+	type interruptCand struct {
+		sec         float64
+		endSec      float64
+		enemy       string
+		ability     string
+		isTP        bool
+		killed      bool
+		targetKills int
+		score       int
+		tags        []string
+	}
+	var cands []interruptCand
+
+	for _, ir := range tl.Interrupts {
+		if ir.Interrupter != targetNPC || ir.Target == "" || ir.Target == targetNPC {
+			continue
+		}
+		if len(tl.Players) > 0 && !tl.IsEnemy(ir.Target) {
+			continue
+		}
+
+		// 解析被打断的技能名：优先取 InterruptRecord.Ability；若为空或非持续施法技能，则回查受害者前 5s 施法记录。
+		ab := strings.TrimSpace(ir.Ability)
+		isUlt := isChanneledUltimateAbility(ab)
+		isTP := isTeleportAbility(ab)
+		if !isUlt && !isTP {
+			recent := tl.CastsBy(ir.Target, ir.Sec-5.0, ir.Sec+0.05)
+			for i := len(recent) - 1; i >= 0; i-- {
+				if isChanneledUltimateAbility(recent[i].Ability) {
+					ab = recent[i].Ability
+					isUlt = true
+					break
+				}
+				if isTeleportAbility(recent[i].Ability) {
+					ab = recent[i].Ability
+					isTP = true
+					break
+				}
+			}
+		}
+		if !isUlt && !isTP {
+			continue
+		}
+
+		// 检查被打断的敌人在 6s 内是否阵亡（主角击杀或参与）。
+		killSec := 0.0
+		killed := false
+		targetKills := 0
+		for _, k := range tl.Kills {
+			if k.Target != ir.Target || k.Sec < ir.Sec-0.05 || k.Sec > ir.Sec+tpKillFollowWindow {
+				continue
+			}
+			killed = true
+			killSec = k.Sec
+			if k.Attacker == targetNPC {
+				targetKills++
+			}
+			break
+		}
+		if !killed {
+			for _, d := range tl.Deaths {
+				if d.WillReincarnate || d.Victim != ir.Target || d.Sec < ir.Sec-0.05 || d.Sec > ir.Sec+tpKillFollowWindow {
+					continue
+				}
+				killed = true
+				killSec = d.Sec
+				if d.TargetKilled || d.Attacker == targetNPC {
+					targetKills++
+				}
+				break
+			}
+		}
+		if !killed {
+			for _, ed := range tl.EnemyDeaths {
+				if ed.Victim != ir.Target || ed.Sec < ir.Sec-0.05 || ed.Sec > ir.Sec+tpKillFollowWindow {
+					continue
+				}
+				killed = true
+				killSec = ed.Sec
+				if ed.TargetKilled {
+					targetKills++
+				}
+				break
+			}
+		}
+
+		if isTP && !killed {
+			continue
+		}
+
+		endSec := ir.Sec
+		if killed && killSec > endSec {
+			endSec = killSec
+		}
+		score := meta.BaseScore
+		tags := []string{TypeClutchInterrupt}
+		if isUlt {
+			tags = append(tags, "ult_interrupt")
+			if killed {
+				score += 4
+			}
+		} else {
+			tags = append(tags, "tp_interrupt")
+			if targetKills > 0 {
+				score += 2
+			}
+		}
+
+		cands = append(cands, interruptCand{
+			sec:         ir.Sec,
+			endSec:      endSec,
+			enemy:       ir.Target,
+			ability:     ab,
+			isTP:        isTP && !isUlt,
+			killed:      killed,
+			targetKills: targetKills,
+			score:       score,
+			tags:        tags,
+		})
+	}
+
+	if len(cands) == 0 {
+		return nil
+	}
+	sort.SliceStable(cands, func(i, j int) bool { return cands[i].sec < cands[j].sec })
+
+	var deduped []interruptCand
+	for _, c := range cands {
+		dup := false
+		for _, prev := range deduped {
+			if prev.enemy == c.enemy && math.Abs(prev.sec-c.sec) <= interruptDedupGap {
+				dup = true
+				break
+			}
+		}
+		if !dup {
+			deduped = append(deduped, c)
+		}
+	}
+
+	out := make([]Moment, 0, len(deduped))
+	for _, c := range deduped {
+		slot := tl.SlotOfNPC(c.enemy)
+		kes := []KeyEvent{
+			{
+				Sec:        round2(c.sec),
+				Type:       "interrupt",
+				Target:     c.enemy,
+				Role:       KeyEventRoleClimax,
+				Weight:     7.0,
+				Detail:     c.ability,
+				TargetSlot: slot,
+			},
+		}
+		out = append(out, Moment{
+			Type:           TypeClutchInterrupt,
+			StartSec:       c.sec,
+			EndSec:         c.endSec,
+			Score:          c.score,
+			Priority:       meta.Priority,
+			Category:       meta.Category,
+			PreExpandSec:   meta.PreExpandSec,
+			PostExpandSec:  meta.PostExpandSec,
+			MaxDurationSec: meta.MaxDurationSec,
+			TargetKills:    c.targetKills,
+			Tags:           c.tags,
+			KeyEvents:      kes,
+			Reasons:        []string{fmt.Sprintf("clutch_interrupt (%s -> %s, killed=%v)", c.ability, c.enemy, c.killed)},
+		})
+	}
+	return out
+}
+
+// TPCountergankDetector 识别千里支援反打：
+// 主角传送落地后 10 秒内完成 >=1 次直接击杀，或救下队友且同时伴随敌方阵亡。
+type TPCountergankDetector struct{}
+
+func (TPCountergankDetector) ID() string { return TypeTPCountergank }
+
+func (TPCountergankDetector) Meta() SceneMeta {
+	m, _ := LookupScene(TypeTPCountergank)
+	return m
+}
+
+func (TPCountergankDetector) Detect(tl *MatchTimeline) []Moment {
+	const (
+		tpWindowSec = 10.0
+		tpDedupGap  = 10.0
+	)
+
+	if tl == nil || tl.Target == nil || len(tl.Teleports) == 0 {
+		return nil
+	}
+	meta := TPCountergankDetector{}.Meta()
+	targetNPC := tl.TargetNPC()
+
+	var out []Moment
+	lastAcceptedTP := -1e9
+	for _, tp := range tl.Teleports {
+		if tp.Hero != targetNPC {
+			continue
+		}
+		if tp.Sec-lastAcceptedTP <= tpDedupGap {
+			continue
+		}
+		winEnd := tp.Sec + tpWindowSec
+
+		// 1. 统计落地后 10s 内主角直接击杀。
+		kills := 0
+		latestAction := tp.Sec
+		for _, k := range tl.Kills {
+			if k.Attacker == targetNPC && k.Sec >= tp.Sec-0.05 && k.Sec <= winEnd {
+				kills++
+				if k.Sec > latestAction {
+					latestAction = k.Sec
+				}
+			}
+		}
+
+		// 2. 检测落地后 10s 内是否救下队友（原生 HeroSaves / IsHealSave / 救人技能/Modifier）。
+		savedAlly := ""
+		saveSec := 0.0
+		saveAbility := ""
+		for _, hs := range tl.HeroSaves {
+			if hs.Saver == targetNPC && hs.Target != "" && hs.Target != targetNPC && tl.IsAlly(hs.Target) &&
+				hs.Sec >= tp.Sec-0.05 && hs.Sec <= winEnd && tl.SurvivedAfter(hs.Target, hs.Sec, clutchSaveSurviveWindow) {
+				savedAlly = hs.Target
+				saveSec = hs.Sec
+				saveAbility = hs.Ability
+				break
+			}
+		}
+		if savedAlly == "" {
+			for _, h := range tl.Heals {
+				if h.Attacker == targetNPC && h.Target != "" && h.Target != targetNPC && tl.IsAlly(h.Target) &&
+					h.IsHealSave && h.Sec >= tp.Sec-0.05 && h.Sec <= winEnd && tl.SurvivedAfter(h.Target, h.Sec, clutchSaveSurviveWindow) {
+					savedAlly = h.Target
+					saveSec = h.Sec
+					saveAbility = h.Inflictor
+					break
+				}
+			}
+		}
+		if savedAlly == "" {
+			for _, c := range tl.CastsBy(targetNPC, tp.Sec-0.05, winEnd) {
+				if c.Target != "" && c.Target != targetNPC && tl.IsAlly(c.Target) &&
+					isSaveAbilityOrModifier(c.Ability) && tl.SurvivedAfter(c.Target, c.Sec, clutchSaveSurviveWindow) {
+					savedAlly = c.Target
+					saveSec = c.Sec
+					saveAbility = c.Ability
+					break
+				}
+			}
+		}
+
+		// 3. 检测落地后 10s 内是否有敌方阵亡（含队友反杀）。
+		enemyDied := kills > 0
+		if !enemyDied {
+			for _, ed := range tl.EnemyDeaths {
+				if ed.Sec >= tp.Sec-0.05 && ed.Sec <= winEnd {
+					enemyDied = true
+					if ed.Sec > latestAction {
+						latestAction = ed.Sec
+					}
+				}
+			}
+		}
+		if !enemyDied {
+			for _, d := range tl.Deaths {
+				if !d.WillReincarnate && tl.IsEnemy(d.Victim) && d.Sec >= tp.Sec-0.05 && d.Sec <= winEnd {
+					enemyDied = true
+					if d.Sec > latestAction {
+						latestAction = d.Sec
+					}
+				}
+			}
+		}
+
+		if kills == 0 && !(savedAlly != "" && enemyDied) {
+			continue
+		}
+		if saveSec > latestAction {
+			latestAction = saveSec
+		}
+
+		score := meta.BaseScore
+		tags := []string{TypeTPCountergank}
+		if kills >= 2 {
+			score += 4
+		}
+		if savedAlly != "" {
+			score += 3
+			tags = append(tags, "tp_save")
+		}
+
+		kes := []KeyEvent{
+			{
+				Sec:    round2(tp.Sec),
+				Type:   "tp_arrival",
+				Role:   KeyEventRoleSetup,
+				Weight: 4.0,
+				Detail: "item_tpscroll",
+			},
+		}
+		if savedAlly != "" {
+			kes = append(kes, KeyEvent{
+				Sec:        round2(saveSec),
+				Type:       "save",
+				Target:     savedAlly,
+				Role:       KeyEventRoleClimax,
+				Weight:     6.0,
+				Detail:     saveAbility,
+				TargetSlot: tl.SlotOfNPC(savedAlly),
+			})
+		}
+
+		out = append(out, Moment{
+			Type:           TypeTPCountergank,
+			StartSec:       tp.Sec,
+			EndSec:         latestAction,
+			Score:          score,
+			Priority:       meta.Priority,
+			Category:       meta.Category,
+			PreExpandSec:   meta.PreExpandSec,
+			PostExpandSec:  meta.PostExpandSec,
+			MaxDurationSec: meta.MaxDurationSec,
+			TargetKills:    kills,
+			Tags:           tags,
+			KeyEvents:      kes,
+			Reasons:        []string{fmt.Sprintf("tp_countergank (kills=%d, saved=%s)", kills, savedAlly)},
+		})
+		lastAcceptedTP = tp.Sec
+	}
+	return out
+}

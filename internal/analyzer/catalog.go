@@ -6,21 +6,25 @@ import (
 	"sync"
 )
 
-// Phase 2 新增高光类型与标签常量（与 Python / Frontend 冻结契约一致）。
+// Phase 2 & Stage B 新增高光类型与标签常量（与 Python / Frontend 冻结契约一致）。
 const (
-	TypeSkillshotKill = "skillshot_kill"
-	TypeBigUltimate   = "big_ultimate"
-	TypeClutchSave    = "clutch_save"
-	TypeSoloOutplay   = "solo_outplay"
-	TypeBurstDelete   = "burst_delete"
-	TypeSkirmish      = "skirmish"
+	TypeSkillshotKill   = "skillshot_kill"
+	TypeBigUltimate     = "big_ultimate"
+	TypeClutchSave      = "clutch_save"
+	TypeSoloOutplay     = "solo_outplay"
+	TypeBurstDelete     = "burst_delete"
+	TypeSkirmish        = "skirmish"
+	TypeClutchInterrupt = "clutch_interrupt"
+	TypeTPCountergank   = "tp_countergank"
 
-	LabelSkillshotKill = "SKILLSHOT KILL"
-	LabelBigUltimate   = "BIG ULTIMATE"
-	LabelClutchSave    = "CLUTCH SAVE"
-	LabelSoloOutplay   = "SOLO OUTPLAY"
-	LabelBurstDelete   = "BURST DELETE"
-	LabelSkirmish      = "SKIRMISH"
+	LabelSkillshotKill   = "SKILLSHOT KILL"
+	LabelBigUltimate     = "BIG ULTIMATE"
+	LabelClutchSave      = "CLUTCH SAVE"
+	LabelSoloOutplay     = "SOLO OUTPLAY"
+	LabelBurstDelete     = "BURST DELETE"
+	LabelSkirmish        = "SKIRMISH"
+	LabelClutchInterrupt = "CLUTCH INTERRUPT"
+	LabelTPCountergank   = "TP COUNTERGANK"
 )
 
 var (
@@ -152,6 +156,28 @@ var builtinScenes = []SceneMeta{
 		Priority:       6,
 		PreExpandSec:   6.0,
 		PostExpandSec:  6.0,
+		MaxDurationSec: 24.0,
+	},
+	{
+		Type:           TypeClutchInterrupt,
+		Label:          LabelClutchInterrupt,
+		LabelCN:        "极限断大",
+		Category:       CategoryPrimary,
+		BaseScore:      58,
+		Priority:       6,
+		PreExpandSec:   5.5,
+		PostExpandSec:  4.5,
+		MaxDurationSec: 20.0,
+	},
+	{
+		Type:           TypeTPCountergank,
+		Label:          LabelTPCountergank,
+		LabelCN:        "千里支援",
+		Category:       CategoryPrimary,
+		BaseScore:      56,
+		Priority:       6,
+		PreExpandSec:   5.0,
+		PostExpandSec:  5.0,
 		MaxDurationSec: 24.0,
 	},
 	{
@@ -335,4 +361,26 @@ func sceneLabelFor(sceneType string, extra map[string]SceneMeta) string {
 		return m.Label
 	}
 	return sceneType
+}
+
+// sceneLabelCNFor 返回场景对应的中文短标题（唯一真相源），优先读取注册目录的 LabelCN，回退 ClipLabelCN。
+func sceneLabelCNFor(sceneType, label string, extra map[string]SceneMeta) string {
+	if extra != nil {
+		if m, ok := extra[sceneType]; ok && m.LabelCN != "" {
+			return m.LabelCN
+		}
+	}
+	if m, ok := LookupScene(sceneType); ok && m.LabelCN != "" {
+		return m.LabelCN
+	}
+	if t := strings.TrimSpace(sceneType); t != "" {
+		cn := ClipLabelCN(t)
+		if cn != t {
+			return cn
+		}
+	}
+	if l := strings.TrimSpace(label); l != "" {
+		return ClipLabelCN(l)
+	}
+	return ClipLabelCN(sceneType)
 }

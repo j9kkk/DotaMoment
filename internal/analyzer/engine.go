@@ -364,10 +364,12 @@ func DefaultRegistry() *Registry {
 	reg.RegisterDetector(GodlikeDetector{})
 	reg.RegisterDetector(SoloKillDetector{})
 
-	// Clutch detectors (3 scene types: clutch_kill, buyback_turnaround, clutch_save)
+	// Clutch detectors (5 scene types: clutch_kill, buyback_turnaround, clutch_save, clutch_interrupt, tp_countergank)
 	reg.RegisterDetector(ClutchKillDetector{})
 	reg.RegisterDetector(BuybackTurnaroundDetector{})
 	reg.RegisterDetector(ClutchSaveDetector{})
+	reg.RegisterDetector(ClutchInterruptDetector{})
+	reg.RegisterDetector(TPCountergankDetector{})
 
 	// Objective detectors (2 scene types: aegis_snatch, roshan_wipe)
 	reg.RegisterDetector(AegisSnatchDetector{})
@@ -384,6 +386,7 @@ func DefaultRegistry() *Registry {
 	reg.RegisterEnricher(SkillshotEnricher{})
 	reg.RegisterEnricher(ClutchEnricher{})
 	reg.RegisterEnricher(BurstEnricher{})
+	reg.RegisterEnricher(CounterplayEnricher{})
 	reg.RegisterEnricher(CombatBoundaryEnricher{})
 
 	return reg

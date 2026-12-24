@@ -3,6 +3,7 @@ package analyzer
 import (
 	"fmt"
 	"math"
+	"strings"
 )
 
 // SkillshotEnricher 为其他场景（如 double_kill / teamfight）中夹带的预判狙杀/盲杀/远距击杀
@@ -213,4 +214,157 @@ func momentBounds(m *Moment) (float64, float64) {
 		return m.StartSec, m.EndSec
 	}
 	return m.EndSec, m.StartSec
+}
+
+// highImpactCounterplayTokens 覆盖被莲花/林肯/敌法反制盾抵挡/弹反时极具观赏性的致死或强控技能关键字。
+var highImpactCounterplayTokens = []string{
+	"laguna_blade",
+	"finger_of_death",
+	"reapers_scythe",
+	"doom",
+	"duel",
+	"fiends_grip",
+	"flaming_lasso",
+	"primal_roar",
+	"dismember",
+	"sunder",
+	"mana_void",
+	"culling_blade",
+	"assassinate",
+	"rupture",
+	"demonic_purge",
+	"soul_chain",
+	"hex",
+	"voodoo",
+	"sheepstick",
+	"abyssal_blade",
+	"bloodthorn",
+	"orchid",
+	"nullifier",
+	"dagon",
+	"ethereal_blade",
+	"shackles",
+	"impale",
+	"storm_bolt",
+	"magic_missile",
+	"hellfire_blast",
+	"chaos_bolt",
+	"telekinesis",
+	"nether_swap",
+	"glimpse",
+	"x_marks_the_spot",
+	"track",
+	"amplify_damage",
+	"shallow_grave",
+	"eul",
+	"cyclone",
+	"wind_waker",
+	"rod_of_atos",
+	"frostbite",
+	"cold_snap",
+	"astral_imprisonment",
+	"disruption",
+	"fireblast",
+	"adaptive_strike",
+	"nether_strike",
+}
+
+func isHighImpactAbsorbedSpell(ability string) bool {
+	ab := strings.ToLower(strings.TrimSpace(ability))
+	if ab == "" {
+		return false
+	}
+	if knownUltimateAbilities[ab] {
+		return true
+	}
+	for _, tok := range highImpactCounterplayTokens {
+		if strings.Contains(ab, tok) {
+			return true
+		}
+	}
+	return false
+}
+
+func isHighgroundBuilding(building string) bool {
+	b := strings.ToLower(strings.TrimSpace(building))
+	if b == "" {
+		return false
+	}
+	for _, tok := range []string{"tower3", "tower4", "rax", "barracks", "fort", "throne", "ancient"} {
+		if strings.Contains(b, tok) {
+			return true
+		}
+	}
+	return false
+}
+
+// CounterplayEnricher 消费 MatchTimeline.SpellAbsorbs（兼容 SpellDodges）与 BuildingKills：
+//   - 莲花/林肯/敌法反制盾在片段区间内挡下/弹反敌方致死或强控技能 -> 附加 "spell_reflect" 标签、+8 分与 KeyEvent；
+//   - 片段区间前后 15s 内伴随高地三塔/四塔/兵营/基地摧毁 -> 附加 "highground_fight" 标签与 +6 分。
+type CounterplayEnricher struct{}
+
+func (CounterplayEnricher) ID() string { return "counterplay_enricher" }
+
+func (CounterplayEnricher) Enrich(tl *MatchTimeline, m *Moment) {
+	if tl == nil || tl.Target == nil || m == nil {
+		return
+	}
+	lo, hi := momentBounds(m)
+	targetNPC := tl.TargetNPC()
+
+	// 1. 技能弹反/吸收（优先消费 tl.SpellAbsorbs，兼顾仅填充 tl.SpellDodges 的调用方）。
+	checkAbsorb := func(records []SpellDodgeRecord) *SpellDodgeRecord {
+		for i := range records {
+			sd := records[i]
+			if sd.Evader != targetNPC || sd.Sec < lo-3.0 || sd.Sec > hi+1.0 {
+				continue
+			}
+			if sd.Attacker == targetNPC {
+				continue
+			}
+			if sd.Attacker != "" && len(tl.Players) > 0 && !tl.IsEnemy(sd.Attacker) {
+				continue
+			}
+			if !isHighImpactAbsorbedSpell(sd.Ability) {
+				continue
+			}
+			return &sd
+		}
+		return nil
+	}
+
+	hit := checkAbsorb(tl.SpellAbsorbs)
+	if hit == nil {
+		hit = checkAbsorb(tl.SpellDodges)
+	}
+	if hit != nil && !clipHasTag(m.Tags, "spell_reflect") {
+		m.Tags = dedupStrings(append(m.Tags, "spell_reflect"))
+		m.Score += 8
+		m.KeyEvents = mergeKeyEvents(m.KeyEvents, []KeyEvent{{
+			Sec:        round2(hit.Sec),
+			Type:       "spell_reflect",
+			Target:     hit.Attacker,
+			Role:       KeyEventRoleSetup,
+			Weight:     4.0,
+			Detail:     hit.Ability,
+			TargetSlot: tl.SlotOfNPC(hit.Attacker),
+		}})
+		m.Reasons = dedupStrings(append(m.Reasons, fmt.Sprintf("spell_reflect(%s)", hit.Ability)))
+	}
+
+	// 2. 高地决战加权（片段前后 15s 内有高地塔/兵营/遗迹摧毁）。
+	if len(tl.BuildingKills) > 0 && !clipHasTag(m.Tags, "highground_fight") {
+		for _, bk := range tl.BuildingKills {
+			if bk.Sec < lo-15.0 || bk.Sec > hi+15.0 {
+				continue
+			}
+			if !isHighgroundBuilding(bk.Building) {
+				continue
+			}
+			m.Tags = dedupStrings(append(m.Tags, "highground_fight"))
+			m.Score += 6
+			m.Reasons = dedupStrings(append(m.Reasons, fmt.Sprintf("highground_fight(%s)", bk.Building)))
+			break
+		}
+	}
 }

@@ -761,3 +761,187 @@ func readZipEntry(t *testing.T, f *zip.File) []byte {
 	}
 	return data
 }
+
+func TestCopywriterDelegatesToAnalyzerSSOT(t *testing.T) {
+	if got := ClipLabelCN("clutch_interrupt"); got != "极限断大" {
+		t.Fatalf("ClipLabelCN(clutch_interrupt) = %q, want 极限断大", got)
+	}
+	if got := ClipLabelCN("TP COUNTERGANK"); got != "千里支援" {
+		t.Fatalf("ClipLabelCN(TP COUNTERGANK) = %q, want 千里支援", got)
+	}
+	// ClipSnapshot.LabelCN 优先于 Type/Label 查表。
+	if got := resolveClipLabelCN(ClipSnapshot{Type: "custom", Label: "CUSTOM", LabelCN: "高地极限断大"}); got != "高地极限断大" {
+		t.Fatalf("resolveClipLabelCN should prefer explicit LabelCN, got %q", got)
+	}
+}
+
+func TestPresetStoreShowCalloutPersistenceAndMigration(t *testing.T) {
+	db := openCreatorTestDB(t)
+	// 模拟无 show_callout 列的旧表，验证幂等增量迁移。
+	const oldSchema = `
+CREATE TABLE creator_presets (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    name TEXT NOT NULL,
+    template_ids_json TEXT NOT NULL,
+    quality TEXT NOT NULL DEFAULT 'social',
+    bgm TEXT NOT NULL DEFAULT '',
+    watermark INTEGER,
+    custom_tag TEXT NOT NULL DEFAULT '',
+    is_default INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+);`
+	if _, err := db.Exec(oldSchema); err != nil {
+		t.Fatalf("create legacy table: %v", err)
+	}
+
+	store, err := NewPresetStore(db)
+	if err != nil {
+		t.Fatalf("NewPresetStore migrate legacy: %v", err)
+	}
+
+	pFalse, err := store.Create("u_sc", CreatePresetInput{
+		Name:        "无解说条预设",
+		TemplateIDs: []string{"cinema-combat-16x9"},
+		ShowCallout: boolPtr(false),
+	})
+	if err != nil {
+		t.Fatalf("create preset show_callout=false: %v", err)
+	}
+	if pFalse.ShowCallout == nil || *pFalse.ShowCallout {
+		t.Fatalf("expected show_callout=false, got %+v", pFalse)
+	}
+
+	pNil, err := store.Create("u_sc", CreatePresetInput{
+		Name:        "跟随模板预设",
+		TemplateIDs: []string{"pro-cast-16x9"},
+	})
+	if err != nil {
+		t.Fatalf("create preset show_callout=nil: %v", err)
+	}
+	if pNil.ShowCallout != nil {
+		t.Fatalf("expected show_callout=nil, got %+v", pNil)
+	}
+
+	loaded, err := store.Get(pFalse.PresetID)
+	if err != nil {
+		t.Fatalf("get preset: %v", err)
+	}
+	if loaded.ShowCallout == nil || *loaded.ShowCallout {
+		t.Fatalf("reloaded preset lost show_callout=false: %+v", loaded)
+	}
+}
+
+func TestJianyingDraftCommentaryTrackAndKeyEventMarkers(t *testing.T) {
+	job := &JobSnapshot{
+		JobID:      "job_ws5_01",
+		UserID:     "u_creator",
+		MatchID:    9100001,
+		Steam32ID:  12345,
+		TemplateID: "pro-cast-16x9",
+		Aspect:     "16:9",
+		Width:      1920,
+		Height:     1080,
+		FPS:        60,
+		Status:     "done",
+		HeroCN:     "拉比克",
+		Kills:      8,
+		Deaths:     2,
+		Assists:    20,
+		Clips: []ClipSnapshot{
+			{
+				ID:       "clip-1",
+				Type:     "clutch_interrupt",
+				Label:    "CLUTCH INTERRUPT",
+				LabelCN:  "极限断大",
+				Summary:  "极限打断谜团黑洞，反杀斧王",
+				StartSec: 600,
+				EndSec:   612,
+				Score:    62,
+				KeyEvents: []KeyEventSnapshot{
+					{Sec: 604.2, Type: "interrupt", Target: "npc_dota_hero_enigma", Role: "climax", Detail: "enigma_black_hole", Desc: "打断 谜团 黑洞"},
+					{Sec: 607.5, Type: "kill", Target: "npc_dota_hero_axe", Role: "climax"},
+				},
+			},
+			{
+				ID:       "clip-2",
+				Type:     "tp_countergank",
+				Label:    "TP COUNTERGANK",
+				LabelCN:  "千里支援",
+				Summary:  "千里传送支援落地反打，击杀莉娜",
+				StartSec: 900,
+				EndSec:   910,
+				Score:    56,
+				KeyEvents: []KeyEventSnapshot{
+					{Sec: 903.0, Type: "tp_arrival", Role: "setup", Detail: "item_tpscroll"},
+				},
+			},
+		},
+	}
+
+	var buf bytes.Buffer
+	fixedNow := time.Date(2026, 12, 24, 9, 0, 0, 0, time.UTC)
+	if err := WriteJianyingDraftZip(&buf, job, false, nil, "meta", fixedNow); err != nil {
+		t.Fatalf("WriteJianyingDraftZip: %v", err)
+	}
+
+	zr, err := zip.NewReader(bytes.NewReader(buf.Bytes()), int64(buf.Len()))
+	if err != nil {
+		t.Fatalf("open zip: %v", err)
+	}
+	var contentBytes []byte
+	for _, f := range zr.File {
+		if strings.HasSuffix(f.Name, "/draft_content.json") {
+			contentBytes = readZipEntry(t, f)
+		}
+	}
+	if len(contentBytes) == 0 {
+		t.Fatal("missing draft_content.json")
+	}
+
+	var content jianyingDraftContent
+	if err := json.Unmarshal(contentBytes, &content); err != nil {
+		t.Fatalf("unmarshal draft_content.json: %v", err)
+	}
+
+	// 应有 4 条轨道：video + highlights text + commentary text (战况解说轨) + audio
+	if len(content.Tracks) != 4 {
+		t.Fatalf("expected 4 tracks with commentary track, got %d: %+v", len(content.Tracks), content.Tracks)
+	}
+	commTrack := content.Tracks[2]
+	if commTrack.ID != "track-text-commentary" || commTrack.Type != "text" || commTrack.Name != "战况解说轨" || len(commTrack.Segments) != 2 {
+		t.Fatalf("unexpected commentary track: %+v", commTrack)
+	}
+	if commTrack.Segments[0].TargetTimeRange.Start != 400_000 || commTrack.Segments[0].TargetTimeRange.Duration != 3_500_000 {
+		t.Fatalf("unexpected commentary seg[0] timing: %+v", commTrack.Segments[0])
+	}
+	if commTrack.Segments[1].TargetTimeRange.Start != 12_400_000 {
+		t.Fatalf("unexpected commentary seg[1] start (clip1=12s + 0.4s delay): %+v", commTrack.Segments[1])
+	}
+
+	// 文本素材中应含 lower_third 战况解说摘要
+	foundSummaryMat := false
+	for _, tm := range content.Materials.Texts {
+		if tm.ID == "sub-mat-01" && strings.Contains(tm.Content, "极限打断谜团黑洞，反杀斧王") && strings.Contains(tm.Content, "lower_third") {
+			foundSummaryMat = true
+		}
+	}
+	if !foundSummaryMat {
+		t.Fatalf("expected lower_third commentary text material sub-mat-01, got %+v", content.Materials.Texts)
+	}
+
+	// 验证微秒级 key_events 标记（clip1: 4.2s->4200000us, 7.5s->7500000us; clip2: 12s+3s->15000000us）
+	if len(content.KeyEvents) != 3 {
+		t.Fatalf("expected 3 key_event markers, got %+v", content.KeyEvents)
+	}
+	if content.KeyEvents[0].TimeUS != 4_200_000 || content.KeyEvents[0].Description != "打断 谜团 黑洞" {
+		t.Fatalf("unexpected key_event[0]: %+v", content.KeyEvents[0])
+	}
+	if content.KeyEvents[1].TimeUS != 7_500_000 || content.KeyEvents[1].Description != "击杀 斧王" {
+		t.Fatalf("unexpected key_event[1] fallback desc: %+v", content.KeyEvents[1])
+	}
+	if content.KeyEvents[2].ClipID != "clip-2" || content.KeyEvents[2].ClipOffsetUS != 3_000_000 || content.KeyEvents[2].TimeUS != 15_000_000 || content.KeyEvents[2].Description != "传送支援落地" {
+		t.Fatalf("unexpected key_event[2]: %+v", content.KeyEvents[2])
+	}
+}

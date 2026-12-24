@@ -5,47 +5,19 @@ import (
 	"math"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/j9kkk/dotamoment/internal/analyzer"
 )
 
-// clipLabelCNMap 对齐四端统一中文高光映射（覆盖全部 18 类高光与常见别名）。
-var clipLabelCNMap = map[string]string{
-	"RAMPAGE":            "五杀暴走",
-	"ULTRA KILL":         "四杀狂飙",
-	"TRIPLE KILL":        "三杀收割",
-	"DOUBLE KILL":        "双杀斩获",
-	"AEGIS SNATCH":       "极限抢盾",
-	"GODLIKE":            "超越神杀",
-	"TEAMFIGHT":          "高能团战",
-	"HERO KILL":          "精准单杀",
-	"SOLO KILL":          "精准单杀",
-	"BUYBACK TURNAROUND": "买活反杀",
-	"ROSHAN WIPE":        "肉山团灭",
-	"CLUTCH KILL":        "残血反杀",
-	"SKILLSHOT KILL":     "预判狙杀",
-	"BIG ULTIMATE":       "完美团控",
-	"CLUTCH SAVE":        "极限救人",
-	"SOLO OUTPLAY":       "以少打多",
-	"BURST DELETE":       "瞬间秒杀",
-	"SKIRMISH":           "连续收割",
-	"CUSTOM":             "自定义高光",
-	"CUSTOM CLIP":        "自定义高光",
-	"HIGHLIGHT":          "天秀高光",
-}
-
-// ClipLabelCN 将高光类型（如 buyback_turnaround）或英文标签（如 BUYBACK TURNAROUND）映射为中文短标题。
+// ClipLabelCN 委托给 analyzer.ClipLabelCN（全局唯一真相源），将高光类型或英文标签映射为中文短标题。
 func ClipLabelCN(clipTypeOrLabel string) string {
-	raw := strings.TrimSpace(clipTypeOrLabel)
-	if raw == "" {
-		return "高光时刻"
-	}
-	key := strings.Join(strings.Fields(strings.ToUpper(strings.ReplaceAll(raw, "_", " "))), " ")
-	if cn, ok := clipLabelCNMap[key]; ok {
-		return cn
-	}
-	return raw
+	return analyzer.ClipLabelCN(clipTypeOrLabel)
 }
 
 func resolveClipLabelCN(c ClipSnapshot) string {
+	if cn := strings.TrimSpace(c.LabelCN); cn != "" {
+		return cn
+	}
 	if strings.TrimSpace(c.Type) != "" {
 		cn := ClipLabelCN(c.Type)
 		if cn != strings.TrimSpace(c.Type) {

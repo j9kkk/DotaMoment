@@ -32,6 +32,7 @@ type CreatePresetInput struct {
 	Quality     string   `json:"quality"`
 	BGM         string   `json:"bgm"`
 	Watermark   *bool    `json:"watermark"`
+	ShowCallout *bool    `json:"show_callout,omitempty"`
 	CustomTag   string   `json:"custom_tag"`
 	IsDefault   bool     `json:"is_default"`
 }
@@ -85,6 +86,10 @@ func (in CreatePresetInput) ValidateAndNormalize() (CreatePresetInput, error) {
 		v := *in.Watermark
 		out.Watermark = &v
 	}
+	if in.ShowCallout != nil {
+		v := *in.ShowCallout
+		out.ShowCallout = &v
+	}
 	return out, nil
 }
 
@@ -120,6 +125,7 @@ CREATE TABLE IF NOT EXISTS creator_presets (
     quality TEXT NOT NULL DEFAULT 'social',
     bgm TEXT NOT NULL DEFAULT '',
     watermark INTEGER,
+    show_callout INTEGER,
     custom_tag TEXT NOT NULL DEFAULT '',
     is_default INTEGER NOT NULL DEFAULT 0,
     created_at INTEGER NOT NULL,
@@ -131,7 +137,39 @@ CREATE INDEX IF NOT EXISTS idx_creator_presets_user
 	if _, err := s.db.Exec(schema); err != nil {
 		return fmt.Errorf("creator: migrate creator_presets failed: %w", err)
 	}
+	if err := s.ensureColumn("creator_presets", "show_callout", "INTEGER"); err != nil {
+		return fmt.Errorf("creator: migrate creator_presets.show_callout failed: %w", err)
+	}
 	return nil
+}
+
+func (s *PresetStore) ensureColumn(table, column, colDef string) error {
+	rows, err := s.db.Query(fmt.Sprintf(`PRAGMA table_info(%s)`, table))
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var (
+			cid       int
+			name      string
+			colType   string
+			notNull   int
+			dfltValue sql.NullString
+			pk        int
+		)
+		if err := rows.Scan(&cid, &name, &colType, &notNull, &dfltValue, &pk); err != nil {
+			return err
+		}
+		if name == column {
+			return nil
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	_, err = s.db.Exec(fmt.Sprintf(`ALTER TABLE %s ADD COLUMN %s %s`, table, column, colDef))
+	return err
 }
 
 // SetClock 覆盖当前时间源（单测用）。
@@ -157,7 +195,7 @@ func (s *PresetStore) List(userID string) ([]CreatorPreset, error) {
 		return []CreatorPreset{}, nil
 	}
 	rows, err := s.db.Query(`
-SELECT id, user_id, name, template_ids_json, quality, bgm, watermark, custom_tag, is_default, created_at, updated_at
+SELECT id, user_id, name, template_ids_json, quality, bgm, watermark, show_callout, custom_tag, is_default, created_at, updated_at
 FROM creator_presets
 WHERE user_id = ?
 ORDER BY is_default DESC, updated_at DESC, id DESC
@@ -188,7 +226,7 @@ func (s *PresetStore) Get(presetID string) (*CreatorPreset, error) {
 		return nil, ErrPresetNotFound
 	}
 	row := s.db.QueryRow(`
-SELECT id, user_id, name, template_ids_json, quality, bgm, watermark, custom_tag, is_default, created_at, updated_at
+SELECT id, user_id, name, template_ids_json, quality, bgm, watermark, show_callout, custom_tag, is_default, created_at, updated_at
 FROM creator_presets
 WHERE id = ?
 `, id)
@@ -255,6 +293,13 @@ func (s *PresetStore) Create(userID string, in CreatePresetInput) (*CreatorPrese
 			wmVal.Int64 = 1
 		}
 	}
+	var calloutVal sql.NullInt64
+	if norm.ShowCallout != nil {
+		calloutVal.Valid = true
+		if *norm.ShowCallout {
+			calloutVal.Int64 = 1
+		}
+	}
 	isDefaultInt := 0
 	if norm.IsDefault {
 		isDefaultInt = 1
@@ -262,9 +307,9 @@ func (s *PresetStore) Create(userID string, in CreatePresetInput) (*CreatorPrese
 
 	if _, err := tx.Exec(`
 INSERT INTO creator_presets (
-    id, user_id, name, template_ids_json, quality, bgm, watermark, custom_tag, is_default, created_at, updated_at
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-`, presetID, uid, norm.Name, string(tplJSON), norm.Quality, norm.BGM, wmVal, norm.CustomTag, isDefaultInt, nowUnix, nowUnix); err != nil {
+    id, user_id, name, template_ids_json, quality, bgm, watermark, show_callout, custom_tag, is_default, created_at, updated_at
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+`, presetID, uid, norm.Name, string(tplJSON), norm.Quality, norm.BGM, wmVal, calloutVal, norm.CustomTag, isDefaultInt, nowUnix, nowUnix); err != nil {
 		return nil, fmt.Errorf("creator: insert preset: %w", err)
 	}
 
@@ -280,6 +325,7 @@ INSERT INTO creator_presets (
 		Quality:     norm.Quality,
 		BGM:         norm.BGM,
 		Watermark:   norm.Watermark,
+		ShowCallout: norm.ShowCallout,
 		CustomTag:   norm.CustomTag,
 		IsDefault:   norm.IsDefault,
 		CreatedAt:   nowTime,
@@ -329,6 +375,7 @@ func scanPresetRow(sc rowScanner) (CreatorPreset, error) {
 		p            CreatorPreset
 		tplJSON      string
 		wmVal        sql.NullInt64
+		calloutVal   sql.NullInt64
 		isDefaultInt int
 		createdUnix  int64
 		updatedUnix  int64
@@ -341,6 +388,7 @@ func scanPresetRow(sc rowScanner) (CreatorPreset, error) {
 		&p.Quality,
 		&p.BGM,
 		&wmVal,
+		&calloutVal,
 		&p.CustomTag,
 		&isDefaultInt,
 		&createdUnix,
@@ -354,6 +402,10 @@ func scanPresetRow(sc rowScanner) (CreatorPreset, error) {
 	if wmVal.Valid {
 		v := wmVal.Int64 != 0
 		p.Watermark = &v
+	}
+	if calloutVal.Valid {
+		v := calloutVal.Int64 != 0
+		p.ShowCallout = &v
 	}
 	p.IsDefault = isDefaultInt != 0
 	p.CreatedAt = time.Unix(createdUnix, 0).UTC()

@@ -189,6 +189,13 @@ var abilityCNMap = map[string]string{
 	"meepo_poof":                        "忽悠",
 	"rubick_fade_bolt":                  "弱化能流",
 	"rubick_telekinesis":                "隔空取物",
+	"pugna_life_drain":                  "生命汲取",
+	"warlock_upheaval":                  "剧变",
+	"batrider_flaming_lasso":            "燃烧枷锁",
+	"beastmaster_primal_roar":           "原始咆哮",
+	"terrorblade_sunder":                "魂断",
+	"tinker_keen_teleport":              "基恩传送",
+	"furion_teleportation":              "传送",
 
 	// 经典救人 / 辅助技能
 	"dazzle_shallow_grave":                "薄葬",
@@ -376,6 +383,24 @@ func FormatKeyEventDesc(ev KeyEvent) string {
 			return fmt.Sprintf("爆发集火 %s", targetCN)
 		}
 		return "爆发起手"
+	case "interrupt":
+		switch {
+		case targetCN != "" && abilityCN != "":
+			return fmt.Sprintf("打断 %s %s", targetCN, abilityCN)
+		case abilityCN != "":
+			return fmt.Sprintf("极限打断 %s", abilityCN)
+		case targetCN != "":
+			return fmt.Sprintf("打断 %s 施法", targetCN)
+		default:
+			return "极限打断持续施法"
+		}
+	case "tp_arrival":
+		return "传送支援落地"
+	case "spell_reflect":
+		if abilityCN != "" {
+			return fmt.Sprintf("反制抵挡 %s", abilityCN)
+		}
+		return "关键技能弹反"
 	default:
 		if targetCN != "" {
 			return fmt.Sprintf("%s %s", ClipLabelCN(ev.Type), targetCN)
@@ -619,6 +644,58 @@ func BuildClipSummary(clip *Clip, tl *MatchTimeline) string {
 			summary = "关键时刻极限救下队友"
 		}
 
+	case TypeClutchInterrupt:
+		var intTarget, intAbility string
+		for _, ke := range clip.KeyEvents {
+			if ke.Type == "interrupt" {
+				intTarget = HeroCNName(ke.Target)
+				intAbility = AbilityCNName(ke.Detail)
+				break
+			}
+		}
+		if clipHasTag(clip.Tags, "tp_interrupt") {
+			if intTarget != "" && victimList != "" {
+				summary = fmt.Sprintf("极限打断%s回城，留人击杀%s", intTarget, victimList)
+			} else if intTarget != "" {
+				summary = fmt.Sprintf("极限打断%s回城并完成留人击杀", intTarget)
+			} else {
+				summary = "极限打断敌方回城并留人击杀"
+			}
+		} else {
+			switch {
+			case intTarget != "" && intAbility != "":
+				summary = fmt.Sprintf("极限打断%s%s", intTarget, intAbility)
+			case intAbility != "":
+				summary = fmt.Sprintf("关键时刻极限打断%s", intAbility)
+			case intTarget != "":
+				summary = fmt.Sprintf("极限打断%s关键大招", intTarget)
+			default:
+				summary = "关键时刻极限打断敌方持续大招"
+			}
+			if victimList != "" {
+				summary += "，反杀" + victimList
+			}
+		}
+
+	case TypeTPCountergank:
+		var saveAlly string
+		for _, ke := range clip.KeyEvents {
+			if ke.Type == "save" && ke.Target != "" {
+				saveAlly = HeroCNName(ke.Target)
+				break
+			}
+		}
+		switch {
+		case saveAlly != "" && victimList != "":
+			summary = fmt.Sprintf("千里传送支援救下%s，反打击杀%s", saveAlly, victimList)
+		case saveAlly != "":
+			summary = fmt.Sprintf("千里传送支援救下%s，配合队友完成反杀", saveAlly)
+		case victimList != "":
+			summary = fmt.Sprintf("千里传送支援落地反打，击杀%s", victimList)
+		default:
+			summary = "千里传送支援落地扭转局部战局"
+		}
+
 	case TypeBigUltimate:
 		var ultAbility string
 		for _, ke := range clip.KeyEvents {
@@ -756,6 +833,23 @@ func BuildClipSummary(clip *Clip, tl *MatchTimeline) string {
 
 	if firstBlood && clip.Type != TypeSoloKill && !strings.HasPrefix(summary, "一血") {
 		summary = "一血！" + summary
+	}
+	if clipHasTag(clip.Tags, "spell_reflect") && !strings.Contains(summary, "反制") && !strings.Contains(summary, "弹反") {
+		var reflectAbility string
+		for _, ke := range clip.KeyEvents {
+			if ke.Type == "spell_reflect" && ke.Detail != "" {
+				reflectAbility = AbilityCNName(ke.Detail)
+				break
+			}
+		}
+		if reflectAbility != "" {
+			summary += fmt.Sprintf("（反制%s）", reflectAbility)
+		} else {
+			summary += "（关键技能弹反）"
+		}
+	}
+	if clipHasTag(clip.Tags, "highground_fight") && !strings.Contains(summary, "高地") {
+		summary += "（高地决战）"
 	}
 	if clip.Camera != nil && clip.Camera.Mode == ViewModePlayerView && !strings.Contains(summary, "第一视角") {
 		summary += "（第一视角）"

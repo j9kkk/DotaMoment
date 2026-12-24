@@ -79,6 +79,7 @@ type RenderOptions struct {
 	Quality     string          `json:"quality,omitempty"`
 	BGM         string          `json:"bgm,omitempty"`
 	Watermark   *bool           `json:"watermark,omitempty"`
+	ShowCallout *bool           `json:"show_callout,omitempty"`
 	CustomTag   string          `json:"custom_tag,omitempty"`
 	CustomClips []CustomClipReq `json:"custom_clips,omitempty"`
 	ClipSource  string          `json:"clip_source,omitempty"`
@@ -86,10 +87,11 @@ type RenderOptions struct {
 
 // WorkerRenderOptions 是 POST /api/worker/claim 透传给渲染 worker 的精简选项视图。
 type WorkerRenderOptions struct {
-	Quality   string `json:"quality"`
-	BGM       string `json:"bgm"`
-	Watermark *bool  `json:"watermark"`
-	CustomTag string `json:"custom_tag"`
+	Quality     string `json:"quality"`
+	BGM         string `json:"bgm"`
+	Watermark   *bool  `json:"watermark"`
+	ShowCallout *bool  `json:"show_callout,omitempty"`
+	CustomTag   string `json:"custom_tag"`
 }
 
 // Normalize 返回规范化后的副本（绝不返回 nil；quality 默认落到 "social"）。
@@ -107,6 +109,10 @@ func (o *RenderOptions) Normalize() *RenderOptions {
 	if o.Watermark != nil {
 		v := *o.Watermark
 		out.Watermark = &v
+	}
+	if o.ShowCallout != nil {
+		v := *o.ShowCallout
+		out.ShowCallout = &v
 	}
 	out.CustomTag = strings.TrimSpace(o.CustomTag)
 	if len(o.CustomClips) > 0 {
@@ -185,6 +191,12 @@ func (o *RenderOptions) Equal(other *RenderOptions) bool {
 	if a.Watermark != nil && *a.Watermark != *b.Watermark {
 		return false
 	}
+	if (a.ShowCallout == nil) != (b.ShowCallout == nil) {
+		return false
+	}
+	if a.ShowCallout != nil && *a.ShowCallout != *b.ShowCallout {
+		return false
+	}
 	if len(a.CustomClips) != len(b.CustomClips) {
 		return false
 	}
@@ -256,14 +268,15 @@ func cameraPlanEqual(a, b *analyzer.CameraPlan) bool {
 	return true
 }
 
-// WorkerOptions 返回透传给渲染 worker 的选项子集（quality/bgm/watermark/custom_tag）。
+// WorkerOptions 返回透传给渲染 worker 的选项子集（quality/bgm/watermark/show_callout/custom_tag）。
 func (o *RenderOptions) WorkerOptions() WorkerRenderOptions {
 	n := o.Normalize()
 	return WorkerRenderOptions{
-		Quality:   n.Quality,
-		BGM:       n.BGM,
-		Watermark: n.Watermark,
-		CustomTag: n.CustomTag,
+		Quality:     n.Quality,
+		BGM:         n.BGM,
+		Watermark:   n.Watermark,
+		ShowCallout: n.ShowCallout,
+		CustomTag:   n.CustomTag,
 	}
 }
 

@@ -93,7 +93,7 @@ export interface AuthFeatures {
 export interface Subscription {
   subscription_id: string;
   user_id: string;
-  plan_code: 'creator_monthly' | 'creator_quarterly' | string;
+  plan_code: 'creator_monthly' | 'creator_quarterly' | 'creator_trial' | string;
   status: 'active' | 'expired' | 'cancelled' | string;
   started_at: string;
   expires_at: string;

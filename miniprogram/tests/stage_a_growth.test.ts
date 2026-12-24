@@ -26,7 +26,7 @@ import {
 } from '../miniprogram/services/api';
 import { getReferralInfo, resetAuthManagerState } from '../miniprogram/services/auth';
 import { STORAGE_KEYS } from '../miniprogram/services/config';
-import { formatLedgerEntry } from '../miniprogram/services/format';
+import { formatLedgerEntry, planNameText } from '../miniprogram/services/format';
 import { ApiError } from '../miniprogram/services/request';
 import {
   setDefaultAdapter,
@@ -83,7 +83,7 @@ const TEMPLATES: Template[] = [
 const MOCK_TRIAL_SUB: Subscription = {
   subscription_id: 'sub_trial_1',
   user_id: 'u_mp_growth',
-  plan_code: 'creator_monthly',
+  plan_code: 'creator_trial',
   status: 'active',
   started_at: '2026-12-24T00:00:00Z',
   expires_at: '2026-12-31T00:00:00Z',
@@ -355,7 +355,7 @@ describe('Stage A (v0.7-growth) MiniProgram Services & Pages', () => {
         ) {
           return { statusCode: 200, data: showcaseRes, header: {} };
         }
-        if (opts.url.endsWith('/api/showcase/j_sc_1/like') && opts.method === 'POST') {
+        if (opts.url.endsWith('/api/showcase/j_sc_1/like?t=st_sc_1') && opts.method === 'POST') {
           expect(opts.data).toEqual({ like: true });
           return {
             statusCode: 200,
@@ -363,7 +363,7 @@ describe('Stage A (v0.7-growth) MiniProgram Services & Pages', () => {
             header: {},
           };
         }
-        if (opts.url.endsWith('/api/showcase/j_sc_1/view') && opts.method === 'POST') {
+        if (opts.url.endsWith('/api/showcase/j_sc_1/view?t=st_sc_1') && opts.method === 'POST') {
           expect(opts.data).toEqual({});
           return {
             statusCode: 200,
@@ -458,11 +458,11 @@ describe('Stage A (v0.7-growth) MiniProgram Services & Pages', () => {
       expect(sc.total).toBe(1);
       expect(sc.items[0]?.top_label_cn).toBe('五杀暴走');
 
-      const liked = await toggleShowcaseLike('j_sc_1', true, adapter);
+      const liked = await toggleShowcaseLike('j_sc_1', true, 'st_sc_1', adapter);
       expect(liked.liked).toBe(true);
       expect(liked.like_count).toBe(25);
 
-      const viewed = await recordShowcaseView('j_sc_1', adapter);
+      const viewed = await recordShowcaseView('j_sc_1', 'st_sc_1', adapter);
       expect(viewed.view_count).toBe(129);
 
       const ref = await getReferralInfo(adapter);
@@ -521,6 +521,7 @@ describe('Stage A (v0.7-growth) MiniProgram Services & Pages', () => {
           frozen_after: 0,
         }).title,
       ).toBe('邀请里程碑奖励');
+      expect(planNameText('creator_trial')).toBe('创作者体验卡');
     });
 
     it('surfaces frozen promo error codes via ApiError', async () => {
@@ -716,6 +717,7 @@ describe('Stage A (v0.7-growth) MiniProgram Services & Pages', () => {
       expect(billing.data.promoError).toBe('');
       expect(String(billing.data.promoMessage)).toContain('7 天体验月卡');
       expect((billing.data.subscription as Subscription)?.subscription_id).toBe('sub_trial_1');
+      expect(billing.data.planName).toBe('创作者体验卡');
       expect(analyticsEvents).toContain('promo_redeem');
 
       // Watcher auto-render & email notify settings included in PUT payload when toggled
@@ -873,7 +875,7 @@ describe('Stage A (v0.7-growth) MiniProgram Services & Pages', () => {
         if (opts.url.includes('/api/jobs/j_share_growth')) {
           return { statusCode: 200, data: doneShareJob, header: {} };
         }
-        if (opts.url.endsWith('/api/showcase/j_share_growth/view') && opts.method === 'POST') {
+        if (opts.url.endsWith('/api/showcase/j_share_growth/view?t=st_g') && opts.method === 'POST') {
           viewCalls += 1;
           return {
             statusCode: 200,
@@ -881,7 +883,7 @@ describe('Stage A (v0.7-growth) MiniProgram Services & Pages', () => {
             header: {},
           };
         }
-        if (opts.url.endsWith('/api/showcase/j_share_growth/like') && opts.method === 'POST') {
+        if (opts.url.endsWith('/api/showcase/j_share_growth/like?t=st_g') && opts.method === 'POST') {
           likeState = Boolean((opts.data as { like?: boolean }).like);
           likeCount = likeState ? 13 : 12;
           return {

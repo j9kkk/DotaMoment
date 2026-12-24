@@ -444,11 +444,18 @@ export function listShowcase(
 export function toggleShowcaseLike(
   jobId: string,
   like?: boolean,
-  adapter: WxAdapter = getDefaultAdapter(),
+  shareTokenOrAdapter?: string | WxAdapter,
+  adapterArg?: WxAdapter,
 ): Promise<ToggleShowcaseLikeResponse> {
+  const shareToken = typeof shareTokenOrAdapter === 'string' ? shareTokenOrAdapter.trim() : '';
+  const adapter =
+    typeof shareTokenOrAdapter === 'object' && shareTokenOrAdapter
+      ? shareTokenOrAdapter
+      : (adapterArg ?? getDefaultAdapter());
+  const query = shareToken ? `?t=${encodeURIComponent(shareToken)}` : '';
   const data = typeof like === 'boolean' ? { like } : {};
   return request<ToggleShowcaseLikeResponse>(
-    `/api/showcase/${encodeURIComponent(jobId)}/like`,
+    `/api/showcase/${encodeURIComponent(jobId)}/like${query}`,
     {
       method: 'POST',
       data,
@@ -459,10 +466,17 @@ export function toggleShowcaseLike(
 
 export function recordShowcaseView(
   jobId: string,
-  adapter: WxAdapter = getDefaultAdapter(),
+  shareTokenOrAdapter?: string | WxAdapter,
+  adapterArg?: WxAdapter,
 ): Promise<RecordShowcaseViewResponse> {
+  const shareToken = typeof shareTokenOrAdapter === 'string' ? shareTokenOrAdapter.trim() : '';
+  const adapter =
+    typeof shareTokenOrAdapter === 'object' && shareTokenOrAdapter
+      ? shareTokenOrAdapter
+      : (adapterArg ?? getDefaultAdapter());
+  const query = shareToken ? `?t=${encodeURIComponent(shareToken)}` : '';
   return request<RecordShowcaseViewResponse>(
-    `/api/showcase/${encodeURIComponent(jobId)}/view`,
+    `/api/showcase/${encodeURIComponent(jobId)}/view${query}`,
     {
       method: 'POST',
       data: {},

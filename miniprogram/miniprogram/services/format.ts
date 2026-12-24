@@ -274,6 +274,7 @@ export const ORDER_STATUS_TEXT: Record<string, string> = {
 export const PLAN_NAME_TEXT: Record<string, string> = {
   creator_monthly: '创作者月卡',
   creator_quarterly: '创作者季卡',
+  creator_trial: '创作者体验卡',
 };
 
 export const TEMPLATE_NAME_TEXT: Record<string, string> = {

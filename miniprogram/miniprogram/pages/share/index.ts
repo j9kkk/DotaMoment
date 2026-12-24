@@ -211,7 +211,7 @@ Page({
 
       if (job.status === 'done' && !this.data.showcaseViewTracked) {
         this.setData({ showcaseViewTracked: true });
-        void recordShowcaseView(job.job_id, adapter)
+        void recordShowcaseView(job.job_id, effectiveToken || undefined, adapter)
           .then((res) => {
             if (res && typeof res.view_count === 'number') {
               this.setData({ viewCount: res.view_count });
@@ -304,13 +304,14 @@ Page({
 
   async handleToggleLike() {
     const adapter = getDefaultAdapter();
-    const { job, liking } = this.data;
+    const { job, liking, shareToken } = this.data;
     if (!job || job.status !== 'done' || liking) return;
 
     const nextLike = !this.data.likedByMe;
+    const effectiveToken = shareToken || job.share_token || undefined;
     this.setData({ liking: true });
     try {
-      const res = await toggleShowcaseLike(job.job_id, nextLike, adapter);
+      const res = await toggleShowcaseLike(job.job_id, nextLike, effectiveToken, adapter);
       this.setData({
         likedByMe: Boolean(res.liked),
         likeCount: typeof res.like_count === 'number' ? res.like_count : this.data.likeCount,

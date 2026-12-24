@@ -365,6 +365,8 @@ export const CLIP_TYPE_LABEL_CN: Record<string, string> = {
   skillshot_kill: '预判狙杀',
   big_ultimate: '完美团控',
   clutch_save: '极限救人',
+  clutch_interrupt: '极限断大',
+  tp_countergank: '千里支援',
   solo_outplay: '以少打多',
   burst_delete: '瞬间秒杀',
   skirmish: '连续收割',
@@ -390,7 +392,11 @@ function normalizeClipKey(raw?: string): string {
     .replace(/[\s-]+/g, '_');
 }
 
-export function clipLabelCN(type?: string, label?: string): string {
+export function clipLabelCN(type?: string, label?: string, labelCn?: string): string {
+  const trimmedCn = String(labelCn || '').trim();
+  if (trimmedCn) {
+    return trimmedCn;
+  }
   const normType = normalizeClipKey(type);
   const trimmedLabel = String(label || '').trim();
   const normLabel = normalizeClipKey(trimmedLabel);
@@ -428,6 +434,10 @@ export const CLIP_TAG_CN: Record<string, string> = {
   aegis_snatch: '抢盾',
   buyback_turnaround: '买活反杀',
   roshan_wipe: '肉山团灭',
+  clutch_interrupt: '极限断大',
+  tp_countergank: '千里支援',
+  spell_reflect: '法术反制',
+  highground_fight: '高地攻防',
 };
 
 const NOISY_INTERNAL_TAGS = new Set([
@@ -458,6 +468,11 @@ const KEY_EVENT_VERB_CN: Record<string, string> = {
   aegis_snatch: '抢盾',
   godlike: '超神',
   burst_start: '爆发起手',
+  interrupt: '打断',
+  tp: 'TP支援',
+  teleport: 'TP支援',
+  spell_reflect: '法术反制',
+  spell_absorb: '法术反制',
 };
 
 export function formatKeyEventCN(ev: PreviewKeyEvent): string {
@@ -491,6 +506,9 @@ export function cameraReasonCN(reason?: string): string {
   }
   if (lower.includes('solo_outplay') || lower.includes('burst')) {
     return '高光单杀/爆发自动切换第一视角';
+  }
+  if (lower.includes('tp_countergank') || lower.includes('teleport')) {
+    return '千里支援落地自动切换追踪视角';
   }
   return '精彩操作自动切换第一视角';
 }

@@ -237,6 +237,7 @@ Page({
     bgm: '',
     bgmOptions: BGM_OPTIONS,
     removeWatermark: false,
+    showCallout: true,
     customTag: '',
 
     // Phase 3 / Phase 4: 创作者预设快捷条
@@ -512,6 +513,7 @@ Page({
       quality: preset.quality === 'high' ? 'high' : 'social',
       bgm: preset.bgm || '',
       removeWatermark: preset.watermark === false,
+      showCallout: typeof preset.show_callout === 'boolean' ? preset.show_callout : true,
       customTag: preset.custom_tag || '',
       activePresetId: preset.preset_id,
     });
@@ -568,6 +570,7 @@ Page({
           quality: this.data.quality,
           bgm: this.data.bgm,
           watermark: this.data.removeWatermark ? false : null,
+          show_callout: this.data.showCallout,
           custom_tag: this.data.customTag.trim(),
         },
         adapter,
@@ -865,6 +868,11 @@ Page({
     void this.refreshEstimate();
   },
 
+  onToggleShowCallout(e: WechatMiniprogram.CustomEvent<{ value: boolean }>) {
+    this.setData({ showCallout: Boolean(e.detail.value), activePresetId: '' });
+    void this.refreshEstimate();
+  },
+
   onCustomTagInput(e: WechatMiniprogram.CustomEvent<{ value: string }>) {
     this.setData({ customTag: e.detail.value || '', activePresetId: '' });
     this.scheduleRefreshEstimate(ESTIMATE_DEBOUNCE_MS);
@@ -903,6 +911,7 @@ Page({
             quality: this.data.quality,
             bgm: this.data.bgm || undefined,
             watermark: this.data.removeWatermark ? false : null,
+            show_callout: this.data.showCallout,
             custom_tag: this.data.customTag.trim() || undefined,
           },
           adapter,
@@ -951,6 +960,7 @@ Page({
             quality: this.data.quality,
             bgm: this.data.bgm || undefined,
             watermark: this.data.removeWatermark ? false : null,
+            show_callout: this.data.showCallout,
             custom_tag: this.data.customTag.trim() || undefined,
           },
           adapter,
@@ -1095,7 +1105,7 @@ Page({
         id: c.id,
         type: c.type,
         label: c.label,
-        labelCn: c.label_cn || clipLabelCN(c.type, c.label),
+        labelCn: clipLabelCN(c.type, c.label, c.label_cn),
         summary: (c.summary || '').trim(),
         startSec: c.start_sec,
         endSec: c.end_sec,
@@ -1275,6 +1285,7 @@ Page({
             quality: this.data.quality,
             bgm: this.data.bgm || undefined,
             watermark: this.data.removeWatermark ? false : null,
+            show_callout: this.data.showCallout,
             custom_tag: this.data.customTag.trim() || undefined,
             custom_clips: customClips && customClips.length > 0 ? customClips : undefined,
             clip_source: clipSource || undefined,
@@ -1311,6 +1322,7 @@ Page({
             quality: this.data.quality,
             bgm: this.data.bgm || undefined,
             watermark: this.data.removeWatermark ? false : null,
+            show_callout: this.data.showCallout,
             custom_tag: this.data.customTag.trim() || undefined,
             custom_clips: customClips && customClips.length > 0 ? customClips : undefined,
             clip_source: clipSource || undefined,

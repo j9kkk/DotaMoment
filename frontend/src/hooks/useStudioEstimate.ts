@@ -23,6 +23,7 @@ interface UseStudioEstimateParams {
   quality: 'social' | 'high';
   bgm: string;
   removeWatermark: boolean;
+  showCallout: boolean;
   customTag: string;
   parsedCustomClipsForEstimate: CustomClipReq[];
 }
@@ -42,6 +43,7 @@ export function useStudioEstimate({
   quality,
   bgm,
   removeWatermark,
+  showCallout,
   customTag,
   parsedCustomClipsForEstimate,
 }: UseStudioEstimateParams) {
@@ -88,6 +90,7 @@ export function useStudioEstimate({
             quality,
             bgm,
             watermark: removeWatermark ? false : undefined,
+            show_callout: showCallout,
             custom_tag: trimmedTag || undefined,
             custom_clips: scopedCustomClips,
           },
@@ -117,6 +120,7 @@ export function useStudioEstimate({
             quality,
             bgm,
             watermark: removeWatermark ? false : undefined,
+            show_callout: showCallout,
             custom_tag: trimmedTag || undefined,
             custom_clips: scopedCustomClips,
           },
@@ -153,6 +157,7 @@ export function useStudioEstimate({
     quality,
     bgm,
     removeWatermark,
+    showCallout,
     customTag,
     manualMatch,
     manualSteam,

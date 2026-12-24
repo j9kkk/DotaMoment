@@ -63,14 +63,16 @@ function createMockAdapter(handler: (opts: WxRequestOptions) => WxRequestRespons
 }
 
 describe('Phase 4 Creator Suite (Mini Program)', () => {
-  it('maps all 18 clip types and labels to Chinese consistently', () => {
-    expect(Object.keys(CLIP_TYPE_LABEL_CN)).toHaveLength(18);
+  it('maps all 20 clip types and labels to Chinese consistently', () => {
+    expect(Object.keys(CLIP_TYPE_LABEL_CN)).toHaveLength(20);
     expect(clipLabelCN('buyback_turnaround', 'BUYBACK TURNAROUND')).toBe('买活反杀');
     expect(clipLabelCN('roshan_wipe', 'ROSHAN WIPE')).toBe('肉山团灭');
     expect(clipLabelCN('clutch_kill', 'CLUTCH KILL')).toBe('残血反杀');
     expect(clipLabelCN('skillshot_kill', 'SKILLSHOT KILL')).toBe('预判狙杀');
     expect(clipLabelCN('big_ultimate', 'BIG ULTIMATE')).toBe('完美团控');
     expect(clipLabelCN('clutch_save', 'CLUTCH SAVE')).toBe('极限救人');
+    expect(clipLabelCN('clutch_interrupt', 'CLUTCH INTERRUPT')).toBe('极限断大');
+    expect(clipLabelCN('tp_countergank', 'TP COUNTERGANK')).toBe('千里支援');
     expect(clipLabelCN('solo_outplay', 'SOLO OUTPLAY')).toBe('以少打多');
     expect(clipLabelCN('burst_delete', 'BURST DELETE')).toBe('瞬间秒杀');
     expect(clipLabelCN('skirmish', 'SKIRMISH')).toBe('连续收割');
@@ -84,6 +86,8 @@ describe('Phase 4 Creator Suite (Mini Program)', () => {
     expect(clipLabelCN('solo_kill', 'HERO KILL')).toBe('精准单杀');
     expect(clipLabelCN('custom', 'CUSTOM CLIP')).toBe('自定义高光');
     expect(clipLabelCN('custom', '高地五杀翻盘')).toBe('高地五杀翻盘');
+    // SSOT label_cn preference
+    expect(clipLabelCN('tp_countergank', 'TP COUNTERGANK', '千里驰援反杀')).toBe('千里驰援反杀');
   });
 
   it('formats Douyin, Bilibili, and WeChat publish-kit copy text cleanly', () => {

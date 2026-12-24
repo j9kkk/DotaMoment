@@ -244,6 +244,9 @@ export interface Template {
   has_sample?: boolean;
   sample_url?: string;
   poster_url?: string;
+  editing_mode?: string;
+  is_montage?: boolean;
+  callout_enabled?: boolean;
 }
 
 export interface TemplatesResponse {
@@ -289,6 +292,7 @@ export interface RenderOptions {
   quality?: 'social' | 'high' | string;
   bgm?: string;
   watermark?: boolean | null;
+  show_callout?: boolean;
   custom_tag?: string;
   custom_clips?: CustomClipReq[];
   clip_source?: ClipSource | string;
@@ -326,6 +330,7 @@ export interface Clip {
   id: string;
   type: string;
   label: string;
+  label_cn?: string;
   start_tick: number;
   end_tick: number;
   start_sec: number;
@@ -443,6 +448,7 @@ export interface CreateJobRequest {
   quality?: 'social' | 'high' | string;
   bgm?: string;
   watermark?: boolean | null;
+  show_callout?: boolean;
   custom_tag?: string;
   custom_clips?: CustomClipReq[];
   clip_source?: ClipSource | string;
@@ -492,6 +498,7 @@ export interface EstimateRequest {
   quality: string;
   bgm?: string;
   watermark?: boolean | null;
+  show_callout?: boolean;
   custom_tag?: string;
   custom_clips?: CustomClipReq[];
   clip_source?: ClipSource | string;
@@ -872,6 +879,7 @@ export interface BatchEstimateRequest {
   quality?: 'social' | 'high' | string;
   bgm?: string;
   watermark?: boolean | null;
+  show_callout?: boolean;
   custom_tag?: string;
   custom_clips?: CustomClipReq[];
   clip_source?: ClipSource | string;
@@ -885,6 +893,7 @@ export interface BatchCreateJobRequest {
   quality?: 'social' | 'high' | string;
   bgm?: string;
   watermark?: boolean | null;
+  show_callout?: boolean;
   custom_tag?: string;
   custom_clips?: CustomClipReq[];
   clip_source?: ClipSource | string;
@@ -921,6 +930,7 @@ export interface CreatorPreset {
   quality: 'social' | 'high' | string;
   bgm: string;
   watermark?: boolean | null;
+  show_callout?: boolean;
   custom_tag: string;
   is_default: boolean;
   created_at: string;
@@ -933,6 +943,7 @@ export interface CreatePresetRequest {
   quality?: 'social' | 'high' | string;
   bgm?: string;
   watermark?: boolean | null;
+  show_callout?: boolean;
   custom_tag?: string;
   is_default?: boolean;
 }

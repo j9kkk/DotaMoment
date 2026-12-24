@@ -164,7 +164,7 @@ Page({
       const rawClips = job.highlights?.clips || [];
       const clips: ClipViewItem[] = rawClips.map((c) => ({
         id: c.id,
-        label: clipLabelCN(c.type, c.label),
+        label: clipLabelCN(c.type, c.label, c.label_cn),
         timeRange: `${fmtSec(c.start_sec)} - ${fmtSec(c.end_sec)}`,
       }));
 

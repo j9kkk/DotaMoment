@@ -80,6 +80,7 @@ export function ReRenderModal({
         quality: ro?.quality || 'social',
         bgm: typeof ro?.bgm === 'string' ? ro.bgm : '',
         watermark: typeof ro?.watermark === 'boolean' ? ro.watermark : undefined,
+        show_callout: typeof ro?.show_callout === 'boolean' ? ro.show_callout : undefined,
         custom_tag: ro?.custom_tag || undefined,
         custom_clips:
           ro?.custom_clips && ro.custom_clips.length > 0 ? ro.custom_clips : undefined,
@@ -122,6 +123,8 @@ export function ReRenderModal({
   const inheritedBgmLabel = BGM_TEXT[inheritedBgmKey] || inheritedBgmKey || '跟随模板';
   const inheritedWatermarkLabel =
     ro?.watermark === false ? '无水印' : ro?.watermark === true ? '带品牌水印' : '默认';
+  const inheritedCalloutLabel =
+    ro?.show_callout === false ? '关闭' : ro?.show_callout === true ? '开启' : '跟随模板';
   const inheritedCustomTagLabel = ro?.custom_tag?.trim() ? ro.custom_tag.trim() : '无';
   const inheritedClipModeLabel =
     ro?.custom_clips && ro.custom_clips.length > 0
@@ -279,6 +282,7 @@ export function ReRenderModal({
                 <span className="pill neutral">画质：{inheritedQualityLabel}</span>
                 <span className="pill neutral">BGM：{inheritedBgmLabel}</span>
                 <span className="pill neutral">水印：{inheritedWatermarkLabel}</span>
+                <span className="pill neutral">解说条：{inheritedCalloutLabel}</span>
                 <span className="pill neutral">角标：{inheritedCustomTagLabel}</span>
                 <span className="pill info">片段：{inheritedClipModeLabel}</span>
               </div>

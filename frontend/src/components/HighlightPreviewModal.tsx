@@ -82,6 +82,10 @@ function segmentColor(type: string, checked: boolean): string {
       return '#c084fc';
     case 'clutch_save':
       return '#4ade80';
+    case 'clutch_interrupt':
+      return '#e879f9';
+    case 'tp_countergank':
+      return '#60a5fa';
     case 'solo_outplay':
       return '#fb7185';
     case 'burst_delete':
@@ -93,21 +97,45 @@ function segmentColor(type: string, checked: boolean): string {
   }
 }
 
-function getUniqueTagBadges(tags: string[] | undefined, labelCn: string): string[] {
+interface TagBadge {
+  key: string;
+  label: string;
+}
+
+function tagBadgeClass(tagKey: string): string {
+  switch (tagKey) {
+    case 'clutch_interrupt':
+      return 'pill tag-clutch_interrupt';
+    case 'tp_countergank':
+      return 'pill tag-tp_countergank';
+    case 'spell_reflect':
+      return 'pill tag-spell_reflect';
+    case 'highground_fight':
+      return 'pill tag-highground_fight';
+    default:
+      return 'pill purple';
+  }
+}
+
+function getUniqueTagBadges(tags: string[] | undefined, labelCn: string): TagBadge[] {
   if (!tags || tags.length === 0) return [];
-  const out: string[] = [];
+  const out: TagBadge[] = [];
   const seen = new Set<string>();
   for (const raw of tags) {
     const cn = clipTagCN(raw, labelCn);
     if (!cn || seen.has(cn)) continue;
     seen.add(cn);
-    out.push(cn);
+    const key = String(raw || '')
+      .trim()
+      .toLowerCase()
+      .replace(/[\s-]+/g, '_');
+    out.push({ key, label: cn });
     if (out.length >= 4) break;
   }
   return out;
 }
 
-function getDisplaySummary(row: EditablePreviewClip, tagBadges: string[]): string {
+function getDisplaySummary(row: EditablePreviewClip, tagBadges: TagBadge[]): string {
   const direct = row.summary.trim();
   if (direct) return direct;
 
@@ -121,7 +149,10 @@ function getDisplaySummary(row: EditablePreviewClip, tagBadges: string[]): strin
     if (eventParts.length >= 3) break;
   }
 
-  const tagsPart = tagBadges.slice(0, 2).join(' · ');
+  const tagsPart = tagBadges
+    .slice(0, 2)
+    .map((b) => b.label)
+    .join(' · ');
   const eventsPart = eventParts.join('、');
   if (tagsPart && eventsPart) return `${tagsPart}：${eventsPart}`;
   if (eventsPart) return `${row.labelCn}：${eventsPart}`;
@@ -251,7 +282,7 @@ export function HighlightPreviewModal({
         id: clip.id,
         type: clip.type,
         label: clip.label,
-        labelCn: clip.label_cn || clipLabelCN(clip.type, clip.label),
+        labelCn: clipLabelCN(clip.type, clip.label, clip.label_cn),
         score: clip.score,
         summary: (clip.summary || '').trim(),
         checked: true,
@@ -759,9 +790,13 @@ export function HighlightPreviewModal({
                             className="mt-2 flex flex-wrap items-center gap-1.5"
                             data-testid={`preview-clip-tags-${row.id}`}
                           >
-                            {tagBadges.map((tagCn) => (
-                              <span key={`${row.id}-tag-${tagCn}`} className="pill purple">
-                                {tagCn}
+                            {tagBadges.map((tag) => (
+                              <span
+                                key={`${row.id}-tag-${tag.label}`}
+                                data-tag={tag.key}
+                                className={tagBadgeClass(tag.key)}
+                              >
+                                {tag.label}
                               </span>
                             ))}
                           </div>

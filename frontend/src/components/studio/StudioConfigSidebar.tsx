@@ -41,6 +41,8 @@ export interface StudioConfigSidebarProps {
   onChangeCustomTag: (v: string) => void;
   removeWatermark: boolean;
   onToggleRemoveWatermark: (next: boolean) => void;
+  showCallout: boolean;
+  onToggleShowCallout: (next: boolean) => void;
   force: boolean;
   onToggleForce: (next: boolean) => void;
   isGuestLocked: boolean;
@@ -96,6 +98,8 @@ export function StudioConfigSidebar({
   onChangeCustomTag,
   removeWatermark,
   onToggleRemoveWatermark,
+  showCallout,
+  onToggleShowCallout,
   force,
   onToggleForce,
   isGuestLocked,
@@ -404,6 +408,16 @@ export function StudioConfigSidebar({
                     ? `（+${pricing.no_watermark_credits} 积分）`
                     : ''}
             </span>
+          </label>
+
+          <label className="check text-xs" htmlFor="show-callout">
+            <input
+              id="show-callout"
+              type="checkbox"
+              checked={showCallout}
+              onChange={(e) => onToggleShowCallout(e.target.checked)}
+            />
+            <span>显示动态战况解说条（0 积分，自动展示本段高光金句）</span>
           </label>
         </div>
 

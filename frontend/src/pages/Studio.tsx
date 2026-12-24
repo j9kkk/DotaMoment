@@ -98,6 +98,7 @@ export function Studio() {
   const [customTag, setCustomTag] = useState<string>('');
   const [customTagWarning, setCustomTagWarning] = useState<string>('');
   const [removeWatermark, setRemoveWatermark] = useState<boolean>(false);
+  const [showCallout, setShowCallout] = useState<boolean>(true);
   const userModifiedDraftRef = useRef<boolean>(false);
   const watermarkTouchedRef = useRef<boolean>(false);
   const defaultPresetAppliedRef = useRef<boolean>(false);
@@ -340,6 +341,9 @@ export function Studio() {
     } else if (isVipOrAdmin) {
       setRemoveWatermark(true);
     }
+    if (typeof defPreset.show_callout === 'boolean') {
+      setShowCallout(defPreset.show_callout);
+    }
     setCustomTag(defPreset.custom_tag || '');
   }, [templatesLoaded, presets, templates, initialTemplateFromQuery, isVipOrAdmin]);
 
@@ -385,6 +389,7 @@ export function Studio() {
     quality,
     bgm,
     removeWatermark,
+    showCallout,
     customTag,
     parsedCustomClipsForEstimate,
   });
@@ -614,6 +619,7 @@ export function Studio() {
       quality,
       bgm,
       watermark: removeWatermark ? false : undefined,
+      show_callout: showCallout,
       custom_tag: trimmedTag || undefined,
       custom_clips:
         params.customClips && params.customClips.length > 0 ? params.customClips : undefined,
@@ -721,6 +727,7 @@ export function Studio() {
     }
     setBgm(typeof preset.bgm === 'string' ? preset.bgm : '');
     setRemoveWatermark(preset.watermark === false);
+    setShowCallout(typeof preset.show_callout === 'boolean' ? preset.show_callout : true);
     setCustomTag(preset.custom_tag || '');
     setCustomTagWarning('');
     showNotice(`已应用预设「${preset.name}」`, 'ok');
@@ -743,6 +750,7 @@ export function Studio() {
         quality,
         bgm,
         watermark: removeWatermark ? false : null,
+        show_callout: showCallout,
         custom_tag: trimmedTag,
         is_default: presetIsDefault,
       });
@@ -932,6 +940,7 @@ export function Studio() {
       quality: ro?.quality || 'social',
       bgm: typeof ro?.bgm === 'string' ? ro.bgm : '',
       watermark: typeof ro?.watermark === 'boolean' ? ro.watermark : undefined,
+      show_callout: typeof ro?.show_callout === 'boolean' ? ro.show_callout : undefined,
       custom_tag: ro?.custom_tag || undefined,
       custom_clips: ro?.custom_clips && ro.custom_clips.length > 0 ? ro.custom_clips : undefined,
       clip_source: ro?.clip_source || undefined,
@@ -957,6 +966,7 @@ export function Studio() {
         quality: ro?.quality || 'social',
         bgm: typeof ro?.bgm === 'string' ? ro.bgm : '',
         watermark: typeof ro?.watermark === 'boolean' ? ro.watermark : undefined,
+        show_callout: typeof ro?.show_callout === 'boolean' ? ro.show_callout : undefined,
         custom_tag: ro?.custom_tag || undefined,
         custom_clips: ro?.custom_clips && ro.custom_clips.length > 0 ? ro.custom_clips : undefined,
         clip_source: ro?.clip_source || undefined,
@@ -1229,6 +1239,11 @@ export function Studio() {
               userModifiedDraftRef.current = true;
               watermarkTouchedRef.current = true;
               setRemoveWatermark(next);
+            }}
+            showCallout={showCallout}
+            onToggleShowCallout={(next) => {
+              userModifiedDraftRef.current = true;
+              setShowCallout(next);
             }}
             force={force}
             onToggleForce={setForce}

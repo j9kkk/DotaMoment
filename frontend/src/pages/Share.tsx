@@ -251,7 +251,7 @@ export function Share() {
                     const safeType = String(c.type || '').replace(/[^a-z0-9_-]/gi, '');
                     return (
                       <span key={c.id || idx} className={`pill neutral tag ${safeType}`}>
-                        {clipLabelCN(c.type, c.label)} · {fmtSec(c.start_sec)}
+                        {clipLabelCN(c.type, c.label, c.label_cn)} · {fmtSec(c.start_sec)}
                       </span>
                     );
                   })}

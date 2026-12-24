@@ -277,6 +277,7 @@ export const PLAN_NAME_TEXT: Record<string, string> = {
 export const TEMPLATE_NAME_TEXT: Record<string, string> = {
   'esports-clean-16x9': '电竞简洁风 (16:9)',
   'cinema-combat-16x9': '电影级战斗混剪 (16:9)',
+  'pro-cast-16x9': '赛事纯享解说 (16:9)',
   'bilibili-epic-16x9': 'B站史诗横屏 (16:9)',
   'douyin-headline-9x16': '抖音标题风 (9:16)',
   'vertical-hype-9x16': '竖屏高燃风 (9:16)',
@@ -303,6 +304,8 @@ export const CLIP_TYPE_LABEL_CN: Record<string, string> = {
   skillshot_kill: '预判狙杀',
   big_ultimate: '完美团控',
   clutch_save: '极限救人',
+  clutch_interrupt: '极限断大',
+  tp_countergank: '千里支援',
   solo_outplay: '以少打多',
   burst_delete: '瞬间秒杀',
   skirmish: '连续收割',
@@ -328,7 +331,11 @@ function normalizeClipKey(raw?: string): string {
     .replace(/[\s-]+/g, '_');
 }
 
-export function clipLabelCN(type?: string, label?: string): string {
+export function clipLabelCN(type?: string, label?: string, labelCn?: string): string {
+  const trimmedCn = String(labelCn || '').trim();
+  if (trimmedCn) {
+    return trimmedCn;
+  }
   const normType = normalizeClipKey(type);
   const trimmedLabel = String(label || '').trim();
   const normLabel = normalizeClipKey(trimmedLabel);

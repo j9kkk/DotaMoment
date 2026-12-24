@@ -273,6 +273,15 @@
       <switch checked="{{removeWatermark}}" color="#4493f8" bindchange="onToggleWatermark" />
     </view>
 
+    <!-- 动态战况解说条 -->
+    <view class="row-between mt-20">
+      <view>
+        <view class="option-label">显示动态战况解说条</view>
+        <view class="card-subtitle">0 积分，自动展示本段高光金句</view>
+      </view>
+      <switch checked="{{showCallout}}" color="#4493f8" bindchange="onToggleShowCallout" />
+    </view>
+
     <!-- 自定义角标 -->
     <view class="option-block mt-20">
       <view class="option-label">自定义视频角标（可选）</view>

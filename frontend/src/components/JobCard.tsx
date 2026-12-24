@@ -406,7 +406,7 @@ export function JobCard({
                           className={`pill neutral tag ${safeType} !border-white/10 !bg-black/70 !px-1.5 !py-0.5 !text-[10px] backdrop-blur-sm truncate`}
                           title={`${fmtSec(c.start_sec)} – ${fmtSec(c.end_sec)}`}
                         >
-                          {clipLabelCN(c.type, c.label)}
+                          {clipLabelCN(c.type, c.label, c.label_cn)}
                         </span>
                       );
                     })}
@@ -516,7 +516,7 @@ export function JobCard({
                           className={`pill neutral tag ${safeType} !border-white/10 !bg-black/70 !px-1.5 !py-0.5 !text-[10px] backdrop-blur-sm truncate`}
                           title={`${fmtSec(c.start_sec)} – ${fmtSec(c.end_sec)}`}
                         >
-                          {clipLabelCN(c.type, c.label)}
+                          {clipLabelCN(c.type, c.label, c.label_cn)}
                         </span>
                       );
                     })}

@@ -120,6 +120,15 @@ def card_context(meta: Any, clip_count: int,
     return build_text_context(meta, clip_count, render_options=render_options)
 
 
+def resolve_callout_enabled(template: Template,
+                            render_options: Optional[Mapping[str, Any]] = None) -> bool:
+    """Return True when combat callout lower-thirds should be rendered."""
+    if isinstance(render_options, Mapping) and render_options.get("show_callout") is not None:
+        return bool(render_options.get("show_callout"))
+    callout = getattr(template, "callout", None)
+    return bool(getattr(callout, "enabled", False))
+
+
 def resolve_watermark_text(template: Template, context: Mapping[str, Any],
                            render_options: Optional[Mapping[str, Any]] = None) -> Optional[str]:
     """Return the watermark string to render, or ``None`` when disabled."""
@@ -372,14 +381,19 @@ def _draw_esports_bezel(canvas: Image.Image, template: Template,
 
 
 
-def _render_styled_badge_png(template: Template, label: str, out_path: str) -> str:
+def _render_styled_badge_png(template: Template, label: str, out_path: str,
+                             *, label_cn: Optional[str] = None) -> str:
     """Render upgraded viral badge styles (esports_banner / phonk_slash / douyin_fire)."""
     _require_pil()
     badge = template.badge
     unit = min(template.width, template.height)
     accent = _hex_to_rgb(badge.accent_color)
     raw = (label or "").strip() or "HIGHLIGHT"
-    cn_title = clip_label_cn(raw) if badge.bilingual else raw
+    explicit_cn = " ".join(str(label_cn or "").split())
+    if explicit_cn:
+        cn_title = explicit_cn
+    else:
+        cn_title = clip_label_cn(raw) if badge.bilingual else raw
     en_sub = raw.upper() if badge.bilingual and cn_title != raw else ""
 
     main_size = max(26, int(round(unit * (0.048 if en_sub else 0.052))))
@@ -466,15 +480,17 @@ def _render_styled_badge_png(template: Template, label: str, out_path: str) -> s
     return out_path
 
 
-def render_badge_png(template: Template, label: str, out_path: str) -> str:
+def render_badge_png(template: Template, label: str, out_path: str,
+                     *, label_cn: Optional[str] = None) -> str:
     """Render a transparent highlight badge (plate + accent bar + bold label)."""
     _require_pil()
     if template.badge.style != "pill":
-        return _render_styled_badge_png(template, label, out_path)
+        return _render_styled_badge_png(template, label, out_path, label_cn=label_cn)
     unit = min(template.width, template.height)
     font_size = max(24, int(round(unit * 0.05)))
     font = load_font(find_font(True), font_size)
-    text = (label or "").strip() or "HIGHLIGHT"
+    explicit_cn = " ".join(str(label_cn or "").split())
+    text = explicit_cn or (label or "").strip() or "HIGHLIGHT"
 
     probe = ImageDraw.Draw(Image.new("RGBA", (8, 8)))
     bbox = probe.textbbox((0, 0), text, font=font)
@@ -560,15 +576,19 @@ def render_fg_frame_png(template: Template, out_path: str) -> str:
 
 def prepare_assets(template: Template, labels: Sequence[str],
                    context: Mapping[str, Any], asset_dir: str,
-                   render_options: Optional[Mapping[str, Any]] = None) -> Dict[str, Any]:
+                   render_options: Optional[Mapping[str, Any]] = None,
+                   *,
+                   label_cns: Optional[Sequence[Optional[str]]] = None,
+                   summaries: Optional[Sequence[Optional[str]]] = None) -> Dict[str, Any]:
     """Render every PNG the filtergraph needs into ``asset_dir``."""
-    from compositor_cards import render_card_png, render_headline_png
+    from compositor_cards import render_callout_png, render_card_png, render_headline_png
 
     os.makedirs(asset_dir, exist_ok=True)
     assets: Dict[str, Any] = {
         "intro": None,
         "outro": None,
         "badges": [],
+        "callouts": [],
         "watermark": None,
         "headline": None,
         "fg_frame": None,
@@ -580,11 +600,35 @@ def prepare_assets(template: Template, labels: Sequence[str],
         assets["outro"] = render_card_png(
             template, "outro", context, os.path.join(asset_dir, "outro.png"))
     if template.badge.enabled:
-        assets["badges"] = [
-            render_badge_png(template, label,
-                             os.path.join(asset_dir, "badge-%02d.png" % (i + 1)))
-            for i, label in enumerate(labels)
-        ]
+        badges: List[str] = []
+        for i, label in enumerate(labels):
+            lcn = label_cns[i] if (label_cns is not None and i < len(label_cns)) else None
+            badges.append(render_badge_png(
+                template, label,
+                os.path.join(asset_dir, "badge-%02d.png" % (i + 1)),
+                label_cn=lcn,
+            ))
+        assets["badges"] = badges
+    if resolve_callout_enabled(template, render_options) and summaries:
+        callouts: List[Optional[str]] = []
+        for i, raw_sum in enumerate(summaries):
+            text = " ".join(str(raw_sum or "").split())
+            if not text:
+                callouts.append(None)
+                continue
+            lcn = (
+                str(label_cns[i] or "").strip()
+                if (label_cns is not None and i < len(label_cns))
+                else ""
+            )
+            if not lcn and i < len(labels):
+                lcn = clip_label_cn(labels[i])
+            callouts.append(render_callout_png(
+                template, text,
+                os.path.join(asset_dir, "callout-%02d.png" % (i + 1)),
+                label_cn=lcn,
+            ))
+        assets["callouts"] = callouts
     wm_text = resolve_watermark_text(template, context, render_options=render_options)
     if wm_text:
         assets["watermark"] = render_watermark_png(

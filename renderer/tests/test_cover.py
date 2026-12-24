@@ -76,6 +76,20 @@ class CoverMetadataTests(unittest.TestCase):
         # Empty clips fall back cleanly.
         self.assertEqual(cover.select_top_highlight({"clips": []}), ("高光时刻", "HIGHLIGHT"))
 
+        # SSOT label_cn takes priority over local dictionary lookup.
+        ssot = _sample_highlights(clips=[
+            {"id": "clip-1", "type": "clutch_interrupt", "label": "CLUTCH INTERRUPT",
+             "label_cn": "史诗断大", "score": 88, "summary": "精准打断谜团黑洞扭转团战"},
+        ])
+        self.assertEqual(cover.select_top_highlight(ssot), ("史诗断大", "CLUTCH INTERRUPT"))
+
+        # Fallback dictionary handles new Stage B scenes when label_cn absent.
+        for typ, expected_cn in (("clutch_interrupt", "极限断大"), ("tp_countergank", "千里支援")):
+            res = cover.select_top_highlight(_sample_highlights(clips=[
+                {"id": "c1", "type": typ, "score": 60},
+            ]))
+            self.assertEqual(res[0], expected_cn)
+
     def test_build_cover_metadata_extracts_fields_and_options(self):
         t16, _t916, root = _shipped_templates()
         meta = cover.build_cover_metadata(
@@ -96,6 +110,17 @@ class CoverMetadataTests(unittest.TestCase):
         self.assertEqual(meta["clip_count"], 3)
         self.assertEqual(meta["custom_tag"], "抖音@刀塔老哥")
         self.assertTrue(meta["watermark_enabled"])
+        self.assertEqual(meta["top_summary"], "")
+
+        meta_sum = cover.build_cover_metadata(
+            _sample_highlights(clips=[
+                {"id": "clip-1", "type": "tp_countergank", "label": "TP COUNTERGANK",
+                 "label_cn": "千里支援", "score": 78, "summary": "TP落地反打双杀带走敌方双核"},
+            ]),
+            t16, templates_dir=root,
+        )
+        self.assertEqual(meta_sum["top_title_cn"], "千里支援")
+        self.assertEqual(meta_sum["top_summary"], "TP落地反打双杀带走敌方双核")
 
     def test_generate_cover_returns_none_gracefully_on_empty_dest_or_missing_pil(self):
         t16, _t916, root = _shipped_templates()
@@ -216,6 +241,28 @@ class CoverRenderTests(unittest.TestCase):
                 templates_dir=self.tpl_dir,
             )
             self._assert_valid_jpeg(out, (1280, 720))
+
+    def test_generate_cover_with_top_summary_subtitle_landscape_and_portrait(self):
+        hl = _sample_highlights(clips=[
+            {
+                "id": "clip-1",
+                "type": "clutch_interrupt",
+                "label": "CLUTCH INTERRUPT",
+                "label_cn": "极限断大",
+                "score": 85,
+                "summary": "秒断谜团黑洞，一波反打团灭对手",
+            },
+        ])
+        out16 = cover.generate_cover(
+            hl, self.t16, os.path.join(self.tmp, "sum-16x9.jpg"),
+            templates_dir=self.tpl_dir,
+        )
+        self._assert_valid_jpeg(out16, (1280, 720))
+        out916 = cover.generate_cover(
+            hl, self.t916, os.path.join(self.tmp, "sum-9x16.jpg"),
+            templates_dir=self.tpl_dir,
+        )
+        self._assert_valid_jpeg(out916, (1080, 1920))
 
     def test_generate_cover_best_effort_on_internal_font_error(self):
         dest = os.path.join(self.tmp, "fail-cover.jpg")

@@ -41,9 +41,11 @@ badge:
   bilingual: true
 
 audio:
-  bgm_file: ""
+  bgm_file: "hype"
   bgm_volume: 0.36
   duck_game_volume: 0.78
+  smart_duck: true
+  loudnorm: true
 
 watermark:
   enabled: false
@@ -76,3 +78,23 @@ effects:
   progress_bar: true
   progress_bar_color: "#ff1e56"
   audio_fade_sec: 0.30
+
+editing:
+  mode: combat_fast
+  hook_preview: true
+  trim_dead_air: true
+  speed_ramp: true
+  climax_zoom: 1.28
+  climax_shake: true
+  spell_bloom: 0.40
+  cinema_bars: 0.0
+  hit_stop_sec: 0.10
+  impact_sfx: true
+  target_clip_sec: 9.0
+
+callout:
+  enabled: true
+  duration_sec: 3.0
+  delay_sec: 0.4
+  style: phonk_bar
+  position: bottom_center

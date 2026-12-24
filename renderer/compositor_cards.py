@@ -553,4 +553,110 @@ def render_headline_png(template: Template, context: Mapping[str, Any],
     return out_path
 
 
+def render_callout_png(template: Template, text: str, out_path: str,
+                       *, label_cn: str = "") -> str:
+    """Render a semi-transparent esports lower-third PNG card for ``clip.summary``."""
+    _require_pil()
+    summary = " ".join(str(text or "").split())
+    if not summary:
+        raise ValueError("callout 文案不能为空")
+
+    w, h = template.width, template.height
+    unit = min(w, h)
+    accent = _hex_to_rgb(template.badge.accent_color)
+    style = getattr(template.callout, "style", "esports_bar")
+    is_phonk = style == "phonk_bar"
+    is_minimal = style == "minimal_caption"
+
+    font_size = max(22, int(round(unit * 0.029)))
+    font = load_font(find_font(True), font_size)
+    tag_font = load_font(find_font(True), max(18, int(round(font_size * 0.78))))
+
+    max_plate_w = int(w * (0.76 if w >= h else 0.88))
+    probe = ImageDraw.Draw(Image.new("RGBA", (8, 8)))
+
+    tag_text = " ".join(str(label_cn or "").split())
+    if len(tag_text) > 8 or is_minimal:
+        tag_text = ""
+
+    pad_x = max(18, int(font_size * 0.75))
+    pad_y = max(12, int(font_size * 0.44))
+    stripe_w = max(5, int(font_size * 0.18))
+    gap = max(12, int(font_size * 0.45))
+
+    tag_w = 0
+    tag_h = 0
+    if tag_text:
+        tb = probe.textbbox((0, 0), tag_text, font=tag_font)
+        tag_w = (tb[2] - tb[0]) + 26
+        tag_h = (tb[3] - tb[1]) + 14
+
+    reserved_w = pad_x * 2 + stripe_w + gap + (tag_w + gap if tag_text else 0)
+    text_max_w = max(200, max_plate_w - reserved_w)
+    lines = wrap_text(probe, summary, font, text_max_w)
+    if len(lines) > 2:
+        second = lines[1]
+        while second and probe.textlength(second + "…", font=font) > text_max_w:
+            second = second[:-1]
+        lines = [lines[0], (second + "…") if second else "…"]
+
+    line_h = int(round(font_size * 1.32))
+    max_line_w = max(int(probe.textlength(line, font=font)) for line in lines)
+    text_block_h = line_h * len(lines)
+
+    plate_w = min(max_plate_w, reserved_w + max_line_w + 4)
+    plate_h = max(text_block_h, tag_h) + pad_y * 2
+    radius = max(10, int(plate_h * 0.22))
+
+    img = Image.new("RGBA", (plate_w, plate_h), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(img)
+
+    if is_phonk:
+        bg_rgba = (16, 8, 22, 214)
+        border_rgba = accent + (225,)
+    elif is_minimal:
+        bg_rgba = (8, 12, 20, 185)
+        border_rgba = (255, 255, 255, 70)
+    else:
+        bg_rgba = (10, 15, 28, 208)
+        border_rgba = accent + (195,)
+
+    draw.rounded_rectangle(
+        (1, 1, plate_w - 2, plate_h - 2),
+        radius=radius, fill=bg_rgba, outline=border_rgba, width=2,
+    )
+
+    cursor_x = pad_x
+    draw.rounded_rectangle(
+        (cursor_x, pad_y, cursor_x + stripe_w, plate_h - pad_y),
+        radius=max(2, stripe_w // 2), fill=accent + (255,),
+    )
+    cursor_x += stripe_w + gap
+
+    if tag_text:
+        ty0 = (plate_h - tag_h) // 2
+        draw.rounded_rectangle(
+            (cursor_x, ty0, cursor_x + tag_w, ty0 + tag_h),
+            radius=tag_h // 2, fill=accent + (46,), outline=accent + (235,), width=2,
+        )
+        draw.text(
+            (cursor_x + tag_w // 2, plate_h // 2), tag_text,
+            font=tag_font, fill=accent + (255,), anchor="mm",
+        )
+        cursor_x += tag_w + gap
+
+    ty = (plate_h - text_block_h) // 2
+    for line in lines:
+        draw.text(
+            (cursor_x, ty + line_h // 2), line,
+            font=font, fill=(248, 250, 252, 255), anchor="lm",
+            stroke_width=2, stroke_fill=(6, 10, 18, 220),
+        )
+        ty += line_h
+
+    os.makedirs(os.path.dirname(out_path) or ".", exist_ok=True)
+    img.save(out_path, "PNG")
+    return out_path
+
+
 

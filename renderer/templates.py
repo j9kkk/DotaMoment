@@ -45,8 +45,10 @@ BADGE_STYLES = ("pill", "esports_banner", "phonk_slash", "douyin_fire")
 BADGE_ANIMATIONS = ("none", "slide_in")
 CARD_STYLES = ("classic", "esports_pro", "phonk_dark")
 HEADLINE_STYLES = ("classic", "douyin_viral", "phonk_cyber")
-COLOR_GRADES = ("none", "vivid_esports", "phonk_dark", "cinematic_gold")
+COLOR_GRADES = ("none", "vivid_esports", "phonk_dark", "cinematic_gold", "natural_pro")
 CLIP_FLASH_MODES = ("none", "white", "black")
+CALLOUT_STYLES = ("esports_bar", "minimal_caption", "phonk_bar")
+CALLOUT_POSITIONS = ("bottom_center", "bottom_left", "top_center")
 WATERMARK_POSITIONS = (
     "top_left", "top_right", "bottom_left", "bottom_right",
 )
@@ -108,6 +110,8 @@ class Audio:
     bgm_file: str
     bgm_volume: float
     duck_game_volume: float
+    smart_duck: bool = False
+    loudnorm: bool = False
 
 
 @dataclass(frozen=True)
@@ -154,12 +158,23 @@ class Editing:
     hook_preview: bool = False
     trim_dead_air: bool = False
     speed_ramp: bool = False
+    climax_speed: float = 0.50
     climax_zoom: float = 1.0
     climax_shake: bool = False
     spell_bloom: float = 0.0
     cinema_bars: float = 0.0
+    hit_stop_sec: float = 0.0
     impact_sfx: bool = False
     target_clip_sec: float = 11.0
+
+
+@dataclass(frozen=True)
+class CalloutConfig:
+    enabled: bool = False
+    duration_sec: float = 3.0
+    delay_sec: float = 0.4
+    style: str = "esports_bar"
+    position: str = "bottom_center"
 
 
 @dataclass(frozen=True)
@@ -183,6 +198,7 @@ class Template:
     headline: Headline = Headline()
     effects: Effects = Effects()
     editing: Editing = Editing()
+    callout: CalloutConfig = CalloutConfig()
 
     def bgm_path(self) -> Optional[str]:
         """Absolute BGM path, or ``None`` when the template ships no BGM."""
@@ -405,6 +421,8 @@ def validate_template(data: Any, *, expected_id: Optional[str] = None,
         bgm_volume=_number(audio_doc, "bgm_volume", aw, default=0.25, minimum=0.0, maximum=2.0),
         duck_game_volume=_number(audio_doc, "duck_game_volume", aw, default=1.0,
                                  minimum=0.0, maximum=1.0),
+        smart_duck=_bool(audio_doc, "smart_duck", aw, default=False),
+        loudnorm=_bool(audio_doc, "loudnorm", aw, default=False),
     )
 
     ww = "%s.watermark" % where
@@ -489,13 +507,32 @@ def validate_template(data: Any, *, expected_id: Optional[str] = None,
         hook_preview=_bool(ed_doc, "hook_preview", edw, default=False),
         trim_dead_air=_bool(ed_doc, "trim_dead_air", edw, default=False),
         speed_ramp=_bool(ed_doc, "speed_ramp", edw, default=False),
+        climax_speed=_number(ed_doc, "climax_speed", edw, default=0.50, minimum=0.30, maximum=1.0),
         climax_zoom=_number(ed_doc, "climax_zoom", edw, default=1.0, minimum=1.0, maximum=1.5),
         climax_shake=_bool(ed_doc, "climax_shake", edw, default=False),
         spell_bloom=_number(ed_doc, "spell_bloom", edw, default=0.0, minimum=0.0, maximum=0.85),
         cinema_bars=_number(ed_doc, "cinema_bars", edw, default=0.0, minimum=0.0, maximum=0.20),
+        hit_stop_sec=_number(ed_doc, "hit_stop_sec", edw, default=0.0, minimum=0.0, maximum=0.25),
         impact_sfx=_bool(ed_doc, "impact_sfx", edw, default=False),
         target_clip_sec=_number(ed_doc, "target_clip_sec", edw, default=11.0,
                                 minimum=4.0, maximum=45.0),
+    )
+
+    cow = "%s.callout" % where
+    raw_co = doc.get("callout")
+    co_doc = _mapping({} if raw_co is None else raw_co, cow)
+    co_style = _str(co_doc, "style", cow, required=False, default="esports_bar")
+    if co_style not in CALLOUT_STYLES:
+        raise _fail(cow, "style %r 非法（可选 %s）" % (co_style, "/".join(CALLOUT_STYLES)))
+    co_pos = _str(co_doc, "position", cow, required=False, default="bottom_center")
+    if co_pos not in CALLOUT_POSITIONS:
+        raise _fail(cow, "position %r 非法（可选 %s）" % (co_pos, "/".join(CALLOUT_POSITIONS)))
+    callout = CalloutConfig(
+        enabled=_bool(co_doc, "enabled", cow, default=False),
+        duration_sec=_number(co_doc, "duration_sec", cow, default=3.0, minimum=0.5, maximum=15.0),
+        delay_sec=_number(co_doc, "delay_sec", cow, default=0.4, minimum=0.0, maximum=5.0),
+        style=co_style,
+        position=co_pos,
     )
 
     return Template(
@@ -504,7 +541,7 @@ def validate_template(data: Any, *, expected_id: Optional[str] = None,
         layout=layout, intro=intro, outro=outro, transition=transition,
         badge=badge, audio=audio, directory=directory,
         watermark=watermark, headline=headline, effects=effects,
-        editing=editing,
+        editing=editing, callout=callout,
     )
 
 

@@ -757,8 +757,12 @@ class RenderWorker:
             if cancelled_by_plane.is_set():
                 log.info("job %s aborted after render; skipping poster/upload", job_id)
                 return
+            rec_poster_sec = getattr(renderer, "recommended_poster_sec", None)
+            poster_kwargs: Dict = {"template": template}
+            if rec_poster_sec is not None:
+                poster_kwargs["at_sec"] = rec_poster_sec
             poster = extract_poster(video, os.path.join(work, "%s.jpg" % job_id),
-                                    template=template)
+                                    **poster_kwargs)
             try:
                 cover_file = cover.generate_cover(
                     job.get("highlights") or {},

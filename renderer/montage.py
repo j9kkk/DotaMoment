@@ -33,6 +33,7 @@ Single-responsibility Audio-First combat editing core:
 from __future__ import annotations
 
 import array
+import dataclasses
 import logging
 import math
 import os
@@ -88,6 +89,8 @@ class SubPhase:
     zoom_start: float = 1.0
     zoom_end: float = 1.0
     impact_hit: bool = False  # triggers white flash + RGB split + shake + bass boom
+    hit_stop_sec: float = 0.0  # optional freeze-frame hold at phase entry (climax hit-stop)
+    micro_hit_offsets: Tuple[float, ...] = ()  # local output-sec timestamps for secondary kill punches
 
     @property
     def src_duration(self) -> float:
@@ -95,7 +98,7 @@ class SubPhase:
 
     @property
     def out_duration(self) -> float:
-        return round(self.src_duration / self.speed, 3)
+        return round(max(0.0, float(self.hit_stop_sec)) + self.src_duration / self.speed, 3)
 
 
 def _clamp(val: float, lo: float, hi: float) -> float:
@@ -400,6 +403,62 @@ def detect_clip_peaks(
     return sorted(chosen) if chosen else [round(duration * 0.55, 2)]
 
 
+def detect_micro_hit_offsets(
+    explicit_peaks: Optional[Sequence[Union[float, Mapping[str, Any]]]],
+    primary_peak: float,
+    *,
+    min_spacing: float = 1.2,
+    max_hits: int = 4,
+) -> List[float]:
+    """Detect secondary ``kill`` key_event offsets spaced >= ``min_spacing`` from ``primary_peak`` and each other."""
+    if not explicit_peaks or max_hits <= 0:
+        return []
+    entries = _normalize_explicit_peaks(explicit_peaks)
+    kill_offsets = sorted(
+        offset for (offset, _role, _weight, ev_type) in entries
+        if ev_type == "kill" and offset >= 0.0
+    )
+    chosen: List[float] = []
+    spacing = max(0.2, float(min_spacing))
+    for off in kill_offsets:
+        if abs(off - float(primary_peak)) < spacing - 1e-6:
+            continue
+        if any(abs(off - prev) < spacing - 1e-6 for prev in chosen):
+            continue
+        chosen.append(round(off, 3))
+        if len(chosen) >= int(max_hits):
+            break
+    return chosen
+
+
+def attach_micro_hits(
+    phases: Sequence[SubPhase],
+    src_micro_hits: Sequence[float],
+) -> Tuple[List[SubPhase], List[float]]:
+    """Map clip-relative micro-hit offsets onto planned ``SubPhase`` local & unit timelines."""
+    if not phases or not src_micro_hits:
+        return list(phases), []
+    updated: List[SubPhase] = []
+    unit_hits: List[float] = []
+    unit_cursor = 0.0
+    for ph in phases:
+        local_hits: List[float] = []
+        for src_t in src_micro_hits:
+            if ph.src_start + 0.05 <= src_t <= ph.src_end - 0.05:
+                local_t = round(max(0.0, float(ph.hit_stop_sec)) + (src_t - ph.src_start) / ph.speed, 3)
+                if ph.impact_hit and local_t < 0.35:
+                    continue
+                if local_t + 0.08 <= ph.out_duration:
+                    local_hits.append(local_t)
+                    unit_hits.append(round(unit_cursor + local_t, 3))
+        if local_hits:
+            updated.append(dataclasses.replace(ph, micro_hit_offsets=tuple(local_hits)))
+        else:
+            updated.append(ph)
+        unit_cursor += ph.out_duration
+    return updated, unit_hits
+
+
 # --------------------------------------------------------------------------- #
 # 2. Audio-First Beat/Drop-Locked Speed-Ramp EDL planning (pure, unit-tested)
 # --------------------------------------------------------------------------- #
@@ -410,6 +469,7 @@ def plan_clip_phases(duration: float, peak_t: float, *,
                      target_clip_sec: float = 11.0,
                      fast_speed: float = BUILDUP_SPEED_DEFAULT,
                      slow_speed: float = 0.50,
+                     hit_stop_sec: float = 0.0,
                      beat_grid: Optional[Any] = None,
                      transition_out: float = 0.0) -> List[SubPhase]:
     """Carve a raw master clip into beat-locked speed-ramped combat phases.
@@ -513,20 +573,29 @@ def plan_clip_phases(duration: float, peak_t: float, *,
         ))
 
     # Climax slow-mo: exact 6 beats (1.5 bars) if enough tail remains for a gentle exit, else 4 beats (1.0 bar)
-    need_for_6 = 6 * beat * slow_speed + (0.5 * bar + tr_out) * EXIT_SPEED_MIN
+    slow_target = _clamp(float(slow_speed), 0.30, 1.0)
+    lo_slow = min(0.35, max(0.25, slow_target - 0.08))
+    hi_slow = max(0.75, min(1.0, slow_target + 0.08))
+    need_for_6 = 6 * beat * slow_target + (0.5 * bar + tr_out) * EXIT_SPEED_MIN
     climax_beats = 6 if avail_post >= need_for_6 else 4
     climax_out = climax_beats * beat
-    climax_src = min(avail_post, climax_out * slow_speed)
-    if climax_src < climax_out * slow_speed * 0.75:
-        climax_out = max(0.8, round(climax_src / slow_speed, 3))
+    want_hs = _clamp(float(hit_stop_sec), 0.0, 0.25)
+    applied_hs = round(want_hs, 3) if (want_hs > 0.005 and slow_target < 0.70 and climax_out - want_hs >= 0.55) else 0.0
+    moving_out = max(0.55, climax_out - applied_hs)
+    climax_src = min(avail_post, moving_out * slow_target)
+    if climax_src < moving_out * slow_target * 0.75:
+        moving_out = max(0.8 - applied_hs, round(climax_src / slow_target, 3))
     c_end = round(min(duration, c_start + climax_src), 3)
-    actual_slow = round(_clamp((c_end - c_start) / climax_out, 0.35, 0.75), 4)
+    actual_slow = round(_clamp((c_end - c_start) / max(0.2, moving_out), lo_slow, hi_slow), 4)
+    if applied_hs > 0.0 and actual_slow >= 0.70:
+        applied_hs = 0.0
+        actual_slow = round(_clamp((c_end - c_start) / max(0.2, climax_out), lo_slow, hi_slow), 4)
 
     z_peak = max(1.0, float(climax_zoom))
     phases.append(SubPhase(
         "climax", c_start, c_end,
         speed=actual_slow, zoom_start=z_peak, zoom_end=max(1.04, z_peak - 0.08),
-        impact_hit=True,
+        impact_hit=True, hit_stop_sec=applied_hs,
     ))
 
     # Exit phase: pad out to exact integer Bar multiple PLUS transition_out so the
@@ -618,8 +687,10 @@ def plan_hook_cuts(clip_durations: Sequence[float], peaks: Sequence[float],
 def synthesize_impact_sfx_track(total_duration: float,
                                 hit_times: Sequence[float],
                                 whoosh_times: Sequence[float],
-                                out_wav: str) -> str:
-    """Write a stereo 48kHz WAV containing subtle cinema sub-bass booms and transition whooshes.
+                                out_wav: str,
+                                *,
+                                micro_hit_times: Sequence[float] = ()) -> str:
+    """Write a stereo 48kHz WAV containing subtle cinema sub-bass booms, hit-markers, and transition whooshes.
 
     Intentionally contains ONLY transient impact accents (silent outside hit and
     transition windows) so it layers cleanly over real studio-mastered BGM.
@@ -646,6 +717,27 @@ def synthesize_impact_sfx_track(total_duration: float,
             buf_l[idx] += val
             buf_r[idx] += val
 
+    def add_micro_hit_tick(t0: float, gain: float = 0.46) -> None:
+        start = int(round(t0 * SAMPLE_RATE))
+        dur_s = int(0.068 * SAMPLE_RATE)
+        hi_phase = 0.0
+        lo_phase = 0.0
+        for i in range(dur_s):
+            idx = start + i
+            if idx < 0 or idx >= n_samples:
+                continue
+            u = i / float(SAMPLE_RATE)
+            # Crisp esports hit-marker tick (2200->1400 Hz fast chirp) + tight punch (190->95 Hz)
+            hi_freq = 1400.0 + 800.0 * math.exp(-u * 140.0)
+            lo_freq = 95.0 + 95.0 * math.exp(-u * 55.0)
+            hi_phase += 2.0 * math.pi * hi_freq / SAMPLE_RATE
+            lo_phase += 2.0 * math.pi * lo_freq / SAMPLE_RATE
+            hi_env = min(1.0, u / 0.0015) * math.exp(-u * 95.0)
+            lo_env = min(1.0, u / 0.0025) * math.exp(-u * 42.0)
+            val = (0.55 * math.sin(hi_phase) * hi_env + 0.45 * math.sin(lo_phase) * lo_env) * gain
+            buf_l[idx] += val
+            buf_r[idx] += val
+
     def add_whoosh(t0: float, gain: float = 0.28) -> None:
         start = int(round((t0 - 0.16) * SAMPLE_RATE))
         dur_s = int(0.32 * SAMPLE_RATE)
@@ -668,6 +760,8 @@ def synthesize_impact_sfx_track(total_duration: float,
 
     for wt in whoosh_times:
         add_whoosh(float(wt))
+    for mt in micro_hit_times:
+        add_micro_hit_tick(float(mt))
     for ht in hit_times:
         add_bass_drop(float(ht))
 

@@ -598,7 +598,7 @@ class PillowAssetTests(unittest.TestCase):
             "match_id": 9115058345,
             "kills": 18, "deaths": 2, "assists": 11, "win": True,
         }, 2, render_options={"custom_tag": "抖音@DotaMoment"})
-        for tid in ("cinema-combat-16x9", "combat-rush-9x16", "phonk-montage-9x16", "vertical-hype-9x16"):
+        for tid in ("cinema-combat-16x9", "combat-rush-9x16", "phonk-montage-9x16", "pro-cast-16x9", "vertical-hype-9x16"):
             tpl = templates.load_template(tid, root)
             out_dir = os.path.join(self.tmp, tid)
             assets = compositor.prepare_assets(tpl, ["ULTRA KILL", "RAMPAGE"], ctx, out_dir)
@@ -620,6 +620,55 @@ class PillowAssetTests(unittest.TestCase):
                     inner = himg.crop((0, fy0 + 2, tpl.width, fy1 - 2))
                     self.assertEqual(max(px[3] for px in inner.getdata()), 0,
                                      "%s 中间对局区必须完全透明" % tid)
+
+    def test_callout_lower_third_png_and_show_callout_override(self):
+        root = templates.default_templates_dir()
+        pro = templates.load_template("pro-cast-16x9", root)
+        self.assertTrue(compositor.resolve_callout_enabled(pro, None))
+        self.assertFalse(compositor.resolve_callout_enabled(pro, {"show_callout": False}))
+        self.assertTrue(compositor.resolve_callout_enabled(self.t916, {"show_callout": True}))
+        self.assertFalse(compositor.resolve_callout_enabled(self.t916, None))
+
+        ctx = card_context({"hero_name": "npc_dota_hero_rubick", "match_id": 9115058345}, 2)
+        out_dir = os.path.join(self.tmp, "callout-check")
+        assets = compositor.prepare_assets(
+            pro, ["CLUTCH INTERRUPT", "DOUBLE KILL"], ctx, out_dir,
+            label_cns=["极限断大", "双杀斩获"],
+            summaries=["精准打断黑洞，反手团灭对手", ""],
+        )
+        self.assertEqual(len(assets["callouts"]), 2)
+        self.assertIsNotNone(assets["callouts"][0])
+        self.assertIsNone(assets["callouts"][1])
+        with Image.open(assets["callouts"][0]) as cimg:
+            self.assertEqual(cimg.mode, "RGBA")
+            self.assertGreater(cimg.width, 300)
+            self.assertGreater(cimg.height, 44)
+            self.assertEqual(cimg.getpixel((0, 0))[3], 0)
+
+        # show_callout=False suppresses callouts even when template.callout.enabled is True
+        assets_off = compositor.prepare_assets(
+            pro, ["CLUTCH INTERRUPT"], ctx, os.path.join(self.tmp, "callout-off"),
+            render_options={"show_callout": False},
+            summaries=["应被隐藏的解说条"],
+        )
+        self.assertEqual(assets_off["callouts"], [])
+
+        # Standard compose plan wires callout windows & smart poster sec
+        plan = build_compose_plan(
+            dataclasses.replace(self.t16, callout=templates.CalloutConfig(enabled=True, duration_sec=3.0, delay_sec=0.4)),
+            ["/tmp/a.mp4", "/tmp/b.mp4"], [6.0, 6.0], ["DOUBLE KILL", "RAMPAGE"], "/tmp/o.mp4",
+            intro_png="/tmp/i.png", outro_png="/tmp/out.png",
+            badge_pngs=["/tmp/b0.png", "/tmp/b1.png"],
+            callout_pngs=["/tmp/co0.png", None],
+            clip_scores=[40.0, 90.0],
+        )
+        self.assertEqual(len(plan.callout_windows), 1)
+        self.assertAlmostEqual(plan.callout_windows[0][1], plan.badge_windows[0][1] + 0.4, places=3)
+        self.assertIn("fade=t=in:st=0:", plan.graph)
+        self.assertIsNotNone(plan.recommended_poster_sec)
+        # Highest-scoring clip is index 1 -> poster lands inside clip 1 window
+        self.assertGreaterEqual(plan.recommended_poster_sec, plan.badge_windows[1][1])
+        self.assertLessEqual(plan.recommended_poster_sec, plan.badge_windows[1][2])
 
 
 @unittest.skipUnless(HAVE_FFMPEG and HAVE_PIL, "ffmpeg/ffprobe or Pillow not installed")

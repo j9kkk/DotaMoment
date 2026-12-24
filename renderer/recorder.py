@@ -25,8 +25,10 @@ from __future__ import annotations
 import contextlib
 import fcntl
 import hashlib
+import inspect
 import json
 import logging
+import math
 import os
 import re
 import shutil
@@ -38,6 +40,7 @@ from dataclasses import dataclass
 from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 
 import compositor
+import heroes
 from compositor import probe_duration
 from templates import DEFAULT_TEMPLATE_ID, Template, load_template
 from vconsole import VConsole2, VConsoleClosedError, VConsoleDisconnectedError, VConsoleError
@@ -114,17 +117,158 @@ class MasterDirLock:
         self.release()
 
 
-def clips_signature(clips: Sequence["Clip"]) -> str:
-    """Deterministic SHA-256 over clip (id, start_tick, end_tick, camera_mode).
+CAMERA_CUE_MIN_SPACING_SEC = 1.8
+CAMERA_CUE_MAX_COUNT = 2
 
-    Matches Go ``jobs.ClipsSignature`` byte-for-byte.
+
+def camera_cues_enabled() -> bool:
+    """Return False only when ``ENABLE_CAMERA_CUES`` explicitly disables cues."""
+    raw = str(os.environ.get("ENABLE_CAMERA_CUES", "1")).strip().lower()
+    return raw not in ("0", "false", "no", "off")
+
+
+def _round_ms(at_sec: float) -> int:
+    """Half-away-from-zero rounding to milliseconds (matches Go ``math.Round``)."""
+    val = float(at_sec) * 1000.0
+    return int(math.floor(val + 0.5)) if val >= 0.0 else int(math.ceil(val - 0.5))
+
+
+def _normalize_cue_mode(raw_mode: Any) -> str:
+    mode = str(raw_mode or "").strip().lower()
+    return mode if mode in VIEW_MODE_TO_SPEC else "hero_chase"
+
+
+def normalize_camera_cues(raw_cues: Any) -> List[Tuple[int, str, int, int]]:
+    """Normalize ``camera.cues`` into sorted canonical tuples ``(at_ms, mode, slot_or_neg1, shoulder_0_or_1)``."""
+    if not isinstance(raw_cues, (list, tuple)):
+        return []
+    tuples: List[Tuple[int, str, int, int]] = []
+    for cue in raw_cues:
+        if not isinstance(cue, Mapping):
+            continue
+        raw_at = cue.get("at_sec")
+        if raw_at is None or isinstance(raw_at, bool):
+            continue
+        try:
+            at_ms = _round_ms(float(raw_at))
+        except (TypeError, ValueError):
+            continue
+        mode = _normalize_cue_mode(cue.get("mode"))
+        raw_slot = cue.get("subject_slot")
+        if raw_slot is not None and not isinstance(raw_slot, bool):
+            try:
+                slot = int(raw_slot)
+            except (TypeError, ValueError):
+                slot = -1
+        else:
+            slot = -1
+        shoulder = 1 if bool(cue.get("shoulder_view")) else 0
+        tuples.append((at_ms, mode, slot, shoulder))
+    tuples.sort()
+    return tuples
+
+
+def schedule_camera_cues(
+    raw_cues: Any,
+    clip_duration: float,
+    *,
+    min_spacing: float = CAMERA_CUE_MIN_SPACING_SEC,
+    max_cues: int = CAMERA_CUE_MAX_COUNT,
+) -> List[Dict[str, Any]]:
+    """Filter and sort camera cues for playback, enforcing spacing >= ``min_spacing`` and cap ``max_cues``."""
+    if not isinstance(raw_cues, (list, tuple)) or max_cues <= 0 or clip_duration <= 0:
+        return []
+    candidates: List[Dict[str, Any]] = []
+    for cue in raw_cues:
+        if not isinstance(cue, Mapping):
+            continue
+        raw_at = cue.get("at_sec")
+        if raw_at is None or isinstance(raw_at, bool):
+            continue
+        try:
+            at_sec = float(raw_at)
+        except (TypeError, ValueError):
+            continue
+        if not math.isfinite(at_sec) or at_sec < 0.0 or at_sec >= float(clip_duration):
+            continue
+        raw_slot = cue.get("subject_slot")
+        subject_slot: Optional[int] = None
+        if raw_slot is not None and not isinstance(raw_slot, bool):
+            try:
+                subject_slot = int(raw_slot)
+            except (TypeError, ValueError):
+                subject_slot = None
+        candidates.append({
+            "at_sec": at_sec,
+            "mode": _normalize_cue_mode(cue.get("mode")),
+            "subject_slot": subject_slot,
+            "shoulder_view": bool(cue.get("shoulder_view")),
+        })
+    candidates.sort(key=lambda c: c["at_sec"])
+    accepted: List[Dict[str, Any]] = []
+    for cand in candidates:
+        if accepted and (cand["at_sec"] - accepted[-1]["at_sec"]) < (float(min_spacing) - 1e-6):
+            continue
+        accepted.append(cand)
+        if len(accepted) >= int(max_cues):
+            break
+    return accepted
+
+
+def build_camera_cue_commands(cue: Mapping[str, Any]) -> List[str]:
+    """Translate a normalized camera cue into VConsole2 spectator commands."""
+    cmds: List[str] = []
+    raw_slot = cue.get("subject_slot")
+    if raw_slot is not None and not isinstance(raw_slot, bool):
+        try:
+            slot_int = int(raw_slot)
+            if 0 <= slot_int < 5 or 128 <= slot_int < 133:
+                hero_idx = spectator_index(slot_int)
+                cmds.append("dota_spectator_hero_index %d" % hero_idx)
+            elif 5 <= slot_int <= 9:
+                cmds.append("dota_spectator_hero_index %d" % slot_int)
+            else:
+                log.warning("camera cue has out-of-range subject_slot=%r; skipping hero_index", raw_slot)
+        except (TypeError, ValueError):
+            log.warning("camera cue has invalid subject_slot=%r; skipping hero_index", raw_slot)
+    mode = _normalize_cue_mode(cue.get("mode"))
+    spec_mode = VIEW_MODE_TO_SPEC.get(mode, SPEC_MODE_CHASE)
+    cmds.append("dota_spectator_mode %d" % spec_mode)
+    cmds.append("dota_spectator_shoulder_view %d" % (1 if bool(cue.get("shoulder_view")) else 0))
+    return cmds
+
+
+def _accepts_kwarg(fn: Callable[..., Any], name: str) -> bool:
+    try:
+        sig = inspect.signature(fn)
+    except (TypeError, ValueError):
+        return False
+    for param in sig.parameters.values():
+        if param.kind == inspect.Parameter.VAR_KEYWORD or param.name == name:
+            return True
+    return False
+
+
+def clips_signature(clips: Sequence["Clip"]) -> str:
+    """Deterministic SHA-256 over clip (id, start_tick, end_tick, camera_mode[, cues]).
+
+    Matches Go ``jobs.ClipsSignature`` byte-for-byte. When a clip has no camera
+    cues, emits the exact legacy ``id|start_tick|end_tick|cam`` line so existing
+    master tapes remain 100% cache hits.
     """
     if not clips:
         return ""
     lines = []
     for c in clips:
         cam = "player_view" if str(c.camera_mode or "").strip().lower() == "player_view" else "hero_chase"
-        lines.append("%s|%d|%d|%s" % (str(c.id).strip(), int(c.start_tick), int(c.end_tick), cam))
+        base = "%s|%d|%d|%s" % (str(c.id).strip(), int(c.start_tick), int(c.end_tick), cam)
+        raw_cues = c.camera.get("cues") if isinstance(c.camera, Mapping) else None
+        cues = normalize_camera_cues(raw_cues)
+        if cues:
+            cues_json = json.dumps([[a, m, s, sh] for (a, m, s, sh) in cues], separators=(",", ":"))
+            lines.append("%s|%s" % (base, cues_json))
+        else:
+            lines.append(base)
     return hashlib.sha256("\n".join(lines).encode("utf-8")).hexdigest()
 
 
@@ -247,10 +391,17 @@ class Clip:
     tags: Tuple[str, ...] = ()
     camera_mode: str = "hero_chase"
     camera: Optional[Dict] = None
+    label_cn: str = ""
+    summary: str = ""
 
     @property
     def duration(self) -> float:
         return max(MIN_CLIP_SEC, round(self.end_sec - self.start_sec, 3))
+
+    @property
+    def resolved_label_cn(self) -> str:
+        explicit = str(self.label_cn or "").strip()
+        return explicit if explicit else heroes.clip_label_cn(self.label)
 
     def relative_peak_events(self) -> List[Dict]:
         """Return clip-relative structured peak events sorted chronologically."""
@@ -311,6 +462,9 @@ class Clip:
         if climax:
             return sorted(climax)
         return sorted(primary) if primary else sorted(fallback)
+
+
+ClipSpec = Clip
 
 
 @dataclass(frozen=True)
@@ -439,6 +593,8 @@ def parse_highlights(payload: Dict) -> "tuple[List[Clip], int, int]":
                 tags=tags,
                 camera_mode=camera_mode,
                 camera=camera,
+                label_cn=str(raw.get("label_cn") or "").strip(),
+                summary=str(raw.get("summary") or "").strip(),
             )
         except (KeyError, TypeError, ValueError) as exc:
             raise ValueError("高光片段缺少必需字段: %s (%r)" % (exc, raw)) from exc
@@ -586,6 +742,7 @@ class ReplayRenderer:
         self._panel_attempted = False
         self._panel_collapsed = False
         self.master_reused = False
+        self.recommended_poster_sec: Optional[float] = None
         self.supports_scoped_gpu_lock = True
         self.compose_only = bool(compose_only)
         self.gpu_lock_factory = gpu_lock_factory
@@ -1078,6 +1235,40 @@ class ReplayRenderer:
         time.sleep(max(0.25, preroll_sec - 0.35))
         proc = self.procs.popen(cmd, env=self._env(), stdout=subprocess.PIPE,
                                 stderr=subprocess.STDOUT, text=True)
+        cue_stop = threading.Event()
+        cue_thread: Optional[threading.Thread] = None
+        raw_cues = clip.camera.get("cues") if isinstance(clip.camera, Mapping) else None
+        scheduled_cues = (
+            schedule_camera_cues(raw_cues, clip.duration)
+            if (self._vc is not None and camera_cues_enabled() and raw_cues)
+            else []
+        )
+        if scheduled_cues and self._vc is not None:
+            vc_ref = self._vc
+
+            def _run_camera_cues() -> None:
+                t0 = time.monotonic()
+                for cue in scheduled_cues:
+                    wait_s = cue["at_sec"] - (time.monotonic() - t0)
+                    if wait_s > 0:
+                        if cue_stop.wait(wait_s) or self._stop_event.is_set():
+                            return
+                    if cue_stop.is_set() or self._stop_event.is_set():
+                        return
+                    if hasattr(proc, "poll") and proc.poll() is not None:
+                        return
+                    cmds = build_camera_cue_commands(cue)
+                    try:
+                        vc_ref.send_all(cmds)
+                        log.info("clip %d camera cue @ %.2fs -> %s", index, cue["at_sec"], cmds)
+                    except Exception as exc:  # noqa: BLE001 - cue errors must never fail recording
+                        log.warning(
+                            "clip %d camera cue @ %.2fs failed (non-fatal): %s",
+                            index, cue["at_sec"], exc,
+                        )
+
+            cue_thread = threading.Thread(target=_run_camera_cues, name="camera-cues", daemon=True)
+            cue_thread.start()
         try:
             stdout, _ = proc.communicate(timeout=clip.duration + 180)
         except subprocess.TimeoutExpired as exc:
@@ -1087,6 +1278,10 @@ class ReplayRenderer:
                 detail="第 %d 段录制超时（%.0fs）" % (index, clip.duration + 180),
                 retryable=False,
             ) from exc
+        finally:
+            cue_stop.set()
+            if cue_thread is not None:
+                cue_thread.join(timeout=2.0)
         self._check_stopped()
         if proc.returncode != 0:
             raise ClipRecordError(
@@ -1120,17 +1315,27 @@ class ReplayRenderer:
     def compose(self, clip_paths: Sequence[str], labels: Sequence[str], out_path: str,
                 meta: Optional[MatchMeta] = None,
                 render_options: Optional[Dict] = None,
-                clip_events: Optional[Sequence[Sequence[Any]]] = None) -> str:
+                clip_events: Optional[Sequence[Sequence[Any]]] = None,
+                clip_specs: Optional[Sequence[Any]] = None) -> str:
         """Compose the final MP4 through the declarative template engine."""
         opts = render_options if render_options is not None else self.render_options
         quality = (str(opts.get("quality") or "").strip()
                    if isinstance(opts, dict) else "") or compositor.QUALITY_SOCIAL
         self.progress("compositing", 90, "模板 %s 合成 %d 段（画质=%s）"
                       % (self.template.id, len(clip_paths), quality))
+        plan_meta: Dict[str, Any] = {}
+        extra_kw: Dict[str, Any] = {}
+        if clip_specs is not None and _accepts_kwarg(compositor.compose_template, "clip_specs"):
+            extra_kw["clip_specs"] = clip_specs
+        if _accepts_kwarg(compositor.compose_template, "plan_out"):
+            extra_kw["plan_out"] = plan_meta
         compositor.compose_template(
             self.template, list(clip_paths), list(labels), out_path,
             meta=meta, work_dir=self.work_dir, quality=quality,
-            render_options=opts, clip_events=clip_events, timeout=3600.0)
+            render_options=opts, clip_events=clip_events, timeout=3600.0,
+            **extra_kw)
+        rec_poster = plan_meta.get("recommended_poster_sec")
+        self.recommended_poster_sec = float(rec_poster) if rec_poster is not None else None
         log.info("compose done: template=%s quality=%s duration=%.2fs -> %s",
                  self.template.id, quality, probe_duration(out_path), out_path)
         return out_path
@@ -1189,6 +1394,12 @@ class ReplayRenderer:
                 saved_mode = "hero_chase"
             if saved_mode != clip.camera_mode:
                 return None
+            saved_raw_cues = entry.get("camera_cues")
+            if saved_raw_cues is None and isinstance(saved_cam, dict):
+                saved_raw_cues = saved_cam.get("cues")
+            want_raw_cues = clip.camera.get("cues") if isinstance(clip.camera, Mapping) else None
+            if normalize_camera_cues(saved_raw_cues) != normalize_camera_cues(want_raw_cues):
+                return None
             name = os.path.basename(str(entry.get("file") or ""))
             path = os.path.join(master_dir, name)
             if not name or not os.path.isfile(path) or os.path.getsize(path) <= 0:
@@ -1240,6 +1451,10 @@ class ReplayRenderer:
                 "duration_sec": round(probe_duration(dst), 3),
                 "score": int(clip.score) if float(clip.score).is_integer() else clip.score,
             }
+            if clip.label_cn:
+                entry["label_cn"] = clip.label_cn
+            if clip.summary:
+                entry["summary"] = clip.summary
             if clip.key_events:
                 entry["key_events"] = list(clip.key_events)
             if clip.tags:
@@ -1374,6 +1589,7 @@ class ReplayRenderer:
         meta = parse_match_meta(highlights)
         self._current_job_id = str(job_id)
         self._current_match_id = meta.match_id
+        self.recommended_poster_sec = None
         effective_opts = render_options if render_options is not None else self.render_options
         os.makedirs(self.work_dir, exist_ok=True)
         os.makedirs(self.outputs_dir, exist_ok=True)
@@ -1389,6 +1605,8 @@ class ReplayRenderer:
                 kwargs["render_options"] = effective_opts
             if any(clip_events):
                 kwargs["clip_events"] = clip_events
+            if _accepts_kwarg(self.compose, "clip_specs"):
+                kwargs["clip_specs"] = clips
             self.compose(paths, labels, final, meta, **kwargs)
 
         def _acquire_gpu_lock():

@@ -594,6 +594,24 @@ class WorkerTests(unittest.TestCase):
         self.assertEqual(plane.results[0]["poster_name"], "abc123.jpg")
         self.assertEqual(plane.results[0]["poster_content_type"], "image/jpeg")
 
+    def test_worker_passes_recommended_poster_sec_to_extract_poster(self):
+        plane = self._plane([make_job()])
+        fake_jpg = b"\xff\xd8\xff\xe0" + b"S" * 64 + b"\xff\xd9"
+        captured = {}
+
+        def fake_extract(video_path, dest_path, at_sec=None, *, template=None):
+            captured["at_sec"] = at_sec
+            with open(dest_path, "wb") as fh:
+                fh.write(fake_jpg)
+            return dest_path
+
+        def set_poster():
+            FakeRenderer.instances[-1].recommended_poster_sec = 7.42
+
+        with mock.patch.object(worker_mod, "extract_poster", side_effect=fake_extract):
+            self.assertEqual(self._worker(plane, on_render=set_poster).run(), 0)
+        self.assertAlmostEqual(captured.get("at_sec"), 7.42, places=3)
+
     def test_generate_cover_failure_does_not_fail_main_job(self):
         plane = self._plane([make_job()])
         fake_jpg = b"\xff\xd8\xff\xe0" + b"P" * 64 + b"\xff\xd9"

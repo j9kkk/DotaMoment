@@ -264,6 +264,7 @@ class ClientTests(unittest.TestCase):
                        is_alive=lambda: alive["ok"])
         try:
             vc.connect(wait_seconds=5)
+            self.assertTrue(vc.wait_for("PregameHud", timeout=5))
             self.server.drop_clients()
             deadline = time.monotonic() + 2.0
             while vc.connected and time.monotonic() < deadline:

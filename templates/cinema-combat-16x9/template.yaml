@@ -44,6 +44,8 @@ audio:
   bgm_file: "epic"
   bgm_volume: 0.36
   duck_game_volume: 0.78
+  smart_duck: true
+  loudnorm: true
 
 watermark:
   enabled: false
@@ -74,5 +76,13 @@ editing:
   climax_shake: true
   spell_bloom: 0.44
   cinema_bars: 0.105
+  hit_stop_sec: 0.08
   impact_sfx: true
   target_clip_sec: 10.5
+
+callout:
+  enabled: true
+  duration_sec: 3.0
+  delay_sec: 0.4
+  style: esports_bar
+  position: bottom_center

@@ -33,21 +33,49 @@ from compositor_assets import (  # noqa: F401 - re-exported for callers/tests
     _resample_lanczos, _resolve_templates_root, _rounded_mask,
     card_context, find_font, format_text, load_font, prepare_assets,
     quality_encode_args, render_badge_png, render_fg_frame_png,
-    render_watermark_png, resolve_bgm_path, resolve_watermark_text, wrap_text,
+    render_watermark_png, resolve_bgm_path, resolve_callout_enabled,
+    resolve_watermark_text, wrap_text,
 )
 from compositor_cards import (  # noqa: F401 - re-exported for callers/tests
     _gradient_canvas, _render_esports_card_png, _render_viral_headline_png,
-    render_card_png, render_headline_png,
+    render_callout_png, render_card_png, render_headline_png,
 )
 from compositor_filters import (  # noqa: F401 - re-exported for callers/tests
     ComposePlan, MontagePlan, Segment,
     _atempo_chain, _audio_chain, _clip_fx_filters, _color_grade_filters,
     _impact_shake_filters, _phase_audio_chain, _phase_video_chain,
-    _video_chain, badge_overlay_xy, badge_windows, body_window,
-    build_compose_plan, build_timeline, overlay_xy, watermark_overlay_xy,
+    _pick_best_clip_index, _video_chain, append_audio_mix_filters,
+    append_callout_overlays, badge_overlay_xy, badge_windows, body_window,
+    build_compose_plan, build_timeline, callout_overlay_xy, clamp_poster_sec,
+    overlay_xy, watermark_overlay_xy,
 )
 
 log = logging.getLogger("compositor")
+
+HIGH_IMPACT_TYPES = frozenset({"rampage", "ultra_kill", "burst_delete"})
+
+
+def _spec_field(spec: Any, key: str, default: Any = "") -> Any:
+    if spec is None:
+        return default
+    if isinstance(spec, Mapping):
+        val = spec.get(key)
+        return default if val is None else val
+    val = getattr(spec, key, None)
+    return default if val is None else val
+
+
+def _clip_eligible_for_hit_stop(
+    label: str,
+    clip_type: str = "",
+    clip_score: float = 0.0,
+) -> bool:
+    if float(clip_score or 0.0) >= 50.0:
+        return True
+    norm_type = str(clip_type or "").strip().lower().replace(" ", "_")
+    norm_lbl = str(label or "").strip().lower().replace(" ", "_")
+    return norm_type in HIGH_IMPACT_TYPES or norm_lbl in HIGH_IMPACT_TYPES
+
 
 def build_montage_plan(template: Template, clip_paths: Sequence[str],
                        clip_durations: Sequence[float], labels: Sequence[str],
@@ -55,6 +83,7 @@ def build_montage_plan(template: Template, clip_paths: Sequence[str],
                        intro_png: Optional[str] = None,
                        outro_png: Optional[str] = None,
                        badge_pngs: Optional[Sequence[str]] = None,
+                       callout_pngs: Optional[Sequence[Optional[str]]] = None,
                        watermark_png: Optional[str] = None,
                        headline_png: Optional[str] = None,
                        fg_frame_png: Optional[str] = None,
@@ -62,6 +91,9 @@ def build_montage_plan(template: Template, clip_paths: Sequence[str],
                        sfx_wav_path: Optional[str] = None,
                        beat_map: Optional[Any] = None,
                        beat_grid: Optional[Any] = None,
+                       clip_events: Optional[Sequence[Sequence[Any]]] = None,
+                       clip_scores: Optional[Sequence[float]] = None,
+                       clip_types: Optional[Sequence[str]] = None,
                        quality: Optional[str] = None,
                        crf: Optional[int] = None,
                        preset: str = "veryfast") -> MontagePlan:
@@ -86,8 +118,8 @@ def build_montage_plan(template: Template, clip_paths: Sequence[str],
     # Each "unit" is joined to the next via xfade (hook flash-cut or main transition).
     # Inside a main clip unit, its speed-ramp phases are seamlessly concat'd!
     # unit tuple: (kind, v_lbl, a_lbl, dur, transition_to_next_type, transition_to_next_dur,
-    #              clip_index, local_hit_offsets, local_climax_window)
-    units: List[Tuple[str, str, str, float, str, float, int, List[float], Optional[Tuple[float, float]]]] = []
+    #              clip_index, local_hit_offsets, local_climax_window, local_micro_hits)
+    units: List[Tuple[str, str, str, float, str, float, int, List[float], Optional[Tuple[float, float]], List[float]]] = []
 
     def add_still_unit(png: Optional[str], duration: float, what: str, unit_kind: str) -> None:
         nonlocal idx
@@ -106,7 +138,7 @@ def build_montage_plan(template: Template, clip_paths: Sequence[str],
                      "atrim=0:%.3f,asetpts=PTS-STARTPTS[%s]" % (a_i, duration, al))
         units.append((unit_kind, vl, al, float(duration),
                       template.transition.type, float(template.transition.duration_sec),
-                      -1, [], None))
+                      -1, [], None, []))
 
     # 1. Cold-open explosive hook preview (beat-locked half-bar/bar cuts right at t=0!)
     flash_tr = 0.12
@@ -128,7 +160,7 @@ def build_montage_plan(template: Template, clip_paths: Sequence[str],
             # Staccato flash-cut between hooks; snappy transition out of last hook onto Bar Downbeat
             tr_type = "fadewhite" if hi < len(hook_cuts) - 1 else template.transition.type
             tr_dur = flash_tr if hi < len(hook_cuts) - 1 else hook_exit_tr
-            units.append(("hook", vl, al, hphase.out_duration, tr_type, tr_dur, -1, [0.0], None))
+            units.append(("hook", vl, al, hphase.out_duration, tr_type, tr_dur, -1, [0.0], None, []))
 
     # 2. Optional intro card (placed after cold-open hook if both enabled, or at t=0)
     if template.intro.enabled:
@@ -139,15 +171,28 @@ def build_montage_plan(template: Template, clip_paths: Sequence[str],
     buildup_speeds: List[float] = []
     for ci, (path, dur, pk) in enumerate(zip(clip_paths, clip_durations, peaks)):
         has_next_unit = (ci < len(clip_paths) - 1) or template.outro.enabled
+        c_score = float(clip_scores[ci]) if (clip_scores is not None and ci < len(clip_scores)) else 0.0
+        c_type = str(clip_types[ci]) if (clip_types is not None and ci < len(clip_types)) else ""
+        c_hit_stop = (
+            float(ed.hit_stop_sec)
+            if (float(ed.hit_stop_sec) > 0.0 and _clip_eligible_for_hit_stop(labels[ci], c_type, c_score))
+            else 0.0
+        )
         phases = montage.plan_clip_phases(
             dur, pk,
             trim_dead_air=ed.trim_dead_air,
             speed_ramp=ed.speed_ramp,
             climax_zoom=ed.climax_zoom,
             target_clip_sec=ed.target_clip_sec,
+            slow_speed=ed.climax_speed,
+            hit_stop_sec=c_hit_stop,
             beat_grid=grid,
             transition_out=(main_tr if has_next_unit else 0.0),
         )
+        ev_list = clip_events[ci] if (clip_events is not None and ci < len(clip_events)) else None
+        src_micro = montage.detect_micro_hit_offsets(ev_list, pk) if ev_list else []
+        phases, local_micro_hits = montage.attach_micro_hits(phases, src_micro)
+
         for ph in phases:
             if ph.kind == "buildup":
                 buildup_speeds.append(round(ph.speed, 4))
@@ -184,7 +229,7 @@ def build_montage_plan(template: Template, clip_paths: Sequence[str],
                          % ("".join("[%s]" % s for s in pa_labels), len(phases), al))
         units.append(("clip", vl, al, unit_dur,
                       template.transition.type, main_tr,
-                      ci, local_hits, climax_win))
+                      ci, local_hits, climax_win, local_micro_hits))
 
     # 4. Optional outro card
     if template.outro.enabled:
@@ -205,15 +250,18 @@ def build_montage_plan(template: Template, clip_paths: Sequence[str],
             cursor = cursor + u[3]
     total = round(cursor, 3)
 
-    # Collect exact output hit timestamps, main climax drop timestamps & climax-only badge windows
+    # Collect exact output hit timestamps, main climax drop timestamps, micro-hits & badge/callout windows
     hit_times: List[float] = []
     drop_times: List[float] = []
+    clip_drop_map: Dict[int, float] = {}
+    micro_hit_times: List[float] = []
     windows: List[Tuple[int, float, float]] = []
+    clip_unit_windows: List[Tuple[int, float, float]] = []
     hook_end = 0.0
     body_begin = total
     body_end = 0.0
     for ui, u in enumerate(units):
-        ukind, _vl, _al, udur, _tt, _td, ci, lhits, cwin = u
+        ukind, _vl, _al, udur, _tt, _td, ci, lhits, cwin, lmicro = u
         u_start = unit_starts[ui]
         if ukind == "hook":
             next_start = unit_starts[ui + 1] if ui + 1 < len(units) else round(u_start + udur, 3)
@@ -226,7 +274,12 @@ def build_montage_plan(template: Template, clip_paths: Sequence[str],
             hit_times.append(t_hit)
             if ukind == "clip":
                 drop_times.append(t_hit)
+                if ci >= 0 and ci not in clip_drop_map:
+                    clip_drop_map[ci] = t_hit
+        for lm in lmicro:
+            micro_hit_times.append(round(u_start + lm, 3))
         if ukind == "clip" and ci >= 0:
+            clip_unit_windows.append((ci, u_start, round(u_start + udur, 3)))
             if cwin is not None:
                 b0 = round(u_start + cwin[0], 3)
                 b1 = round(min(u_start + udur, u_start + cwin[1]), 3)
@@ -331,6 +384,10 @@ def build_montage_plan(template: Template, clip_paths: Sequence[str],
                 % (vcur, badge_inputs[clip_index], xexpr, yexpr, begin, end, nxt))
             vcur = nxt
 
+    vcur, idx, co_windows = append_callout_overlays(
+        template, cmd, parts, vcur, idx, clip_unit_windows, callout_pngs,
+    )
+
     if template.effects.progress_bar:
         pb_hex = (template.effects.progress_bar_color or template.badge.accent_color).lstrip("#")
         bar_h = 5
@@ -358,11 +415,6 @@ def build_montage_plan(template: Template, clip_paths: Sequence[str],
     parts.append("[%s]scale=out_range=tv,format=yuv420p[vout]" % vcur)
 
     # Audio mixing: game audio + section-stitched real BGM + subtle cinema impact SFX
-    mix_inputs: List[str] = []
-    game_vol = template.audio.duck_game_volume if (bgm_input is not None or sfx_input is not None) else 1.0
-    parts.append("[%s]volume=%.3f[agame]" % (acur, game_vol))
-    mix_inputs.append("[agame]")
-
     bgm_stitched = False
     if bgm_input is not None:
         if resolved_beat_map is not None:
@@ -382,7 +434,6 @@ def build_montage_plan(template: Template, clip_paths: Sequence[str],
                 "[%d:a]atrim=start=%.3f:duration=%.3f,asetpts=PTS-STARTPTS,aresample=48000,"
                 "aformat=sample_fmts=fltp:channel_layouts=stereo,volume=%.3f[abgm]"
                 % (bgm_input, bgm_trim_start, total, template.audio.bgm_volume))
-        mix_inputs.append("[abgm]")
 
     if sfx_input is not None:
         sfx_vol = 0.62 if bgm_input is not None else 0.78
@@ -390,22 +441,19 @@ def build_montage_plan(template: Template, clip_paths: Sequence[str],
             "[%d:a]atrim=0:%.3f,asetpts=PTS-STARTPTS,aresample=48000,"
             "aformat=sample_fmts=fltp:channel_layouts=stereo,volume=%.2f[asfx]"
             % (sfx_input, total, sfx_vol))
-        mix_inputs.append("[asfx]")
 
-    audio_fade = float(template.effects.audio_fade_sec)
-    if len(mix_inputs) == 1:
-        amix_lbl = "agame"
+    append_audio_mix_filters(
+        template, parts, acur, total,
+        has_bgm=(bgm_input is not None), has_sfx=(sfx_input is not None),
+    )
+
+    best_ci = _pick_best_clip_index(len(clip_paths), clip_scores)
+    if best_ci in clip_drop_map:
+        rec_poster = clamp_poster_sec(clip_drop_map[best_ci] + 0.14, total)
+    elif drop_times:
+        rec_poster = clamp_poster_sec(drop_times[0] + 0.14, total)
     else:
-        amix_lbl = "amix0" if audio_fade > 0 else "aout"
-        parts.append("%samix=inputs=%d:duration=first:dropout_transition=0:normalize=0[%s]"
-                     % ("".join(mix_inputs), len(mix_inputs), amix_lbl))
-
-    if audio_fade > 0:
-        fd = min(audio_fade, max(0.05, total / 3.0))
-        parts.append("[%s]afade=t=in:st=0:d=%.3f,afade=t=out:st=%.3f:d=%.3f[aout]"
-                     % (amix_lbl, fd, max(0.0, total - fd), fd))
-    elif amix_lbl != "aout":
-        parts.append("[%s]anull[aout]" % amix_lbl)
+        rec_poster = clamp_poster_sec((body_begin + body_end) * 0.5, total)
 
     gop = max(1, int(fps) * 2)
     keyint_min = max(1, int(fps))
@@ -426,6 +474,8 @@ def build_montage_plan(template: Template, clip_paths: Sequence[str],
         badge_windows=windows, peaks=list(peaks),
         drop_times=drop_times, hook_end=round(hook_end, 3), bpm=float(grid.bpm),
         buildup_speeds=buildup_speeds, bgm_stitched=bgm_stitched,
+        micro_hit_times=micro_hit_times, callout_windows=co_windows,
+        recommended_poster_sec=rec_poster,
     )
 
 
@@ -445,6 +495,8 @@ def compose_template(template: Template, clip_paths: Sequence[str], labels: Sequ
                      asset_dir: Optional[str] = None, quality: str = QUALITY_SOCIAL,
                      render_options: Optional[Mapping[str, Any]] = None,
                      clip_events: Optional[Sequence[Sequence[Any]]] = None,
+                     clip_specs: Optional[Sequence[Any]] = None,
+                     plan_out: Optional[Dict[str, Any]] = None,
                      crf: Optional[int] = None,
                      preset: str = "veryfast", timeout: float = 3600.0) -> str:
     """Render ``out_path`` from the clean clips using ``template``."""
@@ -458,12 +510,27 @@ def compose_template(template: Template, clip_paths: Sequence[str], labels: Sequ
     durations = [probe_duration(p) for p in clip_paths]
     context = card_context(meta, len(clip_paths), render_options=opts)
 
+    clip_label_cns: Optional[List[str]] = None
+    clip_summaries: Optional[List[str]] = None
+    clip_scores: Optional[List[float]] = None
+    clip_types: Optional[List[str]] = None
+    if clip_specs is not None and len(clip_specs) == len(clip_paths):
+        clip_label_cns = [str(_spec_field(s, "label_cn", "")).strip() for s in clip_specs]
+        clip_summaries = [str(_spec_field(s, "summary", "")).strip() for s in clip_specs]
+        clip_scores = [float(_spec_field(s, "score", 0.0) or 0.0) for s in clip_specs]
+        clip_types = [str(_spec_field(s, "type", "")).strip() for s in clip_specs]
+
     owns_assets = asset_dir is None and work_dir is None
     adir = asset_dir or (os.path.join(work_dir, "template-assets") if work_dir
                          else tempfile.mkdtemp(prefix="compose-assets-"))
     os.makedirs(adir, exist_ok=True)
     try:
-        assets = prepare_assets(template, labels, context, adir, render_options=opts)
+        assets = prepare_assets(
+            template, labels, context, adir,
+            render_options=opts,
+            label_cns=clip_label_cns,
+            summaries=clip_summaries,
+        )
         bgm = resolve_bgm_path(template, opts.get("bgm"))
         if template.editing.mode != "none":
             beat_map = audio_beats.load_beat_map(bgm) if bgm else None
@@ -483,9 +550,11 @@ def compose_template(template: Template, clip_paths: Sequence[str], labels: Sequ
             plan = build_montage_plan(
                 template, list(clip_paths), durations, list(labels), peaks, out_path,
                 intro_png=assets["intro"], outro_png=assets["outro"],
-                badge_pngs=assets["badges"], watermark_png=assets["watermark"],
+                badge_pngs=assets["badges"], callout_pngs=assets.get("callouts"),
+                watermark_png=assets["watermark"],
                 headline_png=assets["headline"], fg_frame_png=assets["fg_frame"],
                 bgm_path=bgm, sfx_wav_path=sfx_wav, beat_map=beat_map, beat_grid=grid,
+                clip_events=clip_events, clip_scores=clip_scores, clip_types=clip_types,
                 quality=effective_quality, crf=crf, preset=preset)
             if sfx_wav:
                 montage.synthesize_impact_sfx_track(
@@ -493,10 +562,11 @@ def compose_template(template: Template, clip_paths: Sequence[str], labels: Sequ
                     plan.hit_times,
                     plan.whoosh_times,
                     sfx_wav,
+                    micro_hit_times=plan.micro_hit_times,
                 )
             log.info(
                 "montage beat-lock: bpm=%.1f bgm=%s stitched=%s buildup_speeds=%s "
-                "peaks=%s hook_end=%.3fs drops=%s hits=%s",
+                "peaks=%s hook_end=%.3fs drops=%s hits=%s micro_hits=%s poster=%.3fs",
                 plan.bpm,
                 os.path.basename(bgm) if bgm else "none",
                 plan.bgm_stitched,
@@ -505,14 +575,32 @@ def compose_template(template: Template, clip_paths: Sequence[str], labels: Sequ
                 plan.hook_end,
                 plan.drop_times,
                 plan.hit_times,
+                plan.micro_hit_times,
+                plan.recommended_poster_sec or 0.0,
             )
         else:
+            std_peaks: Optional[List[Optional[float]]] = None
+            if clip_events is not None:
+                std_peaks = []
+                for i, d in enumerate(durations):
+                    ev = clip_events[i] if i < len(clip_events) else None
+                    if ev:
+                        entries = montage._normalize_explicit_peaks(ev)
+                        best = max(entries, key=montage._peak_rank_key) if entries else None
+                        std_peaks.append(best[0] if best is not None else None)
+                    else:
+                        std_peaks.append(None)
             plan = build_compose_plan(
                 template, list(clip_paths), durations, list(labels), out_path,
                 intro_png=assets["intro"], outro_png=assets["outro"],
-                badge_pngs=assets["badges"], watermark_png=assets["watermark"],
+                badge_pngs=assets["badges"], callout_pngs=assets.get("callouts"),
+                watermark_png=assets["watermark"],
                 headline_png=assets["headline"], fg_frame_png=assets["fg_frame"],
-                bgm_path=bgm, quality=effective_quality, crf=crf, preset=preset)
+                bgm_path=bgm, clip_scores=clip_scores, clip_peaks=std_peaks,
+                quality=effective_quality, crf=crf, preset=preset)
+        if plan_out is not None:
+            plan_out["recommended_poster_sec"] = plan.recommended_poster_sec
+            plan_out["expected_duration"] = plan.expected_duration
         log.info("compose template=%s mode=%s quality=%s clips=%d expected=%.2fs -> %s",
                  template.id, template.editing.mode, effective_quality, len(clip_paths),
                  plan.expected_duration, out_path)

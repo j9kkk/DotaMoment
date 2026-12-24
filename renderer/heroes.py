@@ -183,11 +183,16 @@ CLIP_LABEL_CN_MAP: Dict[str, str] = {
     "CLUTCH SAVE": "极限救人",
     "SOLO OUTPLAY": "以少打多",
     "BURST DELETE": "瞬间秒杀",
+    "CLUTCH INTERRUPT": "极限断大",
+    "TP COUNTERGANK": "千里支援",
     "SKIRMISH": "连续收割",
     "HIGHLIGHT": "天秀高光",
     "CUSTOM": "高光时刻",
     "CUSTOM CLIP": "自定义高光",
 }
+
+#: Alias for callers referencing ``CLIP_LABEL_CN``.
+CLIP_LABEL_CN = CLIP_LABEL_CN_MAP
 
 
 def hero_slug(npc_name: str) -> str:

@@ -2,14 +2,64 @@
 
 from __future__ import annotations
 
+import logging
+import shutil
+import subprocess
 from dataclasses import dataclass, field
-from typing import List, Optional, Sequence, Tuple
+from functools import lru_cache
+from typing import Dict, List, Optional, Sequence, Tuple
 
 import montage
 from compositor_assets import (
     QUALITY_SOCIAL, _fg_band_rect, quality_encode_args,
 )
 from templates import Template
+
+log = logging.getLogger("compositor")
+
+
+@lru_cache(maxsize=None)
+def _has_ffmpeg_filter(filter_name: str) -> bool:
+    """Return True if the installed FFmpeg supports ``filter_name`` (defaults True if ffmpeg absent)."""
+    if not shutil.which("ffmpeg"):
+        return True
+    try:
+        proc = subprocess.run(
+            ["ffmpeg", "-hide_banner", "-filters"],
+            capture_output=True, text=True, timeout=10,
+        )
+        if proc.returncode != 0:
+            return True
+        return filter_name in (proc.stdout or "")
+    except (OSError, subprocess.SubprocessError):
+        return True
+
+
+def _pick_best_clip_index(count: int, clip_scores: Optional[Sequence[float]] = None) -> int:
+    """Pick the highest-scoring clip index (ties -> first; fallback -> 0)."""
+    if count <= 0:
+        return 0
+    if not clip_scores:
+        return 0
+    best_i = 0
+    best_s = float("-inf")
+    for i in range(min(count, len(clip_scores))):
+        try:
+            s = float(clip_scores[i])
+        except (TypeError, ValueError):
+            s = 0.0
+        if s > best_s:
+            best_s = s
+            best_i = i
+    return best_i
+
+
+def clamp_poster_sec(target: float, total: float) -> float:
+    """Clamp a recommended poster timestamp cleanly inside ``[0.1, total - 0.1]``."""
+    tot = max(0.0, float(total))
+    if tot <= 0.25:
+        return round(max(0.0, tot * 0.5), 3)
+    return round(max(0.1, min(tot - 0.1, float(target))), 3)
 
 # --------------------------------------------------------------------------- #
 # timeline + filtergraph (pure, unit tested)
@@ -31,6 +81,8 @@ class ComposePlan:
     badge_windows: List[Tuple[int, float, float]]
     headline_window: Optional[Tuple[float, float]] = None
     has_watermark: bool = False
+    callout_windows: List[Tuple[int, float, float]] = field(default_factory=list)
+    recommended_poster_sec: Optional[float] = None
 
 
 def build_timeline(durations: Sequence[float], transition: float) -> Tuple[List[float], float]:
@@ -128,6 +180,150 @@ def watermark_overlay_xy(template: Template) -> Tuple[str, str]:
     }[wm.position]
 
 
+def callout_overlay_xy(template: Template, begin: float) -> Tuple[str, str]:
+    """FFmpeg overlay ``x``/``y`` with smooth cubic ease-out slide-in for lower-third callouts."""
+    pos = template.callout.position
+    if template.layout.mode == "blur_pad":
+        _fx0, fy0, _fx1, fy1 = _fg_band_rect(template)
+        base_bottom_y = "%d-h" % max(24, fy1 - 24)
+        base_top_y = "%d" % max(24, fy0 + 24)
+    elif template.editing.cinema_bars > 0:
+        bar_h = max(4, int(round(template.height * float(template.editing.cinema_bars))) // 2 * 2)
+        base_bottom_y = "H-h-%d" % (bar_h + 24)
+        base_top_y = "%d" % (bar_h + 24)
+    else:
+        base_bottom_y = "H-h-180"
+        base_top_y = "48"
+
+    if pos == "top_center":
+        x_expr = "(W-w)/2"
+        base_y = base_top_y
+        sign = "-"
+    elif pos == "bottom_left":
+        x_expr = "56"
+        base_y = base_bottom_y
+        sign = "+"
+    else:  # bottom_center
+        x_expr = "(W-w)/2"
+        base_y = base_bottom_y
+        sign = "+"
+    ease = "pow(max(0\\,1-(t-%.3f)/0.280)\\,3)" % begin
+    y_expr = "'(%s)%s28*%s'" % (base_y, sign, ease)
+    return x_expr, y_expr
+
+
+def append_callout_overlays(
+    template: Template,
+    cmd: List[str],
+    parts: List[str],
+    vcur: str,
+    idx: int,
+    clip_windows: Sequence[Tuple[int, float, float]],
+    callout_pngs: Optional[Sequence[Optional[str]]],
+) -> Tuple[str, int, List[Tuple[int, float, float]]]:
+    """Attach per-clip lower-third callout PNG overlays with slide-in & alpha fade."""
+    if not callout_pngs:
+        return vcur, idx, []
+    fps = template.fps
+    delay = float(template.callout.delay_sec)
+    dur_limit = float(template.callout.duration_sec)
+    windows: List[Tuple[int, float, float]] = []
+    for clip_index, clip_begin, clip_end in clip_windows:
+        if clip_index < 0 or clip_index >= len(callout_pngs):
+            continue
+        png = callout_pngs[clip_index]
+        if not png:
+            continue
+        c_begin = round(clip_begin + delay, 3)
+        c_end = round(min(clip_end, c_begin + dur_limit), 3)
+        if c_end <= c_begin + 0.15:
+            continue
+        c_dur = round(c_end - c_begin, 3)
+        fade_d = round(min(0.25, c_dur / 3.0), 3)
+        fade_out_st = round(max(0.0, c_dur - fade_d), 3)
+        cmd.extend(["-loop", "1", "-framerate", str(fps), "-t", "%.3f" % c_dur, "-i", png])
+        co_in = idx
+        idx += 1
+        co_lbl = "co%d" % clip_index
+        parts.append(
+            "[%d:v]format=rgba,fade=t=in:st=0:d=%.3f:alpha=1,"
+            "fade=t=out:st=%.3f:d=%.3f:alpha=1,setpts=PTS+%.3f/TB[%s]"
+            % (co_in, fade_d, fade_out_st, fade_d, c_begin, co_lbl)
+        )
+        xexpr, yexpr = callout_overlay_xy(template, c_begin)
+        nxt = "vco%d" % clip_index
+        parts.append(
+            "[%s][%s]overlay=x=%s:y=%s:enable='gte(t\\,%.3f)*lt(t\\,%.3f)':eof_action=pass:format=auto[%s]"
+            % (vcur, co_lbl, xexpr, yexpr, c_begin, c_end, nxt)
+        )
+        vcur = nxt
+        windows.append((clip_index, c_begin, c_end))
+    return vcur, idx, windows
+
+
+def append_audio_mix_filters(
+    template: Template,
+    parts: List[str],
+    acur: str,
+    total: float,
+    *,
+    has_bgm: bool,
+    has_sfx: bool,
+) -> None:
+    """Append smart sidechain ducking, amix, fade, and optional EBU R128 loudnorm."""
+    audio_fade = float(template.effects.audio_fade_sec)
+    want_smart_duck = bool(template.audio.smart_duck) and has_bgm
+    if want_smart_duck and not _has_ffmpeg_filter("sidechaincompress"):
+        log.warning("FFmpeg 缺少 sidechaincompress 滤镜，安全降级为静态音量混合")
+        want_smart_duck = False
+    want_loudnorm = bool(template.audio.loudnorm)
+    if want_loudnorm and not _has_ffmpeg_filter("loudnorm"):
+        log.warning("FFmpeg 缺少 loudnorm 滤镜，跳过响度标准化")
+        want_loudnorm = False
+
+    mix_inputs: List[str] = []
+    if has_bgm or has_sfx:
+        parts.append("[%s]volume=%.3f[agame]" % (acur, template.audio.duck_game_volume))
+        if want_smart_duck:
+            parts.append("[agame]asplit=2[agame_mix][agame_sc]")
+            parts.append(
+                "[abgm][agame_sc]sidechaincompress=threshold=0.04:ratio=3.5:attack=40:release=320:makeup=1[abgm_duck]"
+            )
+            mix_inputs.append("[agame_mix]")
+            mix_inputs.append("[abgm_duck]")
+        else:
+            mix_inputs.append("[agame]")
+            if has_bgm:
+                mix_inputs.append("[abgm]")
+        if has_sfx:
+            mix_inputs.append("[asfx]")
+    else:
+        mix_inputs.append("[%s]" % acur)
+
+    has_post = audio_fade > 0 or want_loudnorm
+    if len(mix_inputs) == 1:
+        cur = acur if not (has_bgm or has_sfx) else "agame"
+    else:
+        amix_lbl = "amix0" if has_post else "aout"
+        parts.append("%samix=inputs=%d:duration=first:dropout_transition=0:normalize=0[%s]"
+                     % ("".join(mix_inputs), len(mix_inputs), amix_lbl))
+        cur = amix_lbl
+
+    if audio_fade > 0:
+        fd = min(audio_fade, max(0.05, total / 3.0))
+        fade_out_lbl = "afaded" if want_loudnorm else "aout"
+        parts.append("[%s]afade=t=in:st=0:d=%.3f,afade=t=out:st=%.3f:d=%.3f[%s]"
+                     % (cur, fd, max(0.0, total - fd), fd, fade_out_lbl))
+        cur = fade_out_lbl
+
+    if want_loudnorm:
+        parts.append("[%s]loudnorm=I=-14:TP=-1.5:LRA=11,aresample=48000[aout]" % cur)
+        cur = "aout"
+
+    if cur != "aout":
+        parts.append("[%s]anull[aout]" % cur)
+
+
 def _color_grade_filters(color_grade: str) -> List[str]:
     if color_grade == "vivid_esports":
         return [
@@ -145,6 +341,11 @@ def _color_grade_filters(color_grade: str) -> List[str]:
             "eq=contrast=1.10:saturation=1.14:brightness=0.00",
             "colorbalance=rs=-0.04:gs=0.00:bs=0.06:rh=0.07:gh=0.03:bh=-0.05",
             "unsharp=5:5:0.35:5:5:0.0",
+        ]
+    if color_grade == "natural_pro":
+        return [
+            "eq=contrast=1.04:saturation=1.06:brightness=0.00",
+            "unsharp=5:5:0.25:5:5:0.0",
         ]
     return []
 
@@ -234,10 +435,13 @@ def build_compose_plan(template: Template, clip_paths: Sequence[str],
                        out_path: str, *, intro_png: Optional[str] = None,
                        outro_png: Optional[str] = None,
                        badge_pngs: Optional[Sequence[str]] = None,
+                       callout_pngs: Optional[Sequence[Optional[str]]] = None,
                        watermark_png: Optional[str] = None,
                        headline_png: Optional[str] = None,
                        fg_frame_png: Optional[str] = None,
                        bgm_path: Optional[str] = None,
+                       clip_scores: Optional[Sequence[float]] = None,
+                       clip_peaks: Optional[Sequence[Optional[float]]] = None,
                        quality: Optional[str] = None,
                        crf: Optional[int] = None,
                        preset: str = "veryfast") -> ComposePlan:
@@ -348,9 +552,13 @@ def build_compose_plan(template: Template, clip_paths: Sequence[str],
             % (vcur, fg_frame_input, fb_begin, fb_end))
         vcur = "vfr"
 
+    clip_time_windows = [
+        (ci, begin, end) for ci, (begin, end) in badge_windows(segments, starts, total, transition)
+    ]
+
     windows: List[Tuple[int, float, float]] = []
     if template.badge.enabled:
-        for clip_index, (begin, end) in badge_windows(segments, starts, total, transition):
+        for clip_index, begin, end in clip_time_windows:
             xexpr, yexpr = badge_overlay_xy(template, begin)
             nxt = "vb%d" % clip_index
             parts.append(
@@ -358,6 +566,10 @@ def build_compose_plan(template: Template, clip_paths: Sequence[str],
                 % (vcur, badge_inputs[clip_index], xexpr, yexpr, begin, end, nxt))
             vcur = nxt
             windows.append((clip_index, begin, end))
+
+    vcur, idx, co_windows = append_callout_overlays(
+        template, cmd, parts, vcur, idx, clip_time_windows, callout_pngs,
+    )
 
     if template.effects.progress_bar:
         pb_hex = (template.effects.progress_bar_color or template.badge.accent_color).lstrip("#")
@@ -391,26 +603,31 @@ def build_compose_plan(template: Template, clip_paths: Sequence[str],
     # (wf-recorder writes yuvj420p; format=yuv420p alone would keep pc range).
     parts.append("[%s]scale=out_range=tv,format=yuv420p[vout]" % vcur)
 
-    audio_fade = float(template.effects.audio_fade_sec)
     if bgm_input is not None:
-        parts.append("[%s]volume=%.3f[agame]" % (acur, template.audio.duck_game_volume))
         parts.append(
             "[%d:a]atrim=0:%.3f,asetpts=PTS-STARTPTS,aresample=48000,"
             "aformat=sample_fmts=fltp:channel_layouts=stereo,volume=%.3f[abgm]"
             % (bgm_input, total, template.audio.bgm_volume))
-        mix_out = "amix0" if audio_fade > 0 else "aout"
-        parts.append("[agame][abgm]amix=inputs=2:duration=first:dropout_transition=0:"
-                     "normalize=0[%s]" % mix_out)
-        if audio_fade > 0:
-            fd = min(audio_fade, max(0.05, total / 3.0))
-            parts.append("[amix0]afade=t=in:st=0:d=%.3f,afade=t=out:st=%.3f:d=%.3f[aout]"
-                         % (fd, max(0.0, total - fd), fd))
-    elif audio_fade > 0:
-        fd = min(audio_fade, max(0.05, total / 3.0))
-        parts.append("[%s]afade=t=in:st=0:d=%.3f,afade=t=out:st=%.3f:d=%.3f[aout]"
-                     % (acur, fd, max(0.0, total - fd), fd))
-    else:
-        parts.append("[%s]anull[aout]" % acur)
+    append_audio_mix_filters(
+        template, parts, acur, total,
+        has_bgm=(bgm_input is not None), has_sfx=False,
+    )
+
+    best_ci = _pick_best_clip_index(len(clip_paths), clip_scores)
+    best_seg_start = 0.0
+    best_seg_dur = float(clip_durations[best_ci])
+    for seg_i, seg in enumerate(segments):
+        if seg.kind == "clip" and seg.clip_index == best_ci:
+            best_seg_start = starts[seg_i]
+            best_seg_dur = seg.duration
+            break
+    peak_off: Optional[float] = None
+    if clip_peaks is not None and best_ci < len(clip_peaks) and clip_peaks[best_ci] is not None:
+        peak_off = max(0.2, min(best_seg_dur - 0.2, float(clip_peaks[best_ci])))
+    rec_poster = clamp_poster_sec(
+        best_seg_start + (peak_off if peak_off is not None else best_seg_dur * 0.5),
+        total,
+    )
 
     gop = max(1, int(fps) * 2)
     keyint_min = max(1, int(fps))
@@ -428,6 +645,7 @@ def build_compose_plan(template: Template, clip_paths: Sequence[str],
     return ComposePlan(
         cmd=cmd, graph=graph, expected_duration=total, badge_windows=windows,
         headline_window=hl_window, has_watermark=watermark_input is not None,
+        callout_windows=co_windows, recommended_poster_sec=rec_poster,
     )
 
 
@@ -464,6 +682,9 @@ class MontagePlan:
     bpm: float = 128.0
     buildup_speeds: List[float] = field(default_factory=list)
     bgm_stitched: bool = False
+    micro_hit_times: List[float] = field(default_factory=list)
+    callout_windows: List[Tuple[int, float, float]] = field(default_factory=list)
+    recommended_poster_sec: Optional[float] = None
 
 
 def _phase_video_chain(template: Template, v_input: int, phase: montage.SubPhase,
@@ -496,24 +717,41 @@ def _phase_video_chain(template: Template, v_input: int, phase: montage.SubPhase
             denom = max(2.2, 5.5 - 3.0 * float(fx.vignette))
             steps.append("vignette=angle=PI/%.2f" % denom)
 
-        # Dynamic camera zoom + damped climax impact shake via zoompan
+        # Dynamic camera zoom + damped climax impact shake + multi-hit micro-shake via zoompan
         want_zoom = abs(phase.zoom_start - 1.0) > 0.005 or abs(phase.zoom_end - 1.0) > 0.005
         want_shake = phase.impact_hit and ed.climax_shake
-        if want_zoom or want_shake:
+        want_micro = bool(phase.micro_hit_offsets)
+        if want_zoom or want_shake or want_micro:
             z0 = max(1.0, float(phase.zoom_start))
             z1 = max(1.0, float(phase.zoom_end))
             if want_shake and z0 < 1.06:
                 z0 = 1.06
             if want_shake and z1 < 1.04:
                 z1 = 1.04
+            if want_micro:
+                z0 = max(z0, 1.03)
+                z1 = max(z1, 1.03)
             z_expr = "%.4f+(%.4f)*min(1\\,in/%d)" % (z0, z1 - z0, n_frames)
+            x_terms = ["iw/2-(iw/zoom/2)"]
+            y_terms = ["ih/2-(ih/zoom/2)"]
             if want_shake:
                 sf = max(6, int(round(0.32 * fps)))
-                x_expr = "iw/2-(iw/zoom/2)+if(lt(in\\,%d)\\,14*(1-in/%d)*sin(in*1.15)\\,0)" % (sf, sf)
-                y_expr = "ih/2-(ih/zoom/2)+if(lt(in\\,%d)\\,10*(1-in/%d)*cos(in*0.95)\\,0)" % (sf, sf)
-            else:
-                x_expr = "iw/2-(iw/zoom/2)"
-                y_expr = "ih/2-(ih/zoom/2)"
+                x_terms.append("if(lt(in\\,%d)\\,14*(1-in/%d)*sin(in*1.15)\\,0)" % (sf, sf))
+                y_terms.append("if(lt(in\\,%d)\\,10*(1-in/%d)*cos(in*0.95)\\,0)" % (sf, sf))
+            if want_micro:
+                msf = max(4, int(round(0.14 * fps)))
+                for mh_t in phase.micro_hit_offsets:
+                    mf = max(0, int(round(float(mh_t) * fps)))
+                    x_terms.append(
+                        "if(between(in\\,%d\\,%d)\\,7*(1-(in-%d)/%d)*sin((in-%d)*1.40)\\,0)"
+                        % (mf, mf + msf, mf, msf, mf)
+                    )
+                    y_terms.append(
+                        "if(between(in\\,%d\\,%d)\\,5*(1-(in-%d)/%d)*cos((in-%d)*1.20)\\,0)"
+                        % (mf, mf + msf, mf, msf, mf)
+                    )
+            x_expr = "+".join(x_terms)
+            y_expr = "+".join(y_terms)
             steps.append(
                 "zoompan=z='%s':d=1:x='%s':y='%s':s=%dx%d:fps=%d,setpts=PTS-STARTPTS"
                 % (z_expr, x_expr, y_expr, fg_w, fg_h, fps))
@@ -544,18 +782,31 @@ def _phase_video_chain(template: Template, v_input: int, phase: montage.SubPhase
             cur = b_out
 
         # Climax hit: RGB chromatic tear + crisp white flash RIGHT ON THE CLIMAX FRAME
+        # (skipped on clean broadcast templates where climax_shake=False, impact_sfx=False, speed>=0.65)
         hit_steps: List[str] = []
-        if phase.impact_hit:
+        if phase.impact_hit and (ed.climax_shake or ed.impact_sfx or phase.speed < 0.65):
             hit_steps.append("format=yuv420p,chromashift=cbh=10:crh=-10:cbv=3:crv=-3:enable='lt(t\\,0.220)'")
             hit_steps.append("fade=t=in:st=0:d=0.110:color=white")
+        # Multi-hit micro-punch: subtle 0.07s white flash on secondary kills
+        for mh_t in phase.micro_hit_offsets:
+            mh_end = round(float(mh_t) + 0.070, 3)
+            hit_steps.append(
+                "drawbox=x=0:y=0:w=iw:h=ih:color=white@0.28:t=fill:enable='between(t\\,%.3f\\,%.3f)'"
+                % (float(mh_t), mh_end)
+            )
         hit_steps.extend(["trim=0:%.3f" % out_dur, "setpts=PTS-STARTPTS", "fps=%d" % fps, "setsar=1", "format=yuv420p"])
         parts.append("[%s]%s[%s]" % (cur, ",".join(hit_steps), dst_lbl))
 
+    hit_stop_flt = (
+        ",tpad=start_duration=%.3f:start_mode=clone,setpts=PTS-STARTPTS" % float(phase.hit_stop_sec)
+        if float(phase.hit_stop_sec) > 0.005 else ""
+    )
+
     if not is_blur:
         parts.append(
-            "[%d:v]setpts=%s,fps=%d,scale=%d:%d:force_original_aspect_ratio=decrease,"
+            "[%d:v]setpts=%s,fps=%d%s,scale=%d:%d:force_original_aspect_ratio=decrease,"
             "pad=%d:%d:(ow-iw)/2:(oh-ih)/2:color=black[%s_n]"
-            % (v_input, pts_expr, fps, w, h, w, h, tag))
+            % (v_input, pts_expr, fps, hit_stop_flt, w, h, w, h, tag))
         _apply_fx_to_fg("%s_n" % tag, out_label)
         return parts
 
@@ -568,7 +819,7 @@ def _phase_video_chain(template: Template, v_input: int, phase: montage.SubPhase
     blur = ",gblur=sigma=%.2f" % sigma if sigma > 0 else ""
     bg_dim = (",eq=brightness=-%.2f:saturation=0.78" % fx.bg_dim) if fx.bg_dim > 0 else ""
 
-    parts.append("[%d:v]setpts=%s,fps=%d,split=2[%s_bg][%s_fg]" % (v_input, pts_expr, fps, tag, tag))
+    parts.append("[%d:v]setpts=%s,fps=%d%s,split=2[%s_bg][%s_fg]" % (v_input, pts_expr, fps, hit_stop_flt, tag, tag))
     parts.append(
         "[%s_bg]scale=%d:%d:force_original_aspect_ratio=increase,crop=%d:%d%s%s,"
         "scale=%d:%d:flags=bilinear,trim=0:%.3f,setpts=PTS-STARTPTS[%s_bg2]"
@@ -593,8 +844,11 @@ def _phase_audio_chain(a_input: int, phase: montage.SubPhase, out_label: str) ->
     ]
     if tempo:
         parts.append(tempo)
-    if phase.speed < 0.75:
+    if phase.speed < 0.70:
         parts.append("lowpass=f=4800")
+    if float(phase.hit_stop_sec) > 0.005:
+        delay_ms = max(1, int(round(float(phase.hit_stop_sec) * 1000.0)))
+        parts.append("adelay=%d|%d" % (delay_ms, delay_ms))
     parts.append("atrim=0:%.3f" % phase.out_duration)
     parts.append("asetpts=PTS-STARTPTS")
     return "[%d:a]%s[%s]" % (a_input, ",".join(parts), out_label)

@@ -31,13 +31,17 @@ class ShippedTemplateTests(unittest.TestCase):
         loaded = {t.id: t for t in load_templates(self.root)}
         self.assertEqual(
             set(loaded.keys()),
-            {"cinema-combat-16x9", "combat-rush-9x16", "phonk-montage-9x16", "vertical-hype-9x16"},
+            {
+                "cinema-combat-16x9", "combat-rush-9x16",
+                "phonk-montage-9x16", "pro-cast-16x9", "vertical-hype-9x16",
+            },
         )
         self.assertNotIn("_assets", loaded)
         self.assertTrue(loaded["cinema-combat-16x9"].is_default)
         self.assertFalse(loaded["vertical-hype-9x16"].is_default)
         self.assertFalse(loaded["phonk-montage-9x16"].is_default)
         self.assertFalse(loaded["combat-rush-9x16"].is_default)
+        self.assertFalse(loaded["pro-cast-16x9"].is_default)
 
     def test_viral_shipped_templates_contracts(self):
         ph = load_template("phonk-montage-9x16", self.root)
@@ -50,6 +54,20 @@ class ShippedTemplateTests(unittest.TestCase):
         self.assertTrue(ph.effects.rgb_glitch)
         self.assertTrue(ph.effects.impact_shake)
         self.assertGreater(ph.effects.vignette, 0.3)
+        self.assertEqual(ph.editing.mode, "combat_fast")
+        self.assertTrue(ph.editing.hook_preview)
+        self.assertTrue(ph.editing.trim_dead_air)
+        self.assertTrue(ph.editing.speed_ramp)
+        self.assertAlmostEqual(ph.editing.climax_zoom, 1.28)
+        self.assertTrue(ph.editing.climax_shake)
+        self.assertAlmostEqual(ph.editing.spell_bloom, 0.40)
+        self.assertAlmostEqual(ph.editing.hit_stop_sec, 0.10)
+        self.assertTrue(ph.editing.impact_sfx)
+        self.assertAlmostEqual(ph.editing.target_clip_sec, 9.0)
+        self.assertEqual(ph.audio.bgm_file, "hype")
+        self.assertTrue(ph.audio.smart_duck)
+        self.assertTrue(ph.audio.loudnorm)
+        self.assertTrue(ph.callout.enabled)
 
     def test_combat_montage_templates_contracts(self):
         editing_fields = {f.name for f in dataclasses.fields(templates.Editing)}
@@ -57,8 +75,8 @@ class ShippedTemplateTests(unittest.TestCase):
             editing_fields,
             {
                 "mode", "hook_preview", "trim_dead_air", "speed_ramp",
-                "climax_zoom", "climax_shake", "spell_bloom", "cinema_bars",
-                "impact_sfx", "target_clip_sec",
+                "climax_speed", "climax_zoom", "climax_shake", "spell_bloom",
+                "cinema_bars", "hit_stop_sec", "impact_sfx", "target_clip_sec",
             },
         )
         cinema = load_template("cinema-combat-16x9", self.root)
@@ -67,10 +85,14 @@ class ShippedTemplateTests(unittest.TestCase):
         self.assertTrue(cinema.editing.hook_preview)
         self.assertTrue(cinema.editing.trim_dead_air)
         self.assertTrue(cinema.editing.speed_ramp)
+        self.assertAlmostEqual(cinema.editing.hit_stop_sec, 0.08)
         self.assertTrue(cinema.editing.impact_sfx)
         self.assertEqual(cinema.audio.bgm_file, "epic")
         self.assertAlmostEqual(cinema.audio.bgm_volume, 0.36)
         self.assertAlmostEqual(cinema.audio.duck_game_volume, 0.78)
+        self.assertTrue(cinema.audio.smart_duck)
+        self.assertTrue(cinema.audio.loudnorm)
+        self.assertTrue(cinema.callout.enabled)
 
         rush = load_template("combat-rush-9x16", self.root)
         self.assertEqual((rush.aspect, rush.width, rush.height, rush.fps), ("9:16", 1080, 1920, 60))
@@ -78,10 +100,43 @@ class ShippedTemplateTests(unittest.TestCase):
         self.assertTrue(rush.editing.hook_preview)
         self.assertTrue(rush.editing.trim_dead_air)
         self.assertTrue(rush.editing.speed_ramp)
+        self.assertAlmostEqual(rush.editing.hit_stop_sec, 0.10)
         self.assertTrue(rush.editing.impact_sfx)
         self.assertEqual(rush.audio.bgm_file, "edm")
         self.assertAlmostEqual(rush.audio.bgm_volume, 0.38)
         self.assertAlmostEqual(rush.audio.duck_game_volume, 0.75)
+        self.assertTrue(rush.audio.smart_duck)
+        self.assertTrue(rush.audio.loudnorm)
+        self.assertTrue(rush.callout.enabled)
+
+        pro = load_template("pro-cast-16x9", self.root)
+        self.assertEqual((pro.aspect, pro.width, pro.height, pro.fps), ("16:9", 1920, 1080, 60))
+        self.assertEqual(pro.name, "赛事纯享解说 (16:9)")
+        self.assertFalse(pro.is_default)
+        self.assertEqual(pro.layout.mode, "fit")
+        self.assertEqual(pro.effects.color_grade, "natural_pro")
+        self.assertAlmostEqual(pro.effects.vignette, 0.15)
+        self.assertEqual(pro.effects.clip_flash, "none")
+        self.assertFalse(pro.effects.rgb_glitch)
+        self.assertFalse(pro.effects.impact_shake)
+        self.assertEqual(pro.editing.mode, "cinema_montage")
+        self.assertFalse(pro.editing.hook_preview)
+        self.assertTrue(pro.editing.trim_dead_air)
+        self.assertTrue(pro.editing.speed_ramp)
+        self.assertAlmostEqual(pro.editing.climax_speed, 0.72)
+        self.assertAlmostEqual(pro.editing.climax_zoom, 1.12)
+        self.assertFalse(pro.editing.climax_shake)
+        self.assertAlmostEqual(pro.editing.spell_bloom, 0.12)
+        self.assertAlmostEqual(pro.editing.cinema_bars, 0.0)
+        self.assertAlmostEqual(pro.editing.hit_stop_sec, 0.0)
+        self.assertFalse(pro.editing.impact_sfx)
+        self.assertAlmostEqual(pro.editing.target_clip_sec, 11.0)
+        self.assertEqual(pro.audio.bgm_file, "epic")
+        self.assertAlmostEqual(pro.audio.bgm_volume, 0.22)
+        self.assertAlmostEqual(pro.audio.duck_game_volume, 0.90)
+        self.assertTrue(pro.audio.smart_duck)
+        self.assertTrue(pro.audio.loudnorm)
+        self.assertTrue(pro.callout.enabled)
 
     def test_cinema_combat_16x9_default_contract(self):
         t = self.t16
@@ -327,6 +382,15 @@ class TemplateValidationTests(unittest.TestCase):
         self._bad(lambda d: d.__setitem__("editing", {"spell_bloom": 1.2}))
         self._bad(lambda d: d.__setitem__("editing", {"cinema_bars": 0.4}))
         self._bad(lambda d: d.__setitem__("editing", {"target_clip_sec": 1.0}))
+        self._bad(lambda d: d.__setitem__("editing", {"hit_stop_sec": 0.5}))
+        self._bad(lambda d: d.__setitem__("editing", {"climax_speed": 1.5}))
+        self._bad(lambda d: d.__setitem__("audio", {"smart_duck": "yes"}))
+        self._bad(lambda d: d.__setitem__("audio", {"loudnorm": 1}))
+        self._bad(lambda d: d.__setitem__("callout", "bad"))
+        self._bad(lambda d: d.__setitem__("callout", {"style": "unknown"}))
+        self._bad(lambda d: d.__setitem__("callout", {"position": "middle"}))
+        self._bad(lambda d: d.__setitem__("callout", {"duration_sec": 0.1}))
+        self._bad(lambda d: d.__setitem__("callout", {"delay_sec": -1.0}))
 
 
 class TextFormattingTests(unittest.TestCase):

@@ -267,6 +267,191 @@ class RendererWiringTests(unittest.TestCase):
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 
+    def test_camera_cues_scheduling_spacing_and_cap(self):
+        cues = [
+            {"at_sec": 6.5, "mode": "hero_chase"},
+            {"at_sec": 2.0, "mode": "hero_chase", "subject_slot": 129, "shoulder_view": True},
+            {"at_sec": 3.2, "mode": "directed"},  # <1.8s after 2.0 -> skipped
+            {"at_sec": 4.0, "mode": "player_view"},  # >=1.8s after 2.0 -> accepted (#2, hits cap)
+            {"at_sec": -1.0, "mode": "free"},  # out of range
+            {"at_sec": 12.0, "mode": "free"},  # >= clip_duration
+        ]
+        sched = recorder.schedule_camera_cues(cues, clip_duration=10.0)
+        self.assertEqual(len(sched), 2)
+        self.assertAlmostEqual(sched[0]["at_sec"], 2.0)
+        self.assertEqual(sched[0]["subject_slot"], 129)
+        self.assertTrue(sched[0]["shoulder_view"])
+        self.assertAlmostEqual(sched[1]["at_sec"], 4.0)
+        self.assertEqual(sched[1]["mode"], "player_view")
+        cmds0 = recorder.build_camera_cue_commands(sched[0])
+        self.assertEqual(
+            cmds0,
+            ["dota_spectator_hero_index 6", "dota_spectator_mode 2", "dota_spectator_shoulder_view 1"],
+        )
+
+    def test_record_clip_executes_camera_cues_and_respects_env_and_errors(self):
+        sent = []
+        fail_cue = False
+
+        class FakeVC:
+            def send(self, cmd):
+                sent.append(cmd)
+
+            def send_all(self, cmds):
+                if fail_cue and any("dota_spectator_shoulder_view 1" in c for c in cmds):
+                    raise recorder.VConsoleError("transient cue send error")
+                sent.extend(cmds)
+
+        tmp = tempfile.mkdtemp(prefix="rec-cues-")
+        r = ReplayRenderer(work_dir=tmp, hud_mode="raw", template_id="cinema-combat-16x9")
+        r._vc = FakeVC()  # type: ignore[assignment]
+        r.seek = lambda *a, **k: None
+        r.collapse_replay_panel = lambda: False
+
+        real_sleep = time.sleep
+
+        class SlowFakeProc:
+            returncode = 0
+
+            def __init__(self, out_path, hold_sec=0.18):
+                self._out = out_path
+                self._hold = hold_sec
+                self._done = False
+
+            def poll(self):
+                return 0 if self._done else None
+
+            def communicate(self, timeout=None):
+                real_sleep(self._hold)
+                self._done = True
+                with open(self._out, "wb") as fh:
+                    fh.write(b"0" * (70 * 1024))
+                return ("ok", "")
+
+        def fake_popen(cmd, **kw):
+            return SlowFakeProc(cmd[cmd.index("-o") + 1])
+
+        r.procs.popen = fake_popen  # type: ignore[method-assign]
+        clip_with_cue = Clip(
+            id="clip-cue", label="SKILLSHOT KILL",
+            start_tick=3000, end_tick=3300, start_sec=100.0, end_sec=110.0,
+            camera_mode="player_view",
+            camera={
+                "mode": "player_view",
+                "cues": [
+                    {"at_sec": 0.03, "mode": "hero_chase", "subject_slot": 2, "shoulder_view": True},
+                ],
+            },
+        )
+        try:
+            with mock.patch.object(recorder, "probe_duration", return_value=10.0), \
+                    mock.patch.object(recorder.time, "sleep", lambda *_: None), \
+                    mock.patch.dict(os.environ, {"ENABLE_CAMERA_CUES": "1"}):
+                out = r.record_clip(clip_with_cue, 3, 1, 1)
+                self.assertTrue(os.path.isfile(out))
+                self.assertIn("dota_spectator_hero_index 2", sent)
+                self.assertIn("dota_spectator_mode 2", sent)
+                self.assertIn("dota_spectator_shoulder_view 1", sent)
+
+            # ENABLE_CAMERA_CUES=0 disables cue execution
+            sent.clear()
+            with mock.patch.object(recorder, "probe_duration", return_value=10.0), \
+                    mock.patch.object(recorder.time, "sleep", lambda *_: None), \
+                    mock.patch.dict(os.environ, {"ENABLE_CAMERA_CUES": "0"}):
+                r.record_clip(clip_with_cue, 3, 1, 1)
+                self.assertNotIn("dota_spectator_shoulder_view 1", sent)
+                self.assertNotIn("dota_spectator_hero_index 2", sent)
+
+            # Cue VConsole2 error logs warning and NEVER fails recording
+            sent.clear()
+            fail_cue = True
+            with mock.patch.object(recorder, "probe_duration", return_value=10.0), \
+                    mock.patch.object(recorder.time, "sleep", lambda *_: None), \
+                    mock.patch.dict(os.environ, {"ENABLE_CAMERA_CUES": "1"}), \
+                    self.assertLogs("recorder", level="WARNING"):
+                out2 = r.record_clip(clip_with_cue, 3, 1, 1)
+                self.assertTrue(os.path.isfile(out2))
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_clips_signature_parity_with_and_without_cues_and_label_cn_summary(self):
+        import hashlib
+        import json
+        c_plain = Clip(
+            id="clip-1", label="DOUBLE KILL", start_tick=1000, end_tick=1600,
+            start_sec=33.3, end_sec=53.3, camera_mode="player_view",
+        )
+        # 1. No cues: byte-for-byte identical to legacy SHA-256
+        expected_no_cues = hashlib.sha256(b"clip-1|1000|1600|player_view").hexdigest()
+        self.assertEqual(recorder.clips_signature([c_plain]), expected_no_cues)
+
+        # 2. With cues: canonical sorted JSON array appended after `|`
+        c_with_cues = Clip(
+            id="clip-1", label="SKILLSHOT KILL", start_tick=1000, end_tick=1600,
+            start_sec=33.3, end_sec=53.3, camera_mode="player_view",
+            camera={
+                "mode": "player_view",
+                "cues": [
+                    {"at_sec": 4.25, "mode": "directed", "subject_slot": 128, "shoulder_view": True},
+                    {"at_sec": 2.1, "mode": "hero_chase"},
+                ],
+            },
+        )
+        expected_line = 'clip-1|1000|1600|player_view|[[2100,"hero_chase",-1,0],[4250,"directed",128,1]]'
+        expected_with_cues = hashlib.sha256(expected_line.encode("utf-8")).hexdigest()
+        self.assertEqual(recorder.clips_signature([c_with_cues]), expected_with_cues)
+        self.assertNotEqual(expected_with_cues, expected_no_cues)
+
+        # 3. parse_highlights preserves label_cn & summary on ClipSpec and persist_master writes them
+        payload = {
+            **HIGHLIGHTS,
+            "clips": [
+                {
+                    **HIGHLIGHTS["clips"][0],
+                    "type": "clutch_interrupt",
+                    "label": "CLUTCH INTERRUPT",
+                    "label_cn": "极限断大",
+                    "summary": "瞬断谜团黑洞扭转局势",
+                    "camera": {
+                        "mode": "player_view",
+                        "cues": [{"at_sec": 2.1, "mode": "hero_chase"}],
+                    },
+                },
+            ],
+        }
+        clips, _idx, _rate = recorder.parse_highlights(payload)
+        self.assertEqual(clips[0].label_cn, "极限断大")
+        self.assertEqual(clips[0].resolved_label_cn, "极限断大")
+        self.assertEqual(clips[0].summary, "瞬断谜团黑洞扭转局势")
+
+        tmp = tempfile.mkdtemp(prefix="rec-sig-")
+        try:
+            r = ReplayRenderer(work_dir=tmp, clips_dir=tmp, hud_mode="raw", template_id="cinema-combat-16x9")
+            src = os.path.join(tmp, "src.mp4")
+            with open(src, "wb") as fh:
+                fh.write(b"fake-mp4-data")
+            meta = recorder.parse_match_meta(payload)
+            with mock.patch.object(recorder, "probe_duration", return_value=12.0):
+                r.persist_master(tmp, clips, [src], meta, 30)
+            with open(os.path.join(tmp, recorder.TIMELINE_NAME), encoding="utf-8") as fh:
+                tl = json.load(fh)
+            self.assertEqual(tl["clips"][0]["label_cn"], "极限断大")
+            self.assertEqual(tl["clips"][0]["summary"], "瞬断谜团黑洞扭转局势")
+            self.assertIsNotNone(r.load_master(tmp, clips))
+            # Changing camera cues MUST invalidate master cache
+            clips_diff_cue = [
+                Clip(
+                    id=clips[0].id, label=clips[0].label,
+                    start_tick=clips[0].start_tick, end_tick=clips[0].end_tick,
+                    start_sec=clips[0].start_sec, end_sec=clips[0].end_sec,
+                    camera_mode="player_view",
+                    camera={"mode": "player_view", "cues": [{"at_sec": 3.5, "mode": "hero_chase"}]},
+                ),
+            ]
+            self.assertIsNone(r.load_master(tmp, clips_diff_cue))
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
 
 class SizeAndThresholdTests(unittest.TestCase):
     def test_parse_size_accepts_common_formats(self):

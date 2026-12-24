@@ -60,16 +60,15 @@ def _parse_hex_rgb(raw: Optional[str],
     return int(hx[0:2], 16), int(hx[2:4], 16), int(hx[4:6], 16)
 
 
-def select_top_highlight(highlights: Optional[Mapping[str, Any]]) -> Tuple[str, str]:
-    """Pick the highest-scoring clip (ties -> first) and return ``(cn_title, raw_label)``."""
+def select_top_clip(highlights: Optional[Mapping[str, Any]]) -> Optional[Mapping[str, Any]]:
+    """Pick the highest-scoring clip mapping (ties -> first), or ``None``."""
     clips = []
     if isinstance(highlights, Mapping):
         raw_clips = highlights.get("clips")
         if isinstance(raw_clips, (list, tuple)):
             clips = [c for c in raw_clips if isinstance(c, Mapping)]
     if not clips:
-        return "高光时刻", "HIGHLIGHT"
-
+        return None
     best = clips[0]
     best_score = _numeric_score(best.get("score"))
     for clip in clips[1:]:
@@ -77,9 +76,21 @@ def select_top_highlight(highlights: Optional[Mapping[str, Any]]) -> Tuple[str, 
         if score > best_score:
             best = clip
             best_score = score
+    return best
+
+
+def select_top_highlight(highlights: Optional[Mapping[str, Any]]) -> Tuple[str, str]:
+    """Pick the highest-scoring clip (ties -> first) and return ``(cn_title, raw_label)``."""
+    best = select_top_clip(highlights)
+    if best is None:
+        return "高光时刻", "HIGHLIGHT"
 
     raw_label = " ".join(str(best.get("label") or best.get("type") or "").split())
-    cn_title = " ".join((heroes.clip_label_cn(raw_label) if raw_label else "高光时刻").split())
+    explicit_cn = " ".join(str(best.get("label_cn") or "").split())
+    if explicit_cn:
+        cn_title = explicit_cn
+    else:
+        cn_title = " ".join((heroes.clip_label_cn(raw_label) if raw_label else "高光时刻").split())
     display_raw = raw_label.replace("_", " ").upper() if raw_label else "HIGHLIGHT"
     return cn_title, display_raw
 
@@ -128,7 +139,9 @@ def build_cover_metadata(
     resolved_tpl_dir = _resolve_templates_dir(template, templates_dir)
     portrait_path = heroes.find_hero_portrait(slug or hero_name, resolved_tpl_dir) if (slug or hero_name) else None
 
+    top_clip = select_top_clip(hl)
     top_title_cn, top_label_raw = select_top_highlight(hl)
+    top_summary = " ".join(str(top_clip.get("summary") or "").split()) if top_clip is not None else ""
     kda_str = heroes.format_kda(hl)
     result_cn = heroes.format_result_cn(hl)
     win_val = hl.get("win") if isinstance(hl.get("win"), bool) else None
@@ -161,6 +174,7 @@ def build_cover_metadata(
         "portrait_path": portrait_path,
         "top_title_cn": top_title_cn,
         "top_label_raw": top_label_raw,
+        "top_summary": top_summary,
         "kda": kda_str,
         "win": win_val,
         "result_cn": result_cn,
@@ -472,13 +486,24 @@ def _render_landscape(canvas: "Image.Image", meta: Dict[str, Any],
     draw.text((rx0 + 124, 150), meta["top_label_raw"],
               font=raw_lbl_font, fill=accent + (240,), anchor="lm")
 
-    # Main high-impact Chinese headline
-    headline_font = _fit_font(draw, meta["top_title_cn"], bold_path, 118, 52, r_max_w)
+    # Main high-impact Chinese headline (+ optional concise summary subtitle pill)
+    top_summary = str(meta.get("top_summary") or "").strip()
+    headline_y = 236 if top_summary else 256
+    headline_font = _fit_font(draw, meta["top_title_cn"], bold_path, 114 if top_summary else 118, 52, r_max_w)
     _draw_glow_headline(
-        canvas, (r_cx, 256), meta["top_title_cn"], headline_font,
+        canvas, (r_cx, headline_y), meta["top_title_cn"], headline_font,
         GOLD_TITLE_RGBA, accent, anchor="mm",
     )
     draw = ImageDraw.Draw(canvas)
+
+    if top_summary:
+        display_sum = (top_summary[:26] + "…") if len(top_summary) > 27 else top_summary
+        sum_font = _fit_font(draw, display_sum, bold_path, 24, 16, r_max_w - 48)
+        _draw_pill(
+            draw, r_cx, 322, display_sum, sum_font,
+            bg_rgba=(10, 15, 28, 205), border_rgba=accent + (185,),
+            text_rgba=WHITE_RGBA, align="center", pad_x=22, pad_y=8,
+        )
 
     # Stats card (K/D/A + result + clip count)
     card_y0 = 360
@@ -565,17 +590,29 @@ def _render_portrait(canvas: "Image.Image", meta: Dict[str, Any],
     draw.text((w // 2, bar_y + 48), meta["top_label_raw"],
               font=raw_lbl_font, fill=accent + (245,), anchor="mm")
 
-    # Giant bold Chinese highlight headline
-    headline_y = bar_y + 184
-    headline_font = _fit_font(draw, meta["top_title_cn"], bold_path, 152, 68, w - 110)
+    # Giant bold Chinese highlight headline (+ optional concise summary subtitle pill)
+    top_summary = str(meta.get("top_summary") or "").strip()
+    headline_y = bar_y + (164 if top_summary else 184)
+    headline_font = _fit_font(draw, meta["top_title_cn"], bold_path, 146 if top_summary else 152, 68, w - 110)
     _draw_glow_headline(
         canvas, (w // 2, headline_y), meta["top_title_cn"], headline_font,
         GOLD_TITLE_RGBA, accent, anchor="mm",
     )
     draw = ImageDraw.Draw(canvas)
 
+    if top_summary:
+        display_sum = (top_summary[:22] + "…") if len(top_summary) > 23 else top_summary
+        sum_font = _fit_font(draw, display_sum, bold_path, 30, 20, w - 140)
+        _draw_pill(
+            draw, w // 2, headline_y + 104, display_sum, sum_font,
+            bg_rgba=(10, 15, 28, 210), border_rgba=accent + (195,),
+            text_rgba=WHITE_RGBA, align="center", pad_x=26, pad_y=10,
+        )
+        hero_y = headline_y + 188
+    else:
+        hero_y = headline_y + 132
+
     # Hero Chinese name below headline
-    hero_y = headline_y + 132
     hero_font = _fit_font(draw, meta["hero_cn"], bold_path, 68, 36, w - 140)
     draw.text(
         (w // 2, hero_y), meta["hero_cn"], font=hero_font, fill=WHITE_RGBA,
@@ -585,7 +622,7 @@ def _render_portrait(canvas: "Image.Image", meta: Dict[str, Any],
     # Stats card
     card_x0 = 84
     card_x1 = w - 84
-    card_y0 = hero_y + 92
+    card_y0 = hero_y + (76 if top_summary else 92)
     card_y1 = card_y0 + 340
     draw.rounded_rectangle(
         (card_x0, card_y0, card_x1, card_y1), radius=28,

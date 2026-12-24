@@ -266,6 +266,91 @@ class MontagePlanningTests(unittest.TestCase):
         self.assertIn("blend=all_mode=screen", plan_r.graph)
         self.assertIn("[abgm]", plan_r.graph)
 
+    def test_ws3_micro_hits_hit_stop_smart_duck_and_loudnorm(self):
+        # 1. Micro-hit detection spaces secondary kills >= 1.2s from primary climax and each other
+        events = [
+            {"offset": 12.0, "type": "kill", "role": "setup", "weight": 1.0},
+            {"offset": 12.6, "type": "kill", "role": "setup", "weight": 1.0},  # <1.2s from 12.0 -> skipped
+            {"offset": 15.0, "type": "kill", "role": "setup", "weight": 1.0},
+            {"offset": 18.2, "type": "kill", "role": "climax", "weight": 2.5},  # <1.2s from primary 19.0 -> skipped
+            {"offset": 19.0, "type": "kill", "role": "climax", "weight": 3.0},
+            {"offset": 21.5, "type": "assist", "role": "aftermath", "weight": 1.0},  # non-kill -> skipped
+        ]
+        micro = montage.detect_micro_hit_offsets(events, primary_peak=19.0)
+        self.assertEqual(micro, [12.0, 15.0])
+
+        # 2. Build montage plan with hit_stop_sec + micro-hits + smart_duck + loudnorm + pro-cast
+        root = templates.default_templates_dir()
+        cinema = templates.load_template("cinema-combat-16x9", root)
+        epic_bgm = compositor.resolve_bgm_path(cinema)
+        bmap = audio_beats.load_beat_map(epic_bgm)
+        plan = compositor.build_montage_plan(
+            cinema, ["/tmp/a.mp4", "/tmp/b.mp4"], [28.0, 30.0],
+            ["TEAMFIGHT", "ULTRA KILL"], [19.0, 20.0], "/tmp/out.mp4",
+            outro_png="/tmp/outro.png", badge_pngs=["/tmp/b0.png", "/tmp/b1.png"],
+            bgm_path=epic_bgm, sfx_wav_path="/tmp/sfx.wav",
+            clip_events=[events, [{"offset": 17.5, "type": "kill"}, {"offset": 20.0, "type": "kill", "role": "climax"}]],
+            clip_scores=[40.0, 72.0], clip_types=["teamfight", "ultra_kill"],
+        )
+        # Hit-stop applied to ULTRA KILL (score 72) with matching tpad + adelay
+        self.assertIn("tpad=start_duration=0.080:start_mode=clone", plan.graph)
+        self.assertIn("adelay=80|80", plan.graph)
+        # Smart sidechain ducking + EBU R128 loudnorm active
+        self.assertIn("sidechaincompress=", plan.graph)
+        self.assertIn("loudnorm=I=-14:TP=-1.5:LRA=11", plan.graph)
+        # Multi-hit micro-punch flash & micro_hit_times emitted
+        self.assertTrue(plan.micro_hit_times)
+        self.assertIn("color=white@0.28:t=fill:enable='between(t\\,", plan.graph)
+        # Bar-lock precision STILL <15ms even with hit-stop freeze!
+        for dt in plan.drop_times:
+            bar_err = abs(dt - round(dt / bmap.bar_sec) * bmap.bar_sec)
+            self.assertLess(bar_err, 0.015, f"hit-stop drifted bar lock by {bar_err*1000:.1f}ms")
+        # Smart poster targets highest-scoring clip's drop_time + 0.14s
+        self.assertIsNotNone(plan.recommended_poster_sec)
+        self.assertAlmostEqual(plan.recommended_poster_sec, plan.drop_times[1] + 0.14, places=2)
+
+        # 3. Synthesized impact SFX contains audible hit-marker tick at micro_hit_times
+        tmp = tempfile.mkdtemp(prefix="sfx-micro-")
+        try:
+            wav_path = os.path.join(tmp, "micro.wav")
+            montage.synthesize_impact_sfx_track(
+                total_duration=6.0, hit_times=[4.0], whoosh_times=[],
+                out_wav=wav_path, micro_hit_times=[2.0],
+            )
+            with wave.open(wav_path, "rb") as wf:
+                raw = wf.readframes(wf.getnframes())
+
+            def _rms(t0: float, t1: float) -> float:
+                s0 = int(t0 * 48000) * 2
+                s1 = int(t1 * 48000) * 2
+                vals = struct.unpack_from("<%dh" % (s1 - s0), raw, s0 * 2)
+                return (sum(v * v for v in vals) / max(1, len(vals))) ** 0.5
+
+            self.assertLess(_rms(0.5, 1.5), 1.0)
+            self.assertGreater(_rms(2.0, 2.05), 800.0)
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+        # 4. pro-cast-16x9 uses natural_pro, 0.72x climax speed, no hook/hit-stop/flash/shake
+        pro = templates.load_template("pro-cast-16x9", root)
+        plan_pro = compositor.build_montage_plan(
+            pro, ["/tmp/a.mp4", "/tmp/b.mp4"], [28.0, 30.0],
+            ["CLUTCH INTERRUPT", "TP COUNTERGANK"], [19.0, 20.0], "/tmp/pro.mp4",
+            outro_png="/tmp/outro.png", badge_pngs=["/tmp/b0.png", "/tmp/b1.png"],
+            callout_pngs=["/tmp/co0.png", None], bgm_path=epic_bgm,
+            clip_scores=[62.0, 58.0],
+        )
+        self.assertAlmostEqual(plan_pro.hook_end, 0.0)
+        self.assertIn("eq=contrast=1.04:saturation=1.06", plan_pro.graph)
+        self.assertIn("sidechaincompress=", plan_pro.graph)
+        self.assertIn("loudnorm=I=-14:TP=-1.5:LRA=11", plan_pro.graph)
+        self.assertNotIn("tpad=", plan_pro.graph)
+        self.assertNotIn("chromashift", plan_pro.graph)
+        self.assertNotIn("fade=t=in:st=0:d=0.110:color=white", plan_pro.graph)
+        self.assertEqual(len(plan_pro.callout_windows), 1)
+        self.assertEqual(plan_pro.callout_windows[0][0], 0)
+        self.assertAlmostEqual(plan_pro.recommended_poster_sec, plan_pro.drop_times[0] + 0.14, places=2)
+
 
 @unittest.skipUnless(HAVE_FFMPEG and HAVE_PIL, "ffmpeg/ffprobe or Pillow not installed")
 class MontageIntegrationTests(unittest.TestCase):
@@ -312,6 +397,64 @@ class MontageIntegrationTests(unittest.TestCase):
             compositor.compose_template(
                 tpl, clips, ["DOUBLE KILL", "TEAMFIGHT"], out,
                 meta=meta, clip_events=[[7.5], [8.0]], preset="ultrafast",
+            )
+            self.assertGreater(os.path.getsize(out), 100_000)
+            dur = compositor.probe_duration(out)
+            self.assertGreater(dur, 10.0)
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_pro_cast_16x9_renders_end_to_end_with_callout_and_smart_poster(self):
+        tmp = tempfile.mkdtemp(prefix="montage-procast-e2e-")
+        try:
+            clips = self._make_clips(tmp)
+            tpl = templates.load_template("pro-cast-16x9", templates.default_templates_dir())
+            out = os.path.join(tmp, "pro-cast-out.mp4")
+            meta = {"hero_name": "npc_dota_hero_rubick", "match_id": 9118867299,
+                    "kills": 8, "deaths": 2, "assists": 22, "win": True}
+            specs = [
+                {"label": "CLUTCH INTERRUPT", "label_cn": "极限断大", "type": "clutch_interrupt",
+                 "score": 68, "summary": "隔墙偷取黑洞瞬间反打团灭对手"},
+                {"label": "TP COUNTERGANK", "label_cn": "千里支援", "type": "tp_countergank",
+                 "score": 56, "summary": ""},
+            ]
+            plan_meta = {}
+            compositor.compose_template(
+                tpl, clips, ["CLUTCH INTERRUPT", "TP COUNTERGANK"], out,
+                meta=meta, clip_events=[[{"offset": 5.5, "type": "kill"}, {"offset": 7.8, "type": "kill", "role": "climax"}], [{"offset": 8.0, "type": "kill", "role": "climax"}]],
+                clip_specs=specs, plan_out=plan_meta, preset="ultrafast",
+            )
+            self.assertGreater(os.path.getsize(out), 100_000)
+            dur = compositor.probe_duration(out)
+            self.assertGreater(dur, 10.0)
+            self.assertIsNotNone(plan_meta.get("recommended_poster_sec"))
+            self.assertGreater(plan_meta["recommended_poster_sec"], 0.1)
+            self.assertLess(plan_meta["recommended_poster_sec"], dur)
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_phonk_montage_9x16_renders_end_to_end_with_hit_stop_and_hype_bgm(self):
+        tmp = tempfile.mkdtemp(prefix="montage-phonk-e2e-")
+        try:
+            clips = self._make_clips(tmp)
+            tpl = templates.load_template("phonk-montage-9x16", templates.default_templates_dir())
+            out = os.path.join(tmp, "phonk-out.mp4")
+            meta = {"hero_name": "npc_dota_hero_nevermore", "match_id": 9118867300,
+                    "kills": 20, "deaths": 1, "assists": 10, "win": True}
+            specs = [
+                {"label": "ULTRA KILL", "label_cn": "四杀狂飙", "type": "ultra_kill",
+                 "score": 82, "summary": "魂之挽歌瞬间融化四人"},
+                {"label": "RAMPAGE", "label_cn": "五杀暴走", "type": "rampage",
+                 "score": 95, "summary": "高地五杀暴走终结比赛"},
+            ]
+            compositor.compose_template(
+                tpl, clips, ["ULTRA KILL", "RAMPAGE"], out,
+                meta=meta,
+                clip_events=[
+                    [{"offset": 5.2, "type": "kill"}, {"offset": 7.5, "type": "kill", "role": "climax"}],
+                    [{"offset": 6.0, "type": "kill"}, {"offset": 8.0, "type": "kill", "role": "climax"}],
+                ],
+                clip_specs=specs, preset="ultrafast",
             )
             self.assertGreater(os.path.getsize(out), 100_000)
             dur = compositor.probe_duration(out)

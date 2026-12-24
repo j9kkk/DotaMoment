@@ -39,6 +39,12 @@ type Provider interface {
 	PublicURL(key string, ttl time.Duration) (string, error)
 }
 
+// MasterPresigner 是可选的对象存储预签名扩展接口（供跨节点母带直传/直拉使用）。
+type MasterPresigner interface {
+	PresignPut(key, contentType string, ttl time.Duration) (string, error)
+	PresignGet(key string, ttl time.Duration) (string, error)
+}
+
 // Config 是存储子系统的完整装配配置。
 type Config struct {
 	Backend       string

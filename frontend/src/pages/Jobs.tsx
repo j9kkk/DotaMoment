@@ -286,7 +286,7 @@ export function Jobs() {
         ) : (
           <div
             data-testid="jobs-grid"
-            className="grid items-start gap-4 grid-cols-[repeat(auto-fill,minmax(min(100%,290px),1fr))]"
+            className="grid items-stretch gap-4 grid-cols-[repeat(auto-fill,minmax(min(100%,290px),1fr))]"
           >
             {filteredJobs.map((job) => (
               <JobCard

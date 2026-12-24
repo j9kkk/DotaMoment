@@ -100,6 +100,9 @@ type Client struct {
 	// cacheMu 保护可选的持久化 SQLite 缓存。
 	cacheMu sync.RWMutex
 	cache   *SQLiteCache
+
+	// OnHTTPStatus 是可选的 OpenDota 响应状态码回调（供 Prometheus 指标与 429 告警统计）。
+	OnHTTPStatus func(endpoint string, status int)
 }
 
 // defaultAPIRetryBackoff 是 OpenDota API 遇到 429/5xx 时的默认退避序列：最多重试 2 次（1s → 2s）。
@@ -396,6 +399,9 @@ func (c *Client) doAPIRequest(ctx context.Context, method, rawURL, what string, 
 		if err != nil {
 			return nil, fmt.Errorf("请求 %s 失败: %w", what, c.sanitizeErr(err))
 		}
+		if c.OnHTTPStatus != nil {
+			c.OnHTTPStatus(normalizeOpenDotaEndpoint(what), resp.StatusCode)
+		}
 
 		body, readErr := io.ReadAll(io.LimitReader(resp.Body, maxBody))
 		_ = resp.Body.Close()
@@ -440,6 +446,22 @@ func (c *Client) withAPIKey(rawURL string) (string, error) {
 	q.Set("api_key", key)
 	u.RawQuery = q.Encode()
 	return u.String(), nil
+}
+
+func normalizeOpenDotaEndpoint(what string) string {
+	w := strings.ToLower(strings.TrimSpace(what))
+	switch {
+	case strings.Contains(w, "recent"):
+		return "recentMatches"
+	case strings.Contains(w, "replays"):
+		return "replays"
+	case strings.Contains(w, "request"):
+		return "request"
+	case strings.Contains(w, "refresh"):
+		return "refresh"
+	default:
+		return "matches"
+	}
 }
 
 func redactURL(rawURL string) string {

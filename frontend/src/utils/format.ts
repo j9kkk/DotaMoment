@@ -5,9 +5,9 @@ export const STORAGE_STEAM_KEY = 'dotamoment.steam32_id';
 export const STORAGE_PENDING_REF_KEY = 'dotamoment.pending_ref';
 
 export const FALLBACK_TEMPLATE: Template = {
-  id: 'esports-clean-16x9',
-  name: '电竞简洁风 (16:9)',
-  description: '16:9 横屏电竞简洁风：信息清晰紧凑，兼容所有回放对局',
+  id: 'cinema-combat-16x9',
+  name: '电影级战斗混剪 (16:9)',
+  description: '16:9 电影级高燃战斗混剪：非线性变速、节奏踩点与宽银幕视觉',
   aspect: '16:9',
   width: 1920,
   height: 1080,

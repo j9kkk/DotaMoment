@@ -15,10 +15,10 @@
 		-Server
 	}
 
-	# Defense-in-depth: block external access to internal worker endpoints.
-	# The local renderer reaches 127.0.0.1:{$DOTAMOMENT_PORT} directly over loopback.
-	@worker_api path /api/worker /api/worker/*
-	handle @worker_api {
+	# Defense-in-depth: block external access to internal worker and metrics endpoints.
+	# Local renderer and Prometheus reach 127.0.0.1:{$DOTAMOMENT_PORT} directly over loopback.
+	@internal_api path /api/worker /api/worker/* /metrics
+	handle @internal_api {
 		header Content-Type "application/json; charset=utf-8"
 		respond `{"error":"forbidden"}` 403
 	}

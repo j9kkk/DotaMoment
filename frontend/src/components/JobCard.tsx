@@ -113,6 +113,17 @@ export function JobCard({
     ? '渲染节点暂时离线，任务已安全保留在队列中，恢复后自动继续处理。'
     : stageHelperHint(job.stage, job.status, job.stage_detail);
 
+  const etaSummary =
+    job.status === 'rendering'
+      ? `预计剩余 ${etaDoneLabel}`
+      : isWaitingQueue && aheadTotal > 0 && etaStartLabel
+        ? `预计 ${etaStartLabel} 开始 · ${etaDoneLabel} 出片`
+        : `预计 ${etaDoneLabel} 出片`;
+  const etaTooltip =
+    qi?.may_be_preempted && isWaitingQueue && aheadTotal > 0
+      ? `${etaSummary}（受 VIP 优先通道影响可能微调）`
+      : etaSummary;
+
   const activeStageLabel = workerOffline && isWaitingQueue
     ? '渲染节点维护中 · 已安全排队'
     : isWaitingQueue
@@ -274,119 +285,249 @@ export function JobCard({
 
             <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-[#0c0e15] via-black/15 to-black/35" />
 
-            {/* 顶部精简角标：仅展示必要状态/画幅/批次 */}
-            <div className="relative z-10 flex items-center justify-between gap-1.5 px-2.5 pt-2.5">
-              <div className="flex flex-wrap items-center gap-1">
-                {job.status !== 'done' && (
-                  <span className={`status ${safeStatus}`}>{statusText(job.status)}</span>
-                )}
-                {isMediaExpired && (
-                  <span
-                    className="pill warn !px-1.5 !py-0.5 !text-[10px]"
-                    data-testid="media-expired-badge"
-                    title={
-                      job.media_expired_at
-                        ? `成片已于 ${fmtISOTime(job.media_expired_at)} 过期清理`
-                        : '成片文件已超过保留期限'
-                    }
-                  >
-                    成片已过期
-                  </span>
-                )}
-                {expiringSoonDays !== null && (
-                  <span
-                    className="pill warn !px-1.5 !py-0.5 !text-[10px]"
-                    data-testid="media-expiring-badge"
-                    title={`预计于 ${fmtISOTime(job.media_expires_at)} 到期清理，请及时下载保存`}
-                  >
-                    <Clock className="h-2.5 w-2.5" />
-                    即将过期 · 剩 {expiringSoonDays} 天
-                  </span>
-                )}
-                {tpl?.aspect && (
-                  <span className="rounded bg-black/65 px-1.5 py-0.5 text-[10px] font-bold text-white/90 backdrop-blur-sm">
-                    {tpl.aspect}
-                  </span>
-                )}
-                {batchShort && (
-                  <span
-                    className="pill purple !px-1.5 !py-0.5 !text-[10px]"
-                    data-testid="batch-badge"
-                    title={`双出批次 ${job.batch_id}`}
-                  >
-                    批次 #{batchShort}
-                  </span>
-                )}
-              </div>
-              {job.billing_state === 'refunded' && (
-                <span className="pill ok !px-1.5 !py-0.5 !text-[10px]">已退还</span>
-              )}
-            </div>
-
-            {/* 中央播放按钮或非完成态状态胶囊 */}
-            {vurl ? (
-              <button
-                type="button"
-                onClick={() => setShowPlayer(true)}
-                aria-label={`播放 ${hero} 高光视频`}
-                className="absolute left-1/2 top-1/2 z-10 flex h-11 w-11 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full border border-white/30 bg-[#e5484d]/90 text-white shadow-[0_0_24px_rgba(229,72,77,0.5)] transition hover:scale-105 cursor-pointer"
-              >
-                <Play className="h-4 w-4 fill-current pl-0.5" />
-              </button>
-            ) : (
-              <div className="absolute inset-0 z-10 flex items-center justify-center px-3">
-                {active ? (
-                  <div className="inline-flex items-center gap-1.5 rounded-full border border-[#f0b849]/35 bg-black/60 px-3 py-1 text-[11px] font-semibold text-[#f0b849] backdrop-blur-md dm-tnum">
-                    <Loader2 className="h-3 w-3 animate-spin" />
-                    <span>
-                      {showIndeterminate ? activeStageLabel : `${activeStageLabel} · ${pct}%`}
-                    </span>
+            {active ? (
+              <div className="relative z-10 flex h-full flex-col justify-between p-2.5">
+                {/* 顶部角标：左状态/画幅/批次，右排队位次/节点状态/母带标记 */}
+                <div className="flex items-center justify-between gap-1.5">
+                  <div className="flex min-w-0 flex-wrap items-center gap-1">
+                    <span className={`status ${safeStatus}`}>{statusText(job.status)}</span>
+                    {tpl?.aspect && (
+                      <span className="rounded bg-black/65 px-1.5 py-0.5 text-[10px] font-bold text-white/90 backdrop-blur-sm">
+                        {tpl.aspect}
+                      </span>
+                    )}
+                    {batchShort && (
+                      <span
+                        className="pill purple !px-1.5 !py-0.5 !text-[10px]"
+                        data-testid="batch-badge"
+                        title={`双出批次 ${job.batch_id}`}
+                      >
+                        批次 #{batchShort}
+                      </span>
+                    )}
                   </div>
-                ) : isCancelled ? (
-                  <div className="inline-flex items-center gap-1.5 rounded-full border border-white/15 bg-black/55 px-2.5 py-1 text-[11px] font-medium text-white/70">
-                    <Ban className="h-3 w-3" />
-                    <span>已终止</span>
-                  </div>
-                ) : isFailed ? (
-                  <div className="inline-flex items-center gap-1.5 rounded-full border border-[#ef5350]/35 bg-black/55 px-2.5 py-1 text-[11px] font-semibold text-[#ff8a87]">
-                    <AlertCircle className="h-3 w-3" />
-                    <span>渲染失败</span>
-                  </div>
-                ) : isMediaExpired ? (
-                  <div className="inline-flex items-center gap-1.5 rounded-full border border-[#f0b849]/35 bg-black/65 px-3 py-1 text-[11px] font-semibold text-[#f0b849]">
-                    <Clock className="h-3 w-3" />
-                    <span>成片已过期</span>
-                  </div>
-                ) : (
-                  <div className="inline-flex items-center gap-1.5 rounded-full border border-white/10 bg-black/50 px-2.5 py-1 text-[11px] text-white/60">
-                    <Film className="h-3 w-3" />
-                    <span>成片已就绪</span>
-                  </div>
-                )}
-              </div>
-            )}
-
-            {/* 封面底部精简高光标签（最多展示 2 个 + 溢出计数，不撑高卡片） */}
-            {visibleClips.length > 0 && (
-              <div className="pointer-events-none absolute inset-x-2.5 bottom-2 z-10 flex items-center gap-1 overflow-hidden">
-                {visibleClips.map((c, idx) => {
-                  const safeType = String(c.type || '').replace(/[^a-z0-9_-]/gi, '');
-                  return (
+                  {workerOffline ? (
                     <span
-                      key={c.id || idx}
-                      className={`pill neutral tag ${safeType} !border-white/10 !bg-black/70 !px-1.5 !py-0.5 !text-[10px] backdrop-blur-sm truncate`}
-                      title={`${fmtSec(c.start_sec)} – ${fmtSec(c.end_sec)}`}
+                      className="pill warn shrink-0 !px-1.5 !py-0.5 !text-[10px] backdrop-blur-sm"
+                      data-testid="worker-offline-badge"
                     >
-                      {clipLabelCN(c.type, c.label)}
+                      节点暂离线
                     </span>
-                  );
-                })}
-                {extraClipCount > 0 && (
-                  <span className="shrink-0 rounded bg-black/70 px-1.5 py-0.5 text-[10px] font-semibold text-white/80 backdrop-blur-sm dm-tnum">
-                    +{extraClipCount}
-                  </span>
+                  ) : isWaitingQueue ? (
+                    <span
+                      className="pill gold shrink-0 !px-1.5 !py-0.5 !text-[10px] backdrop-blur-sm"
+                      data-testid="queue-rank-badge"
+                    >
+                      {aheadTotal > 0 ? `第 ${aheadTotal + 1} 位` : '即将接单'}
+                    </span>
+                  ) : job.status === 'analyzing' && (qi?.analyze_queue_position || 0) > 0 ? (
+                    <span
+                      className="pill gold shrink-0 !px-1.5 !py-0.5 !text-[10px] backdrop-blur-sm"
+                      data-testid="analyze-queue-badge"
+                    >
+                      解析排队 #{(qi?.analyze_queue_position || 0) + 1}
+                    </span>
+                  ) : aheadTotal > 0 ? (
+                    <span
+                      className="pill gold shrink-0 !px-1.5 !py-0.5 !text-[10px] backdrop-blur-sm"
+                      data-testid="queue-rank-badge"
+                    >
+                      前方 {aheadTotal} 个
+                    </span>
+                  ) : qi?.is_master_reuse ? (
+                    <span className="pill ok shrink-0 !px-1.5 !py-0.5 !text-[10px] backdrop-blur-sm">
+                      母带快剪
+                    </span>
+                  ) : null}
+                </div>
+
+                {/* 中央进度监视面板：整合阶段进度、进度条与 4 步管线，保持卡片整体与其他卡片等高 */}
+                <div className="my-auto w-full rounded-lg border border-white/[0.08] bg-black/45 px-3 py-2.5 backdrop-blur-md">
+                  <div className="flex items-center justify-between gap-2 dm-tnum">
+                    <span className="inline-flex min-w-0 items-center gap-1.5 text-xs font-semibold text-white/95">
+                      <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-[#f0b849]" />
+                      <span className="truncate">{activeStageLabel}</span>
+                    </span>
+                    {!showIndeterminate && (
+                      <span className="shrink-0 text-sm font-extrabold leading-none text-[#f0b849]">
+                        {pct}%
+                      </span>
+                    )}
+                  </div>
+
+                  <div
+                    className={cn(
+                      'bar !mt-2 !h-1.5 !bg-white/10',
+                      showIndeterminate && 'indeterminate',
+                    )}
+                  >
+                    <i style={showIndeterminate ? undefined : { width: `${pct}%` }} />
+                  </div>
+
+                  <div className="mt-2 grid grid-cols-4 gap-1 text-[10px]" aria-label="处理阶段进度">
+                    {(
+                      [
+                        [1, '1.解析'],
+                        [2, '2.排队'],
+                        [3, '3.实录'],
+                        [4, '4.出片'],
+                      ] as const
+                    ).map(([stepIdx, label]) => {
+                      const done = pipelineStep > stepIdx;
+                      const current = pipelineStep === stepIdx;
+                      return (
+                        <div
+                          key={stepIdx}
+                          className={cn(
+                            'rounded px-1 py-0.5 text-center font-semibold leading-tight transition-colors',
+                            done
+                              ? 'bg-[#30d18d]/15 text-[#30d18d]'
+                              : current
+                                ? 'bg-[#f0b849]/20 text-[#f0b849] ring-1 ring-inset ring-[#f0b849]/30'
+                                : 'bg-white/[0.05] text-white/35',
+                          )}
+                        >
+                          {done ? '✓ ' : ''}
+                          {label}
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* 封面底部精简高光标签（与成片卡片底部对齐） */}
+                {visibleClips.length > 0 && (
+                  <div className="pointer-events-none flex items-center gap-1 overflow-hidden">
+                    {visibleClips.map((c, idx) => {
+                      const safeType = String(c.type || '').replace(/[^a-z0-9_-]/gi, '');
+                      return (
+                        <span
+                          key={c.id || idx}
+                          className={`pill neutral tag ${safeType} !border-white/10 !bg-black/70 !px-1.5 !py-0.5 !text-[10px] backdrop-blur-sm truncate`}
+                          title={`${fmtSec(c.start_sec)} – ${fmtSec(c.end_sec)}`}
+                        >
+                          {clipLabelCN(c.type, c.label)}
+                        </span>
+                      );
+                    })}
+                    {extraClipCount > 0 && (
+                      <span className="shrink-0 rounded bg-black/70 px-1.5 py-0.5 text-[10px] font-semibold text-white/80 backdrop-blur-sm dm-tnum">
+                        +{extraClipCount}
+                      </span>
+                    )}
+                  </div>
                 )}
               </div>
+            ) : (
+              <>
+                {/* 顶部精简角标：仅展示必要状态/画幅/批次 */}
+                <div className="relative z-10 flex items-center justify-between gap-1.5 px-2.5 pt-2.5">
+                  <div className="flex flex-wrap items-center gap-1">
+                    {job.status !== 'done' && (
+                      <span className={`status ${safeStatus}`}>{statusText(job.status)}</span>
+                    )}
+                    {isMediaExpired && (
+                      <span
+                        className="pill warn !px-1.5 !py-0.5 !text-[10px]"
+                        data-testid="media-expired-badge"
+                        title={
+                          job.media_expired_at
+                            ? `成片已于 ${fmtISOTime(job.media_expired_at)} 过期清理`
+                            : '成片文件已超过保留期限'
+                        }
+                      >
+                        成片已过期
+                      </span>
+                    )}
+                    {expiringSoonDays !== null && (
+                      <span
+                        className="pill warn !px-1.5 !py-0.5 !text-[10px]"
+                        data-testid="media-expiring-badge"
+                        title={`预计于 ${fmtISOTime(job.media_expires_at)} 到期清理，请及时下载保存`}
+                      >
+                        <Clock className="h-2.5 w-2.5" />
+                        即将过期 · 剩 {expiringSoonDays} 天
+                      </span>
+                    )}
+                    {tpl?.aspect && (
+                      <span className="rounded bg-black/65 px-1.5 py-0.5 text-[10px] font-bold text-white/90 backdrop-blur-sm">
+                        {tpl.aspect}
+                      </span>
+                    )}
+                    {batchShort && (
+                      <span
+                        className="pill purple !px-1.5 !py-0.5 !text-[10px]"
+                        data-testid="batch-badge"
+                        title={`双出批次 ${job.batch_id}`}
+                      >
+                        批次 #{batchShort}
+                      </span>
+                    )}
+                  </div>
+                  {job.billing_state === 'refunded' && (
+                    <span className="pill ok !px-1.5 !py-0.5 !text-[10px]">已退还</span>
+                  )}
+                </div>
+
+                {/* 中央播放按钮或非完成态状态胶囊 */}
+                {vurl ? (
+                  <button
+                    type="button"
+                    onClick={() => setShowPlayer(true)}
+                    aria-label={`播放 ${hero} 高光视频`}
+                    className="absolute left-1/2 top-1/2 z-10 flex h-11 w-11 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full border border-white/30 bg-[#e5484d]/90 text-white shadow-[0_0_24px_rgba(229,72,77,0.5)] transition hover:scale-105 cursor-pointer"
+                  >
+                    <Play className="h-4 w-4 fill-current pl-0.5" />
+                  </button>
+                ) : (
+                  <div className="absolute inset-0 z-10 flex items-center justify-center px-3">
+                    {isCancelled ? (
+                      <div className="inline-flex items-center gap-1.5 rounded-full border border-white/15 bg-black/55 px-2.5 py-1 text-[11px] font-medium text-white/70">
+                        <Ban className="h-3 w-3" />
+                        <span>已终止</span>
+                      </div>
+                    ) : isFailed ? (
+                      <div className="inline-flex items-center gap-1.5 rounded-full border border-[#ef5350]/35 bg-black/55 px-2.5 py-1 text-[11px] font-semibold text-[#ff8a87]">
+                        <AlertCircle className="h-3 w-3" />
+                        <span>渲染失败</span>
+                      </div>
+                    ) : isMediaExpired ? (
+                      <div className="inline-flex items-center gap-1.5 rounded-full border border-[#f0b849]/35 bg-black/65 px-3 py-1 text-[11px] font-semibold text-[#f0b849]">
+                        <Clock className="h-3 w-3" />
+                        <span>成片已过期</span>
+                      </div>
+                    ) : (
+                      <div className="inline-flex items-center gap-1.5 rounded-full border border-white/10 bg-black/50 px-2.5 py-1 text-[11px] text-white/60">
+                        <Film className="h-3 w-3" />
+                        <span>成片已就绪</span>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {/* 封面底部精简高光标签（最多展示 2 个 + 溢出计数，不撑高卡片） */}
+                {visibleClips.length > 0 && (
+                  <div className="pointer-events-none absolute inset-x-2.5 bottom-2 z-10 flex items-center gap-1 overflow-hidden">
+                    {visibleClips.map((c, idx) => {
+                      const safeType = String(c.type || '').replace(/[^a-z0-9_-]/gi, '');
+                      return (
+                        <span
+                          key={c.id || idx}
+                          className={`pill neutral tag ${safeType} !border-white/10 !bg-black/70 !px-1.5 !py-0.5 !text-[10px] backdrop-blur-sm truncate`}
+                          title={`${fmtSec(c.start_sec)} – ${fmtSec(c.end_sec)}`}
+                        >
+                          {clipLabelCN(c.type, c.label)}
+                        </span>
+                      );
+                    })}
+                    {extraClipCount > 0 && (
+                      <span className="shrink-0 rounded bg-black/70 px-1.5 py-0.5 text-[10px] font-semibold text-white/80 backdrop-blur-sm dm-tnum">
+                        +{extraClipCount}
+                      </span>
+                    )}
+                  </div>
+                )}
+              </>
             )}
           </>
         )}
@@ -431,122 +572,76 @@ export function JobCard({
           )}
         </div>
 
-        {/* 2. 进行中：4 步全链路指示 + 排队位次/ETA + 情境提示与主动终止 */}
+        {/* 2. 进行中：紧凑两行信息栏 + 底部操作栏，与成片卡片严格等高对齐 */}
         {active && (
-          <div className="space-y-2 rounded-lg border border-white/8 bg-[#08090e] p-2.5" data-testid="active-job-panel">
-            {/* 4 步微进度管线：消除 analyzing 100% 后清零的进度倒退错觉 */}
-            <div className="grid grid-cols-4 gap-1 text-[10px]" aria-label="处理阶段进度">
-              {(
-                [
-                  [1, '1.解析'],
-                  [2, '2.排队'],
-                  [3, '3.实录'],
-                  [4, '4.出片'],
-                ] as const
-              ).map(([stepIdx, label]) => {
-                const done = pipelineStep > stepIdx;
-                const current = pipelineStep === stepIdx;
-                return (
-                  <div
-                    key={stepIdx}
-                    className={cn(
-                      'rounded px-1 py-0.5 text-center font-semibold transition-colors',
-                      done
-                        ? 'bg-[#30d18d]/15 text-[#30d18d]'
-                        : current
-                          ? 'bg-[#f0b849]/18 text-[#f0b849]'
-                          : 'bg-white/[0.04] text-white/35',
-                    )}
-                  >
-                    {done ? '✓ ' : ''}
-                    {label}
-                  </div>
-                );
-              })}
-            </div>
-
-            <div className="flex items-center justify-between gap-2 text-[11px] text-white/75 dm-tnum">
-              <span className="truncate font-medium text-white/85">
-                {showIndeterminate ? (
-                  activeStageLabel
-                ) : (
-                  <>
-                    {activeStageLabel} · <strong className="text-[#f0b849]">{pct}%</strong>
-                  </>
+          <div className="mt-auto pt-0.5" data-testid="active-job-panel">
+            <div className="space-y-2" data-testid="job-eta-hint">
+              {/* 单行实时阶段明细条（与成片卡片主按钮行等高 32px） */}
+              <div
+                className={cn(
+                  'flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-[11px] dm-tnum',
+                  workerOffline
+                    ? 'border-[#f0b849]/30 bg-[#f0b849]/[0.07] text-[#f6d383]'
+                    : 'border-white/[0.06] bg-[#08090e] text-white/65',
                 )}
-              </span>
-              {workerOffline ? (
-                <span className="pill warn shrink-0 !px-1.5 !py-0 !text-[10px]" data-testid="worker-offline-badge">
-                  节点暂离线
-                </span>
-              ) : isWaitingQueue ? (
-                <span className="pill gold shrink-0 !px-1.5 !py-0 !text-[10px]" data-testid="queue-rank-badge">
-                  {aheadTotal > 0 ? `第 ${aheadTotal + 1} 位` : '即将接单'}
-                </span>
-              ) : job.status === 'analyzing' && (qi?.analyze_queue_position || 0) > 0 ? (
-                <span className="pill gold shrink-0 !px-1.5 !py-0 !text-[10px]" data-testid="analyze-queue-badge">
-                  解析排队 #{(qi?.analyze_queue_position || 0) + 1}
-                </span>
-              ) : aheadTotal > 0 ? (
-                <span className="pill gold shrink-0 !px-1.5 !py-0 !text-[10px]" data-testid="queue-rank-badge">
-                  前方 {aheadTotal} 个
-                </span>
-              ) : qi?.is_master_reuse ? (
-                <span className="pill ok shrink-0 !px-1.5 !py-0 !text-[10px]">
-                  母带快剪
-                </span>
-              ) : null}
-            </div>
-            <div className={cn('bar !mt-0', showIndeterminate && 'indeterminate')}>
-              <i style={showIndeterminate ? undefined : { width: `${pct}%` }} />
-            </div>
-
-            {/* 预估等待时间 & 阶段情境提示 */}
-            {(etaStartLabel || etaDoneLabel || helperHint) && (
-              <div className="space-y-1 text-[11px] leading-snug text-white/55 dm-tnum" data-testid="job-eta-hint">
-                {!workerOffline && (etaStartLabel || etaDoneLabel) && (
-                  <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[#f6d383]/90">
-                    <span className="inline-flex items-center gap-1">
-                      <Clock className="h-3 w-3 shrink-0" />
-                      {job.status === 'rendering'
-                        ? `预计剩余 ${etaDoneLabel}`
-                        : isWaitingQueue && aheadTotal > 0 && etaStartLabel
-                          ? `预计 ${etaStartLabel} 开始 · ${etaDoneLabel} 出片`
-                          : `预计 ${etaDoneLabel} 出片`}
-                    </span>
-                    {qi?.may_be_preempted && isWaitingQueue && aheadTotal > 0 && (
-                      <span className="text-[10px] text-white/45">（受 VIP 优先通道影响可能微调）</span>
-                    )}
-                  </div>
-                )}
-                {helperHint && <div className="text-[10.5px] text-white/50">{helperHint}</div>}
+                title={helperHint || activeStageLabel}
+              >
+                <span
+                  className={cn(
+                    'h-1.5 w-1.5 shrink-0 rounded-full bg-[#f0b849]',
+                    !workerOffline && 'animate-pulse',
+                  )}
+                />
+                <span className="truncate">{helperHint || activeStageLabel}</span>
               </div>
-            )}
 
-            {onCancel && (
-              <div className="flex items-center justify-end gap-1.5 pt-0.5">
+              {/* 底部状态与操作行（与成片卡片底部链接栏等高对齐） */}
+              <div className="flex min-h-[25px] items-center justify-between gap-2 border-t border-white/[0.06] pt-2 text-[11px] dm-tnum">
                 {!confirmingCancel ? (
-                  <button
-                    type="button"
-                    onClick={() => setConfirmingCancel(true)}
-                    title="随时可主动终止，不计入积分/配额消耗"
-                    data-testid="cancel-job-btn"
-                    className="inline-flex items-center gap-1 rounded-md border border-[#ef5350]/35 bg-[#ef5350]/10 px-2 py-1 text-[11px] font-semibold text-[#ff8a87] transition hover:bg-[#ef5350]/20 cursor-pointer"
-                  >
-                    <Square className="h-2.5 w-2.5 fill-current" />
-                    终止并退还
-                  </button>
+                  <>
+                    <div className="min-w-0 flex-1">
+                      {!workerOffline && (etaStartLabel || etaDoneLabel) ? (
+                        <span
+                          className="inline-flex max-w-full items-center gap-1 text-[#f6d383]/90"
+                          title={etaTooltip}
+                        >
+                          <Clock className="h-3 w-3 shrink-0" />
+                          <span className="truncate">{etaSummary}</span>
+                        </span>
+                      ) : workerOffline ? (
+                        <span className="inline-flex max-w-full items-center gap-1 text-[#f6d383]/85">
+                          <Clock className="h-3 w-3 shrink-0" />
+                          <span className="truncate">节点恢复后自动续跑</span>
+                        </span>
+                      ) : (
+                        <span className="inline-flex max-w-full items-center gap-1 text-white/45">
+                          <Clock className="h-3 w-3 shrink-0" />
+                          <span className="truncate">后台处理中，可离开本页</span>
+                        </span>
+                      )}
+                    </div>
+                    {onCancel && (
+                      <button
+                        type="button"
+                        onClick={() => setConfirmingCancel(true)}
+                        title="随时可主动终止，不计入积分/配额消耗"
+                        data-testid="cancel-job-btn"
+                        className="inline-flex shrink-0 items-center gap-1 border-0 bg-transparent p-0 text-[11px] font-semibold text-[#ff8a87]/90 transition hover:text-[#ff6b68] cursor-pointer"
+                      >
+                        <Square className="h-2.5 w-2.5 fill-current" />
+                        终止并退还
+                      </button>
+                    )}
+                  </>
                 ) : (
                   <div className="flex w-full items-center justify-between gap-1.5">
-                    <span className="truncate text-[11px] font-medium text-[#ffb3b1]">
-                      终止并退还？
-                    </span>
-                    <div className="flex shrink-0 items-center gap-1">
+                    <span className="truncate font-medium text-[#ffb3b1]">终止并退还？</span>
+                    <div className="flex shrink-0 items-center gap-1.5">
                       <button
                         type="button"
                         disabled={cancelling}
                         onClick={() => setConfirmingCancel(false)}
-                        className="dm-btn secondary sm !px-2 !py-0.5 text-[11px]"
+                        className="rounded border border-white/15 bg-white/[0.06] px-2 py-0 text-[11px] leading-[18px] text-white/75 transition hover:bg-white/[0.12] cursor-pointer"
                       >
                         返回
                       </button>
@@ -555,7 +650,7 @@ export function JobCard({
                         disabled={cancelling}
                         onClick={() => void handleConfirmCancel()}
                         data-testid="confirm-cancel-job-btn"
-                        className="inline-flex items-center gap-1 rounded-md border-0 bg-[#ef5350] px-2.5 py-1 text-[11px] font-bold text-white transition hover:brightness-110 cursor-pointer"
+                        className="inline-flex items-center gap-1 rounded border-0 bg-[#ef5350] px-2 py-0 text-[11px] font-bold leading-[18px] text-white transition hover:brightness-110 cursor-pointer"
                       >
                         {cancelling ? '终止中…' : '确认终止'}
                       </button>
@@ -563,12 +658,12 @@ export function JobCard({
                   </div>
                 )}
               </div>
-            )}
+            </div>
           </div>
         )}
 
         {(isFailed || isCancelled) && (
-          <div className="space-y-2 pt-0.5">
+          <div className="mt-auto space-y-2 pt-0.5">
             <div className="flex flex-wrap items-center justify-between gap-1.5 text-[11px] text-white/50">
               <span className="mono">match #{job.match_id}</span>
               <span>{fmtISOTime(job.created_at)}</span>
@@ -702,7 +797,7 @@ export function JobCard({
               ) : null}
             </div>
 
-            <div className="flex items-center justify-between gap-2 border-t border-white/[0.06] pt-2 text-[11px] text-white/60">
+            <div className="flex min-h-[25px] items-center justify-between gap-2 border-t border-white/[0.06] pt-2 text-[11px] text-white/60">
               <div className="flex items-center gap-3">
                 {vurl && (
                   <a

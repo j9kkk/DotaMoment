@@ -13,7 +13,7 @@ import (
 )
 
 // DefaultTemplateID 是模板目录不可用时的内置兜底模板，也是 jobs.template_id 的库级默认值。
-const DefaultTemplateID = "esports-clean-16x9"
+const DefaultTemplateID = "cinema-combat-16x9"
 
 var templateIDRe = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}$`)
 
@@ -69,7 +69,7 @@ func normalizeTemplateBGM(raw string) string {
 func fallbackTemplate() Template {
 	return Template{
 		ID:          DefaultTemplateID,
-		Name:        "电竞干净 16:9",
+		Name:        "电影级战斗混剪 (16:9)",
 		Description: "内置默认模板（未加载到模板目录）",
 		Aspect:      "16:9",
 		Width:       1920,

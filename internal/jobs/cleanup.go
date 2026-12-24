@@ -111,7 +111,13 @@ type Cleaner struct {
 	nowFunc              func() time.Time
 	freeSpaceFunc        func(path string) (uint64, error)
 	onLowDisk            func(freeBytes, minFreeBytes uint64)
+	onMasterTapePrune    func(tape MasterTape)
 	skipMarkMediaExpired bool
+}
+
+// SetMasterTapePruneCallback 注册过期远端母带索引被删除时的 S3 对象回收回调。
+func (c *Cleaner) SetMasterTapePruneCallback(fn func(tape MasterTape)) {
+	c.onMasterTapePrune = fn
 }
 
 // SetLowDiskCallback 注册磁盘在清理后仍低于 MinFreeGiB 水位时的回调（如接入 Webhook 告警）。
@@ -227,6 +233,11 @@ func (c *Cleaner) RunOnce(ctx context.Context) (CleanupReport, error) {
 	if c.cfg.OutputsTTL > 0 {
 		if err := c.cleanOutputsTTL(ctx, active, now, now.Add(-c.cfg.OutputsTTL), &rep); err != nil {
 			return rep, err
+		}
+	}
+	if expiredTapes, perr := c.store.PruneExpiredMasterTapes(now); perr == nil && len(expiredTapes) > 0 && c.onMasterTapePrune != nil {
+		for _, tape := range expiredTapes {
+			c.onMasterTapePrune(tape)
 		}
 	}
 

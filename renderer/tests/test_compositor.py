@@ -34,8 +34,63 @@ HAVE_FFMPEG = shutil.which("ffmpeg") and shutil.which("ffprobe")
 
 def shipped_templates():
     root = templates.default_templates_dir()
-    return (templates.load_template("esports-clean-16x9", root),
-            templates.load_template("vertical-hype-9x16", root))
+    base16 = templates.load_template("cinema-combat-16x9", root)
+    # Build a clean classic 16:9 fixture with intro/outro enabled for non-montage filtergraph assertions.
+    t16 = dataclasses.replace(
+        base16,
+        id="esports-clean-16x9",
+        intro=templates.Card(
+            enabled=True, duration_sec=2.5,
+            title_template="{hero_cn} · 高光时刻",
+            subtitle_template="{kda} · MATCH {match_id}",
+            style="classic",
+        ),
+        outro=templates.Card(
+            enabled=True, duration_sec=2.0,
+            title_template="本局战绩",
+            subtitle_template="{clip_count} 段高光 · MATCH {match_id}",
+            style="classic",
+        ),
+        transition=templates.Transition(type="fade", duration_sec=0.6),
+        badge=templates.Badge(
+            enabled=True, position="top_right", margin_x=64, margin_y=56,
+            accent_color="#ffb020", style="pill", animate="none", bilingual=False,
+        ),
+        watermark=templates.Watermark(
+            enabled=False, text="DotaMoment", position="bottom_right",
+            margin_x=36, margin_y=28, opacity=0.65,
+        ),
+        audio=templates.Audio(bgm_file="", bgm_volume=0.25, duck_game_volume=1.0),
+        effects=templates.Effects(),
+        editing=templates.Editing(),
+    )
+    return (t16, templates.load_template("vertical-hype-9x16", root))
+
+
+def _headline_template_fixture():
+    root = templates.default_templates_dir()
+    base = templates.load_template("vertical-hype-9x16", root)
+    return dataclasses.replace(
+        base,
+        id="douyin-headline-9x16",
+        intro=templates.Card(
+            enabled=True, duration_sec=1.5,
+            title_template="{hero_cn}", subtitle_template="{kda}",
+        ),
+        outro=templates.Card(
+            enabled=True, duration_sec=1.8,
+            title_template="战绩回顾", subtitle_template="{kda}",
+        ),
+        transition=templates.Transition(type="fade", duration_sec=0.4),
+        headline=templates.Headline(
+            enabled=True,
+            top_title_template="{hero_cn} 天秀集锦",
+            top_subtitle_template="{result_cn} · {kda}",
+            bottom_stats_template="{hero_cn} · {kda} · MATCH {match_id}",
+            accent_color="#ffbe0b",
+            style="classic",
+        ),
+    )
 
 
 class TextHelperTests(unittest.TestCase):
@@ -333,7 +388,7 @@ class FilterPlanTests(unittest.TestCase):
         self.assertIn("[vwm]scale=out_range=tv,format=yuv420p[vout]", plan.graph)
 
     def test_douyin_headline_overlay_only_covers_body_clips(self):
-        tdouyin = templates.load_template("douyin-headline-9x16", templates.default_templates_dir())
+        tdouyin = _headline_template_fixture()
         # Missing headline_png must raise
         with self.assertRaises(ValueError):
             self._plan(tdouyin, durations=(2.0, 2.0))
@@ -412,9 +467,21 @@ class FilterPlanTests(unittest.TestCase):
         self.assertIn("color=c=0xff1e56:s=1080x6:r=60", g_ph)
         self.assertIn("afade=t=in:st=0:d=0.300", g_ph)
 
-        # 2. Douyin Viral 9:16: 0s hook, vivid_esports grade, fadewhite transition,
+        # 2. Douyin Viral 9:16 fixture: 0s hook, vivid_esports grade, fadewhite transition,
         #    no rgb_glitch/shake, gold progress bar
-        dy = templates.load_template("douyin-viral-9x16", root)
+        dy = dataclasses.replace(
+            ph,
+            id="douyin-viral-9x16",
+            transition=templates.Transition(type="fadewhite", duration_sec=0.25),
+            badge=dataclasses.replace(ph.badge, style="douyin_fire", bilingual=True, accent_color="#ffbe0b"),
+            headline=dataclasses.replace(ph.headline, style="douyin_viral", accent_color="#ffbe0b"),
+            effects=templates.Effects(
+                color_grade="vivid_esports", vignette=0.18, clip_flash="white",
+                clip_flash_sec=0.10, rgb_glitch=False, impact_shake=False,
+                bg_dim=0.22, fg_frame=True, progress_bar=True,
+                progress_bar_color="#ffbe0b", audio_fade_sec=0.25,
+            ),
+        )
         plan_dy = self._plan(dy, durations=(4.0, 4.0), intro_png=None, headline_png="/tmp/hl.png")
         g_dy = plan_dy.graph
         self.assertIn("xfade=transition=fadewhite:duration=0.250", g_dy)
@@ -424,8 +491,22 @@ class FilterPlanTests(unittest.TestCase):
         self.assertNotIn("sin(t*55)", g_dy)
         self.assertIn("color=c=0xffbe0b:s=1080x6:r=60", g_dy)
 
-        # 3. Bilibili Esports 16:9: 1.8s intro + smoothleft + cinematic_gold + top_left slide_in
-        bili = templates.load_template("bilibili-esports-16x9", root)
+        # 3. Bilibili Esports 16:9 fixture: 1.8s intro + smoothleft + cinematic_gold + top_left slide_in
+        bili = dataclasses.replace(
+            self.t16,
+            id="bilibili-esports-16x9",
+            intro=dataclasses.replace(self.t16.intro, enabled=True, duration_sec=1.8, style="esports_pro"),
+            outro=dataclasses.replace(self.t16.outro, enabled=True, duration_sec=2.0, style="esports_pro"),
+            transition=templates.Transition(type="smoothleft", duration_sec=0.35),
+            badge=templates.Badge(
+                enabled=True, position="top_left", margin_x=56, margin_y=52,
+                accent_color="#f59e0b", style="esports_banner", animate="slide_in", bilingual=True,
+            ),
+            effects=templates.Effects(
+                color_grade="cinematic_gold", vignette=0.22, progress_bar=True,
+                progress_bar_color="#f59e0b", audio_fade_sec=0.25,
+            ),
+        )
         plan_bili = self._plan(bili, durations=(4.0, 4.0))
         g_bili = plan_bili.graph
         self.assertIn("xfade=transition=smoothleft:duration=0.350", g_bili)
@@ -482,7 +563,7 @@ class PillowAssetTests(unittest.TestCase):
         self.assertNotEqual(img_a.size, img_b.size, "不同标签的角标宽度应随文字变化")
 
     def test_watermark_and_headline_pngs(self):
-        tdouyin = templates.load_template("douyin-headline-9x16", templates.default_templates_dir())
+        tdouyin = _headline_template_fixture()
         wm_path = os.path.join(self.tmp, "watermark.png")
         render_watermark_png(self.t16, "DotaMoment · 抖音@老陈", wm_path)
         wm = Image.open(wm_path)
@@ -517,7 +598,7 @@ class PillowAssetTests(unittest.TestCase):
             "match_id": 9115058345,
             "kills": 18, "deaths": 2, "assists": 11, "win": True,
         }, 2, render_options={"custom_tag": "抖音@DotaMoment"})
-        for tid in ("douyin-viral-9x16", "phonk-montage-9x16", "bilibili-esports-16x9"):
+        for tid in ("cinema-combat-16x9", "combat-rush-9x16", "phonk-montage-9x16", "vertical-hype-9x16"):
             tpl = templates.load_template(tid, root)
             out_dir = os.path.join(self.tmp, tid)
             assets = compositor.prepare_assets(tpl, ["ULTRA KILL", "RAMPAGE"], ctx, out_dir)

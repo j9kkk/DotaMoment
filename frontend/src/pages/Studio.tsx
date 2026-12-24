@@ -1,35 +1,16 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import {
-  ArrowRightLeft,
-  Bell,
-  ChevronDown,
-  ChevronUp,
-  Crown,
-  Film,
-  Hash,
-  Layers,
-  Play,
-  Plus,
-  RefreshCw,
-  Search,
-  SlidersHorizontal,
-  Sparkles,
-  Trash2,
-} from 'lucide-react';
+import { Film } from 'lucide-react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { trackEvent } from '../api/analytics';
-import { estimateJobCost, getBillingPlans } from '../api/billing';
+import { getBillingPlans } from '../api/billing';
 import { ApiError, setTrafficSource } from '../api/client';
 import {
   createBatchJobs,
   createPreset,
   deletePreset,
   dismissWatchAlert,
-  estimateBatchJobs,
-  getPreviewStatus,
   listPresets,
   listWatchAlerts,
-  previewMatch,
 } from '../api/creator';
 import {
   cancelJob,
@@ -40,59 +21,43 @@ import {
   listTemplates,
   refreshPlayer,
 } from '../api/jobs';
-import { BgmPicker } from '../components/BgmPicker';
-import { CostPreviewBar, QueueEstimateStrip } from '../components/CostPreviewBar';
-import { HeroPortrait } from '../components/HeroPortrait';
-import {
-  HighlightPreviewModal,
-  type PreviewSubmitError,
-} from '../components/HighlightPreviewModal';
-import { JobCard } from '../components/JobCard';
+import { HighlightPreviewModal } from '../components/HighlightPreviewModal';
 import { PublishKitModal } from '../components/PublishKitModal';
 import { ReRenderModal } from '../components/ReRenderModal';
+import { StudioConfigSidebar } from '../components/studio/StudioConfigSidebar';
+import {
+  type ClipDraft,
+  StudioMatchInputSection,
+} from '../components/studio/StudioMatchInputSection';
+import {
+  StudioLeftWorkspace,
+  StudioWatchAndMobileBanners,
+} from '../components/studio/StudioWorkspaceMain';
 import { TemplatePicker } from '../components/TemplatePicker';
 import { useAuth } from '../context/AuthContext';
+import { useStudioEstimate } from '../hooks/useStudioEstimate';
+import { useStudioPreview } from '../hooks/useStudioPreview';
 import type {
-  BatchEstimateResponse,
   CreatorPreset,
   CustomClipReq,
   Job,
-  PolicyDecision,
-  PreviewResponse,
-  PreviewStatusResponse,
   PricingSummary,
   RecentMatch,
   Template,
   WatchAlert,
 } from '../types/api';
-import { cn } from '../utils/cn';
 import {
   ACTIVE_JOB_STATUSES,
-  BGM_TEXT,
   FALLBACK_TEMPLATE,
-  QUALITY_TEXT,
   STORAGE_STEAM_KEY,
   buildBillingHref,
-  fmtExactTime,
-  formatMatchMode,
-  fmtRelativeTime,
-  fmtSec,
-  isSafeURL,
   parseTimeSec,
   safeLocalStorageGet,
   safeLocalStorageSet,
   statusText,
-  templateOptionLabel,
 } from '../utils/format';
 
 const TERMINAL_JOB_STATUSES = new Set(['done', 'failed', 'cancelled']);
-
-interface ClipDraft {
-  key: number;
-  start: string;
-  end: string;
-  label: string;
-}
 
 function pickComplementaryTemplate(primaryId: string, list: Template[]): string {
   const primary = list.find((t) => t.id === primaryId);
@@ -118,7 +83,10 @@ export function Studio() {
     initialTemplateFromQuery || FALLBACK_TEMPLATE.id,
   );
   const [pricing, setPricing] = useState<PricingSummary | null>(null);
-  const [planPremiumIds, setPlanPremiumIds] = useState<string[]>(['phonk-montage-9x16']);
+  const [planPremiumIds, setPlanPremiumIds] = useState<string[]>([
+    'combat-rush-9x16',
+    'phonk-montage-9x16',
+  ]);
 
   // Phase 4: 横竖屏双出
   const [dualExport, setDualExport] = useState<boolean>(false);
@@ -178,25 +146,7 @@ export function Studio() {
   const [manualSubmitting, setManualSubmitting] = useState(false);
   const nextClipKeyRef = useRef(1);
 
-  // 计费实时预估（单任务 / 双出批量）
-  const [estimate, setEstimate] = useState<PolicyDecision | null>(null);
-  const [batchEstimate, setBatchEstimate] = useState<BatchEstimateResponse | null>(null);
-  const [estimateLoading, setEstimateLoading] = useState(false);
-  const [estimateError, setEstimateError] = useState('');
-  const estimateSeqRef = useRef(0);
-
   // 弹窗状态
-  const [previewTarget, setPreviewTarget] = useState<{ matchId: number; steam32Id: number } | null>(
-    null,
-  );
-  const [previewData, setPreviewData] = useState<PreviewResponse | null>(null);
-  const [previewStatus, setPreviewStatus] = useState<PreviewStatusResponse | null>(null);
-  const [previewLoading, setPreviewLoading] = useState(false);
-  const [previewError, setPreviewError] = useState('');
-  const [previewSubmitting, setPreviewSubmitting] = useState(false);
-  const [previewSubmitError, setPreviewSubmitError] = useState<PreviewSubmitError | null>(null);
-  const previewAbortRef = useRef<AbortController | null>(null);
-
   const [publishKitJob, setPublishKitJob] = useState<Job | null>(null);
   const [reRenderJob, setReRenderJob] = useState<Job | null>(null);
 
@@ -420,121 +370,24 @@ export function Studio() {
     return [templateId];
   }, [dualExport, templateId, secondaryTemplateId]);
 
-  useEffect(() => {
-    if (authStatus !== 'ready') {
-      return;
-    }
-
-    const reqSeq = ++estimateSeqRef.current;
-    const controller = new AbortController();
-    const isManualMode = matchInputMode === 'manual';
-    const rawMatchNum = isManualMode ? Number(manualMatch.trim()) : Number(selectedMatchId || 0);
-    const effectiveMatchId =
-      Number.isInteger(rawMatchNum) && rawMatchNum > 0 ? rawMatchNum : undefined;
-    const rawSteamNum = Number(
-      (isManualMode ? manualSteam || steamQuery : currentQueriedSteam || steamQuery).trim(),
-    );
-    const effectiveSteamId =
-      Number.isInteger(rawSteamNum) && rawSteamNum > 0 ? rawSteamNum : undefined;
-    const trimmedTag = Array.from(customTag.trim()).slice(0, 32).join('');
-    // 作用域隔离：recent 模式下估价绝不携带 manual Tab 的 clipDrafts
-    const scopedCustomClips =
-      isManualMode && parsedCustomClipsForEstimate.length > 0
-        ? parsedCustomClipsForEstimate
-        : undefined;
-
-    setEstimateLoading(true);
-    setEstimateError('');
-
-    const timer = window.setTimeout(() => {
-      if (activeTemplateIds.length >= 2) {
-        setEstimate(null);
-        estimateBatchJobs(
-          {
-            match_id: effectiveMatchId,
-            steam32_id: effectiveSteamId,
-            template_ids: activeTemplateIds,
-            force: force || undefined,
-            quality,
-            bgm,
-            watermark: removeWatermark ? false : undefined,
-            custom_tag: trimmedTag || undefined,
-            custom_clips: scopedCustomClips,
-          },
-          controller.signal,
-        )
-          .then((res) => {
-            if (reqSeq !== estimateSeqRef.current) return;
-            setBatchEstimate(res);
-          })
-          .catch((e) => {
-            if (reqSeq !== estimateSeqRef.current) return;
-            if (e instanceof Error && e.name === 'AbortError') return;
-            setEstimateError(e instanceof Error ? e.message : '批量计费预估失败');
-          })
-          .finally(() => {
-            if (reqSeq === estimateSeqRef.current && !controller.signal.aborted) {
-              setEstimateLoading(false);
-            }
-          });
-      } else {
-        setBatchEstimate(null);
-        estimateJobCost(
-          {
-            match_id: effectiveMatchId,
-            steam32_id: effectiveSteamId,
-            template_id: templateId,
-            quality,
-            bgm,
-            watermark: removeWatermark ? false : undefined,
-            custom_tag: trimmedTag || undefined,
-            custom_clips: scopedCustomClips,
-          },
-          controller.signal,
-        )
-          .then((res) => {
-            if (reqSeq !== estimateSeqRef.current) return;
-            setEstimate(res);
-          })
-          .catch((e) => {
-            if (reqSeq !== estimateSeqRef.current) return;
-            if (e instanceof Error && e.name === 'AbortError') return;
-            setEstimateError(e instanceof Error ? e.message : '计费预估失败');
-          })
-          .finally(() => {
-            if (reqSeq === estimateSeqRef.current && !controller.signal.aborted) {
-              setEstimateLoading(false);
-            }
-          });
-      }
-    }, 300);
-
-    return () => {
-      window.clearTimeout(timer);
-      controller.abort();
-    };
-  }, [
+  const { estimate, batchEstimate, estimateLoading, estimateError } = useStudioEstimate({
     authStatus,
+    auth,
     matchInputMode,
     selectedMatchId,
-    activeTemplateIds,
-    templateId,
-    force,
-    quality,
-    bgm,
-    customTag,
-    removeWatermark,
     manualMatch,
     manualSteam,
     currentQueriedSteam,
     steamQuery,
+    templateId,
+    activeTemplateIds,
+    force,
+    quality,
+    bgm,
+    removeWatermark,
+    customTag,
     parsedCustomClipsForEstimate,
-    auth.authenticated,
-    auth.balance,
-    auth.auth_enabled,
-    auth.subscription?.quota_remaining,
-    auth.guest_quota.remaining,
-  ]);
+  });
 
   const showNotice = useCallback(
     (msg: string, kind: '' | 'ok' | 'error' = '', code = '', needCredits: number | null = null) => {
@@ -590,12 +443,6 @@ export function Studio() {
     }, 2000);
     return () => window.clearInterval(timer);
   }, [hasActiveJobs, pollError, fetchJobsList]);
-
-  useEffect(() => {
-    return () => {
-      previewAbortRef.current?.abort();
-    };
-  }, []);
 
   const selectedTemplate = useMemo(
     () => templates.find((t) => t.id === templateId) || templates[0] || FALLBACK_TEMPLATE,
@@ -837,120 +684,22 @@ export function Studio() {
     }
   };
 
-  const openHighlightPreview = useCallback(
-    async (matchId: number, steam32Id: number, forceReparse = false) => {
-      previewAbortRef.current?.abort();
-      const controller = new AbortController();
-      previewAbortRef.current = controller;
-
-      setPreviewTarget({ matchId, steam32Id });
-      setPreviewLoading(true);
-      setPreviewError('');
-      setPreviewStatus(null);
-      setPreviewSubmitError(null);
-      if (!forceReparse) setPreviewData(null);
-
-      try {
-        const res = await previewMatch(
-          matchId,
-          { steam32_id: steam32Id, force: forceReparse },
-          controller.signal,
-        );
-        setPreviewData(res);
-      } catch (e) {
-        if (e instanceof Error && e.name === 'AbortError') return;
-        setPreviewError(e instanceof Error ? e.message : '预览解析失败');
-      } finally {
-        if (!controller.signal.aborted) {
-          setPreviewLoading(false);
-          setPreviewStatus(null);
-        }
-      }
-    },
-    [],
-  );
-
-  useEffect(() => {
-    if (!previewTarget || !previewLoading) return;
-    let disposed = false;
-    const poll = () => {
-      getPreviewStatus(previewTarget.matchId, previewTarget.steam32Id)
-        .then((st) => {
-          if (!disposed) setPreviewStatus(st);
-        })
-        .catch(() => {
-          // 轮询状态失败不影响主预览请求
-        });
-    };
-    const timer = window.setInterval(poll, 1200);
-    return () => {
-      disposed = true;
-      window.clearInterval(timer);
-    };
-  }, [previewTarget, previewLoading]);
-
-  const handleSubmitFromPreview = async (selectedClips: CustomClipReq[]) => {
-    if (!previewTarget) return;
-    setPreviewSubmitting(true);
-    setPreviewSubmitError(null);
-    setCustomTagWarning('');
-    try {
-      await submitSingleOrBatch({
-        matchId: previewTarget.matchId,
-        steam32Id: previewTarget.steam32Id,
-        customClips: selectedClips,
-        clipSource: 'preview',
-      });
-      setPreviewTarget(null);
-      setPreviewSubmitError(null);
-    } catch (e) {
-      if (e instanceof ApiError) {
-        if (e.code === 'CONTENT_UNSAFE') {
-          const detail = e.message || '自定义角标包含违规内容，请修改后重试';
-          setCustomTagWarning(detail);
-          setPreviewSubmitError({
-            code: e.code,
-            message: `自定义角标内容安全审核未通过：${detail}`,
-          });
-        } else if (e.code === 'INSUFFICIENT_CREDITS') {
-          const needCredits =
-            e.requiredCredits != null && e.availableCredits != null
-              ? Math.max(1, e.requiredCredits - e.availableCredits)
-              : undefined;
-          const detail =
-            e.requiredCredits != null && e.availableCredits != null
-              ? `（需 ${e.requiredCredits} 积分，当前可用 ${e.availableCredits} 积分）`
-              : '';
-          setPreviewSubmitError({
-            code: e.code,
-            message: `${e.message || '当前积分余额不足'}${detail}`,
-            needCredits,
-          });
-        } else if (e.code === 'FEATURE_REQUIRES_LOGIN' || e.code === 'GUEST_QUOTA_EXCEEDED') {
-          setPreviewSubmitError({
-            code: e.code,
-            message: e.message || '请登录后继续使用该功能',
-          });
-        } else if (e.code === 'SUBSCRIPTION_REQUIRED') {
-          setPreviewSubmitError({
-            code: e.code,
-            message: e.message || '该功能为创作者月卡/季卡专属权益',
-          });
-        } else {
-          setPreviewSubmitError({
-            code: e.code,
-            message: e.message || '预览选片提交失败',
-          });
-        }
-      } else {
-        setPreviewSubmitError({
-          message: `预览选片提交失败：${e instanceof Error ? e.message : '未知错误'}`,
-        });
-      }
-    } finally {
-      setPreviewSubmitting(false);
-    }
-  };
+  const {
+    previewTarget,
+    previewData,
+    previewLoading,
+    previewStatus,
+    previewError,
+    previewSubmitError,
+    previewSubmitting,
+    openHighlightPreview,
+    closePreview,
+    clearSubmitError,
+    handleSubmitFromPreview,
+  } = useStudioPreview({
+    onSubmitClips: submitSingleOrBatch,
+    onCustomTagWarning: setCustomTagWarning,
+  });
 
   const handleApplyPreset = (preset: CreatorPreset) => {
     userModifiedDraftRef.current = true;
@@ -1334,1215 +1083,180 @@ export function Studio() {
         )}
 
         {/* ==================== STEP 1: 单一清晰的对局选择区（双 Tab 零重复） ==================== */}
-        <section
-          aria-label="选择对局"
-          className="mb-6 rounded-2xl border border-white/10 bg-gradient-to-r from-[#131622] via-[#10131d] to-[#0c0e15] p-4 sm:p-5 shadow-[0_14px_36px_rgba(0,0,0,0.35)]"
-        >
-          {/* 顶部栏：步骤标题 + 二选一模式切换 */}
-          <div className="mb-3.5 flex flex-wrap items-center justify-between gap-3">
-            <div className="flex items-center gap-2">
-              <span className="inline-flex h-5 w-5 items-center justify-center rounded-md bg-[#e5484d]/20 text-[11px] font-black text-[#ff8585]">
-                1
-              </span>
-              <span className="text-sm font-extrabold text-white">选择要剪辑的对局</span>
-              <span className="hidden md:inline text-xs text-white/45">
-                {matchInputMode === 'recent'
-                  ? '输入 Dota 2 好友代码自动拉取近期对局'
-                  : '已知比赛编号时直接指定对局，可选自定义片段时间段'}
-              </span>
-            </div>
+        <StudioMatchInputSection
+          matchInputMode={matchInputMode}
+          setMatchInputMode={setMatchInputMode}
+          steamQuery={steamQuery}
+          setSteamQuery={setSteamQuery}
+          currentQueriedSteam={currentQueriedSteam}
+          lookupLoading={lookupLoading}
+          matchesMsg={matchesMsg}
+          matchesError={matchesError}
+          showEmptyActions={showEmptyActions}
+          refreshingPlayer={refreshingPlayer}
+          onLookupMatches={(steam) => void handleLookupMatches(steam)}
+          onRefreshPlayer={() => void handleRefreshPlayer()}
+          manualMatch={manualMatch}
+          setManualMatch={setManualMatch}
+          manualSteam={manualSteam}
+          setManualSteam={setManualSteam}
+          manualSubmitting={manualSubmitting}
+          dualExport={dualExport}
+          isGuestLocked={isGuestLocked}
+          isVipOrAdmin={isVipOrAdmin}
+          pricing={pricing}
+          clipDrafts={clipDrafts}
+          onAddClipDraft={addClipDraft}
+          onUpdateClipDraft={updateClipDraft}
+          onRemoveClipDraft={removeClipDraft}
+          onManualPreview={handleManualPreview}
+          onManualSubmit={(e) => void handleManualSubmit(e)}
+        />
 
-            <div
-              role="tablist"
-              aria-label="选局方式"
-              className="inline-flex rounded-xl border border-white/10 bg-[#08090e] p-1"
-            >
-              <button
-                type="button"
-                role="tab"
-                aria-selected={matchInputMode === 'recent'}
-                onClick={() => setMatchInputMode('recent')}
-                className={cn(
-                  'inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition cursor-pointer border-0',
-                  matchInputMode === 'recent'
-                    ? 'bg-[#e5484d] text-white shadow-sm'
-                    : 'bg-transparent text-white/60 hover:text-white',
-                )}
-              >
-                <Search className="h-3.5 w-3.5" />
-                按玩家查战绩
-              </button>
-              <button
-                type="button"
-                role="tab"
-                aria-selected={matchInputMode === 'manual'}
-                onClick={() => {
-                  setMatchInputMode('manual');
-                  const fallbackSteam = (currentQueriedSteam || steamQuery).trim();
-                  if (fallbackSteam && !manualSteam.trim()) {
-                    setManualSteam(fallbackSteam);
-                  }
-                }}
-                className={cn(
-                  'inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition cursor-pointer border-0',
-                  matchInputMode === 'manual'
-                    ? 'bg-[#e5484d] text-white shadow-sm'
-                    : 'bg-transparent text-white/60 hover:text-white',
-                )}
-              >
-                <Hash className="h-3.5 w-3.5" />
-                指定比赛 ID
-              </button>
-            </div>
-          </div>
-
-          {matchInputMode === 'recent' ? (
-            <>
-              <form
-                noValidate
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  void handleLookupMatches(steamQuery);
-                }}
-                className="flex flex-col gap-2.5 sm:flex-row sm:items-center"
-              >
-                <div className="relative flex-1 min-w-0">
-                  <label htmlFor="steam-query" className="sr-only">
-                    Dota 2 好友代码（Steam32）
-                  </label>
-                  <input
-                    id="steam-query"
-                    inputMode="numeric"
-                    value={steamQuery}
-                    onChange={(e) => setSteamQuery(e.target.value)}
-                    placeholder="输入 Dota 2 好友代码（Steam32），如 172287252"
-                    autoComplete="off"
-                    className="mono !py-2.5 text-sm"
-                  />
-                </div>
-
-                <button
-                  type="submit"
-                  disabled={lookupLoading}
-                  className="dm-btn h-[42px] shrink-0 px-6 text-sm"
-                >
-                  <Search className="h-4 w-4" />
-                  {lookupLoading ? '查询中…' : '查近期战绩'}
-                </button>
-              </form>
-
-              {matchesMsg && (
-                <div
-                  className={cn(
-                    'mt-3 flex flex-wrap items-center justify-between gap-2.5 rounded-xl border px-3.5 py-2.5 text-xs',
-                    matchesError
-                      ? 'border-[#ef5350]/30 bg-[#ef5350]/8 text-[#ff8a87]'
-                      : showEmptyActions
-                        ? 'border-[#f0b849]/25 bg-[#f0b849]/8 text-white/80'
-                        : 'border-white/[0.06] bg-[#08090e]/60 text-white/60',
-                  )}
-                >
-                  <span>{matchesMsg}</span>
-                  {showEmptyActions && (
-                    <div className="flex flex-wrap items-center gap-2">
-                      <button
-                        type="button"
-                        className="dm-btn secondary sm"
-                        disabled={refreshingPlayer}
-                        onClick={() => void handleRefreshPlayer()}
-                      >
-                        <RefreshCw className={cn('h-3 w-3', refreshingPlayer && 'animate-spin')} />
-                        {refreshingPlayer ? '同步中…' : '刷新 OpenDota 同步'}
-                      </button>
-                      <button
-                        type="button"
-                        className="inline-flex items-center gap-1 border-0 bg-transparent px-1 py-1 text-xs font-semibold text-[#f0b849] hover:text-[#ffd479] cursor-pointer"
-                        onClick={() => {
-                          setMatchInputMode('manual');
-                          if (currentQueriedSteam && !manualSteam.trim()) {
-                            setManualSteam(currentQueriedSteam);
-                          }
-                        }}
-                      >
-                        改用指定比赛 ID →
-                      </button>
-                    </div>
-                  )}
-                </div>
-              )}
-            </>
-          ) : (
-            <form noValidate onSubmit={(e) => void handleManualSubmit(e)} className="space-y-3.5">
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                <div>
-                  <label htmlFor="manual-match">比赛 ID（match_id）</label>
-                  <input
-                    id="manual-match"
-                    name="match_id"
-                    inputMode="numeric"
-                    value={manualMatch}
-                    onChange={(e) => setManualMatch(e.target.value)}
-                    placeholder="例如 8000000000"
-                    className="mono"
-                    required
-                  />
-                </div>
-                <div>
-                  <label htmlFor="manual-steam">玩家好友代码（steam32_id）</label>
-                  <input
-                    id="manual-steam"
-                    name="steam32_id"
-                    inputMode="numeric"
-                    value={manualSteam}
-                    onChange={(e) => setManualSteam(e.target.value)}
-                    placeholder="例如 172287252"
-                    className="mono"
-                    required
-                  />
-                </div>
-              </div>
-
-              <div className="rounded-xl border border-white/8 bg-[#08090e]/85 p-3">
-                <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
-                  <span className="text-xs text-white/55">
-                    自定义片段时间段（可选，1–4 条，单段 ≤ 120 秒；留空则自动识别高光
-                    {isGuestLocked
-                      ? ' · 需登录'
-                      : !isVipOrAdmin && pricing?.custom_clips_credits
-                        ? ` · +${pricing.custom_clips_credits} 积分`
-                        : ''}
-                    ）
-                  </span>
-                  <button
-                    type="button"
-                    className="dm-btn secondary sm"
-                    disabled={clipDrafts.length >= 4}
-                    onClick={addClipDraft}
-                  >
-                    {clipDrafts.length < 4 && <Plus className="h-3 w-3" />}
-                    {clipDrafts.length >= 4 ? '已达上限 (4/4)' : '添加时间段'}
-                  </button>
-                </div>
-                {clipDrafts.length > 0 && (
-                  <div className="flex flex-col gap-2">
-                    {clipDrafts.map((row) => (
-                      <div
-                        key={row.key}
-                        className="grid grid-cols-[1fr_auto_1fr] sm:grid-cols-[110px_16px_110px_1fr_auto] items-center gap-2"
-                      >
-                        <input
-                          aria-label="开始时间（分:秒）"
-                          placeholder="开始 28:30"
-                          value={row.start}
-                          onChange={(e) => updateClipDraft(row.key, 'start', e.target.value)}
-                        />
-                        <span className="text-center text-white/40">~</span>
-                        <input
-                          aria-label="结束时间（分:秒）"
-                          placeholder="结束 28:55"
-                          value={row.end}
-                          onChange={(e) => updateClipDraft(row.key, 'end', e.target.value)}
-                        />
-                        <input
-                          className="col-span-2 sm:col-span-1"
-                          aria-label="片段标签"
-                          placeholder="标签（如：极限反杀）"
-                          maxLength={32}
-                          value={row.label}
-                          onChange={(e) => updateClipDraft(row.key, 'label', e.target.value)}
-                        />
-                        <button
-                          type="button"
-                          className="dm-btn secondary sm"
-                          title="移除该时间段"
-                          onClick={() => removeClipDraft(row.key)}
-                        >
-                          <Trash2 className="h-3.5 w-3.5" />
-                        </button>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
-
-              <div className="flex flex-wrap items-center justify-between gap-3">
-                <span className="text-[11px] text-white/45">
-                  如需忽略缓存重录，可在右侧「高级选项」开启强制重录
-                </span>
-                <div className="flex gap-2">
-                  <button
-                    type="button"
-                    className="dm-btn secondary sm"
-                    disabled={manualSubmitting}
-                    onClick={handleManualPreview}
-                  >
-                    先预览高光
-                  </button>
-                  <button type="submit" className="dm-btn sm" disabled={manualSubmitting}>
-                    {manualSubmitting ? '提交中…' : dualExport ? '双出提交任务' : '提交手动任务'}
-                  </button>
-                </div>
-              </div>
-            </form>
-          )}
-        </section>
-
-        {/* 赛后自动监测未读提醒条（仅在有新提醒时出现；配置项位于设置页） */}
-        {watchAlerts.length > 0 && (
-          <section
-            className="mb-6 rounded-2xl border border-[#f0b849]/35 bg-gradient-to-r from-[#221a0d]/85 via-[#141720]/95 to-[#101218] p-4"
-            data-testid="watch-alerts-banner"
-          >
-            <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2 text-sm font-bold text-white">
-                <Bell className="h-4 w-4 text-[#f0b849]" />
-                <span>赛后高光提醒</span>
-                <span className="pill gold">{watchAlerts.length} 条未读</span>
-              </div>
-              <div className="flex items-center gap-3 text-xs">
-                <span className="text-white/55">自动发现的高杀 / 高 KDA 胜局</span>
-                <Link
-                  to="/settings"
-                  className="font-semibold text-[#f0b849] no-underline hover:underline"
-                >
-                  监测设置 →
-                </Link>
-              </div>
-            </div>
-
-            <div className="flex flex-col gap-2">
-              {watchAlerts.map((alert) => (
-                <div
-                  key={alert.alert_id}
-                  data-testid={`watch-alert-${alert.alert_id}`}
-                  className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-white/10 bg-[#08090e]/80 px-3.5 py-2.5"
-                >
-                  <div className="flex flex-wrap items-center gap-2.5">
-                    <HeroPortrait heroCn={alert.hero_cn} size="sm" />
-                    <strong className="text-sm font-bold text-white">
-                      {alert.hero_cn || '未知英雄'}
-                    </strong>
-                    <span className={`pill ${alert.win ? 'win' : 'loss'}`}>
-                      {alert.win ? '胜' : '负'}
-                    </span>
-                    <span className="pill info mono">
-                      {alert.kills}/{alert.deaths}/{alert.assists}
-                    </span>
-                    <span className="text-xs text-white/75">{alert.reason}</span>
-                    <span className="mono text-[11px] text-white/40">#{alert.match_id}</span>
-                  </div>
-
-                  <div className="flex items-center gap-1.5">
-                    <button
-                      type="button"
-                      className="dm-btn secondary sm"
-                      onClick={() => void openHighlightPreview(alert.match_id, alert.steam32_id)}
-                    >
-                      预览选片
-                    </button>
-                    <button
-                      type="button"
-                      className="dm-btn sm"
-                      disabled={submittingMatchId === alert.match_id}
-                      onClick={() => void handleOneClickMatch(alert.match_id, alert.steam32_id)}
-                    >
-                      {submittingMatchId === alert.match_id
-                        ? '提交中…'
-                        : dualExport
-                          ? '双出出片'
-                          : '一键出片'}
-                    </button>
-                    <button
-                      type="button"
-                      className="dm-btn secondary sm"
-                      onClick={() => void handleDismissAlert(alert.alert_id)}
-                    >
-                      忽略
-                    </button>
-                  </div>
-                </div>
-              ))}
-            </div>
-          </section>
-        )}
-
-        {/* 移动端顶部制片参数摘要与快捷折叠/跳转（避免翻过 20 条战绩才看到参数配置） */}
-        <section
-          className="mb-5 rounded-2xl border border-white/10 bg-[#0d1018]/95 p-3.5 lg:hidden"
-          data-testid="mobile-render-summary"
-        >
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="min-w-0 flex-1">
-              <div className="flex flex-wrap items-center gap-1.5 text-xs font-bold text-white">
-                <SlidersHorizontal className="h-3.5 w-3.5 text-[#f0b849]" />
-                <span className="truncate">{selectedTemplate.name}</span>
-                {dualExport && secondaryTemplate && (
-                  <span className="pill purple !px-1.5 !py-0 !text-[10px]">
-                    {isCrossAspectDual ? '横竖双出' : '双模板联剪'}
-                  </span>
-                )}
-              </div>
-              <div className="mt-1 flex flex-wrap items-center gap-2 text-[11px] text-white/55">
-                <span>{QUALITY_TEXT[quality] || quality}</span>
-                <span>·</span>
-                <span>BGM: {BGM_TEXT[bgm] || bgm || '跟随模板'}</span>
-                {authStatus === 'ready' && auth.auth_enabled && (
-                  <>
-                    <span>·</span>
-                    <span className="text-[#f0b849] dm-tnum">
-                      {activeTemplateIds.length >= 2
-                        ? batchEstimate
-                          ? `预计 ${batchEstimate.total_cost_credits} 积分`
-                          : '核算中…'
-                        : estimate
-                          ? estimate.plan_used === 'admin' || estimate.unlimited_credits
-                            ? '0 积分'
-                            : estimate.billing_mode === 'sub_quota'
-                              ? '月卡免扣'
-                              : `预计 ${estimate.cost_credits} 积分`
-                          : '核算中…'}
-                    </span>
-                  </>
-                )}
-              </div>
-            </div>
-            <div className="flex shrink-0 items-center gap-1.5">
-              <button
-                type="button"
-                className="dm-btn secondary sm"
-                onClick={() => setMobileQuickConfigOpen((v) => !v)}
-              >
-                {mobileQuickConfigOpen ? (
-                  <>
-                    收起
-                    <ChevronUp className="h-3 w-3" />
-                  </>
-                ) : (
-                  <>
-                    快捷设置
-                    <ChevronDown className="h-3 w-3" />
-                  </>
-                )}
-              </button>
-              <button
-                type="button"
-                className="dm-btn secondary sm"
-                onClick={() => {
-                  document
-                    .getElementById('studio-render-panel')
-                    ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-                }}
-              >
-                全部参数
-              </button>
-            </div>
-          </div>
-
-          {mobileQuickConfigOpen && (
-            <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-white/10 pt-3">
-              <button
-                type="button"
-                className="dm-btn secondary sm"
-                onClick={() => {
-                  setTemplatePickerTarget('primary');
-                  setTemplatePreviewId(undefined);
-                  setTemplatePickerOpen(true);
-                }}
-              >
-                切换模板
-              </button>
-              <button
-                type="button"
-                className="dm-btn secondary sm"
-                disabled={templates.length < 2}
-                onClick={() => {
-                  userModifiedDraftRef.current = true;
-                  setDualExport((v) => !v);
-                }}
-              >
-                {dualExport ? '关闭双出' : '开启双出'}
-              </button>
-              <button
-                type="button"
-                className="dm-btn secondary sm"
-                onClick={() => {
-                  userModifiedDraftRef.current = true;
-                  setQuality((q) => (q === 'high' ? 'social' : 'high'));
-                }}
-              >
-                画质：{quality === 'high' ? '1080p60 原画' : '社交版'}
-              </button>
-            </div>
-          )}
-        </section>
+        {/* 赛后自动监测未读提醒 + 移动端制片参数快捷摘要 */}
+        <StudioWatchAndMobileBanners
+          watchAlerts={watchAlerts}
+          submittingMatchId={submittingMatchId}
+          dualExport={dualExport}
+          onOpenPreview={(matchId, steam32Id) => void openHighlightPreview(matchId, steam32Id)}
+          onOneClickMatch={(matchId, steam32Id) => void handleOneClickMatch(matchId, steam32Id)}
+          onDismissAlert={(alertId) => void handleDismissAlert(alertId)}
+          selectedTemplate={selectedTemplate}
+          secondaryTemplate={secondaryTemplate || undefined}
+          isCrossAspectDual={isCrossAspectDual}
+          quality={quality}
+          bgm={bgm}
+          auth={auth}
+          authStatus={authStatus}
+          activeTemplateIds={activeTemplateIds}
+          batchEstimate={batchEstimate}
+          estimate={estimate}
+          mobileQuickConfigOpen={mobileQuickConfigOpen}
+          onToggleMobileQuickConfig={() => setMobileQuickConfigOpen((v) => !v)}
+          onOpenPrimaryTemplatePicker={() => {
+            setTemplatePickerTarget('primary');
+            setTemplatePreviewId(undefined);
+            setTemplatePickerOpen(true);
+          }}
+          templatesCount={templates.length}
+          onToggleDualExport={() => {
+            userModifiedDraftRef.current = true;
+            setDualExport((v) => !v);
+          }}
+          onToggleQuality={() => {
+            userModifiedDraftRef.current = true;
+            setQuality((q) => (q === 'high' ? 'social' : 'high'));
+          }}
+        />
 
         {/* ==================== STEP 2 & 3: 黄金双栏核心创作区 ==================== */}
         <div className="grid grid-cols-1 items-start gap-6 lg:grid-cols-[minmax(0,1.35fr)_390px]">
-          {/* 左栏：选对局 + 最近成片 */}
-          <div className="flex min-w-0 flex-col gap-6">
-            {/* 战绩列表 / 新手引导空态 */}
-            {matchesLoaded && matches.length > 0 ? (
-              <section>
-                <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="inline-flex h-5 w-5 items-center justify-center rounded-md bg-[#30d18d]/18 text-[11px] font-black text-[#30d18d]">
-                      2
-                    </span>
-                    <h2 className="m-0 text-base font-extrabold text-white">选择一场对局出片</h2>
-                    {playerName && (
-                      <span className="pill info" data-testid="player-name-badge">
-                        玩家：{playerName}
-                      </span>
-                    )}
-                    <span className="pill neutral">最近 {matches.length} 场</span>
-                    {cacheStale && (
-                      <span
-                        className="pill warn"
-                        data-testid="cache-stale-badge"
-                        title="当前展示的是本地缓存战绩，可点击右侧按钮向 OpenDota 触发同步"
-                      >
-                        缓存数据 · 建议同步
-                      </span>
-                    )}
-                  </div>
-                  <div className="flex items-center gap-2">
-                    <button
-                      type="button"
-                      className="dm-btn secondary sm"
-                      disabled={refreshingPlayer}
-                      data-testid="refresh-opendota-btn"
-                      onClick={() => void handleRefreshPlayer()}
-                    >
-                      <RefreshCw className={cn('h-3 w-3', refreshingPlayer && 'animate-spin')} />
-                      {refreshingPlayer ? '同步中…' : '刷新 OpenDota 同步'}
-                    </button>
-                  </div>
-                </div>
+          <StudioLeftWorkspace
+            matchesLoaded={matchesLoaded}
+            matches={matches}
+            playerName={playerName}
+            cacheStale={cacheStale}
+            refreshingPlayer={refreshingPlayer}
+            selectedMatchId={selectedMatchId}
+            submittingMatchId={submittingMatchId}
+            currentQueriedSteam={currentQueriedSteam}
+            steamQuery={steamQuery}
+            dualExport={dualExport}
+            onSelectMatch={setSelectedMatchId}
+            onRefreshPlayer={() => void handleRefreshPlayer()}
+            onOpenPreview={(matchId, steam32Id) => void openHighlightPreview(matchId, steam32Id)}
+            onOneClickMatch={(matchId, steam32Id) => void handleOneClickMatch(matchId, steam32Id)}
+            jobs={jobs}
+            templates={templates}
+            onDeleteJob={handleDeleteJob}
+            onCancelJob={handleCancelJob}
+            onOpenReRender={(item) => setReRenderJob(item)}
+            onRetryRenderJob={handleRetryRenderJob}
+            onOpenPublishKit={(item) => setPublishKitJob(item)}
+            onNotify={showNotice}
+          />
 
-                <div className="max-h-[480px] space-y-2 overflow-y-auto pr-1">
-                  {matches.slice(0, 20).map((m) => {
-                    const hName = m.hero_cn?.trim() ? m.hero_cn.trim() : `英雄 #${m.hero_id}`;
-                    const modeName = formatMatchMode(m.game_mode, m.lobby_type);
-                    const isSubmitting = submittingMatchId === m.match_id;
-                    const isSelectedMatch = selectedMatchId === m.match_id;
-                    const matchSteam = Number(currentQueriedSteam || steamQuery);
-                    return (
-                      <div
-                        key={m.match_id}
-                        tabIndex={0}
-                        data-match-id={m.match_id}
-                        data-selected={isSelectedMatch ? 'true' : 'false'}
-                        onClick={() => setSelectedMatchId(m.match_id)}
-                        onFocus={() => setSelectedMatchId(m.match_id)}
-                        className={cn(
-                          'relative flex flex-wrap items-center justify-between gap-3 overflow-hidden rounded-xl border py-3 pl-4 pr-3.5 transition cursor-pointer outline-none',
-                          isSelectedMatch
-                            ? 'border-[#f0b849]/55 bg-[#151826] shadow-[0_0_0_1px_rgba(240,184,73,0.28)]'
-                            : 'border-white/[0.08] bg-[#0c0e15] hover:border-white/20 hover:bg-[#121520]',
-                        )}
-                      >
-                        <span
-                          className={cn(
-                            'absolute bottom-0 left-0 top-0 w-[3px]',
-                            m.win ? 'bg-[#30d18d]' : 'bg-[#ef5350]',
-                          )}
-                        />
-
-                        <div className="flex min-w-0 flex-1 items-center gap-3">
-                          <HeroPortrait heroId={m.hero_id} heroCn={hName} size="md" />
-                          <div className="min-w-0">
-                            <div className="flex flex-wrap items-center gap-1.5">
-                              <span className="text-sm font-bold text-white">{hName}</span>
-                              <span className={`pill ${m.win ? 'win' : 'loss'}`}>
-                                {m.win ? '胜' : '负'}
-                              </span>
-                              {isSelectedMatch && (
-                                <span className="pill gold !px-1.5 !py-0 !text-[10px]">
-                                  已选定 · 估价已联动
-                                </span>
-                              )}
-                              {m.lobby_type === 7 && <span className="pill neutral">天梯</span>}
-                              {m.game_mode === 23 && <span className="pill neutral">快速</span>}
-                              {m.lobby_type === 9 && <span className="pill neutral">勇士联赛</span>}
-                              {m.lobby_type === 2 && <span className="pill neutral">锦标赛</span>}
-                              {m.replay_expired && (
-                                <span
-                                  className="pill warn"
-                                  title="超过 10 天的对局 Valve CDN 回放可能已清理"
-                                >
-                                  回放可能过期
-                                </span>
-                              )}
-                            </div>
-
-                            <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-xs text-white/55 dm-tnum">
-                              <span className="kda">
-                                <span className="k">{m.kills}</span>
-                                <span className="sep">/</span>
-                                <span className="d">{m.deaths}</span>
-                                <span className="sep">/</span>
-                                <span className="a">{m.assists}</span>
-                              </span>
-                              <span>{fmtSec(m.duration)}</span>
-                              <span title={fmtExactTime(m.start_time)}>
-                                {fmtRelativeTime(m.start_time)}
-                              </span>
-                              {modeName && <span className="text-white/40">{modeName}</span>}
-                            </div>
-                          </div>
-                        </div>
-
-                        <div className="flex shrink-0 items-center gap-1.5">
-                          <button
-                            type="button"
-                            className="dm-btn secondary sm"
-                            disabled={m.replay_expired}
-                            title={
-                              m.replay_expired
-                                ? '回放可能已过期'
-                                : '0 积分免费解析并勾选高光片段'
-                            }
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              setSelectedMatchId(m.match_id);
-                              void openHighlightPreview(m.match_id, matchSteam);
-                            }}
-                          >
-                            预览高光
-                          </button>
-                          <button
-                            type="button"
-                            className={cn('dm-btn sm', m.replay_expired && 'secondary')}
-                            disabled={isSubmitting}
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              void handleOneClickMatch(m.match_id, matchSteam);
-                            }}
-                          >
-                            {isSubmitting
-                              ? '提交中…'
-                              : dualExport
-                                ? '双出生成'
-                                : '一键生成高光'}
-                          </button>
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              </section>
-            ) : (
-              <section className="rounded-2xl border border-white/[0.08] bg-[#0b0d14]/80 p-5">
-                <div className="mb-3 flex items-center gap-2 text-xs font-bold uppercase tracking-[0.14em] text-[#f0b849]">
-                  <Sparkles className="h-3.5 w-3.5" />
-                  3 步极速出大片
-                </div>
-                <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-                  {[
-                    { n: '01', t: '上方查战绩', d: '输入好友代码自动同步近期 20 场对局' },
-                    { n: '02', t: '右侧挑风格 & 试听', d: '4 套精选大片模板 + 实时试听 BGM' },
-                    { n: '03', t: '点一下即刻成片', d: '支持 0 积分先预览选片，随时可终止不扣费' },
-                  ].map((s) => (
-                    <div
-                      key={s.n}
-                      className="rounded-xl border border-white/[0.06] bg-[#08090e] p-3.5"
-                    >
-                      <div className="mono text-[11px] font-extrabold text-[#e5484d]">{s.n}</div>
-                      <div className="mt-1 text-xs font-bold text-white">{s.t}</div>
-                      <div className="mt-1 text-[11px] leading-relaxed text-white/50">{s.d}</div>
-                    </div>
-                  ))}
-                </div>
-              </section>
-            )}
-
-            {/* 最近生成任务（核心工作区直接可见） */}
-            <section aria-label="最近生成任务">
-              <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-2">
-                  <h2 className="m-0 text-base font-extrabold text-white">最近生成任务</h2>
-                  {jobs.length > 0 && <span className="pill neutral">最近 {jobs.length} 条</span>}
-                </div>
-                <Link to="/jobs" className="btn secondary sm">
-                  查看全部成片库 →
-                </Link>
-              </div>
-
-              {jobs.length === 0 ? (
-                <div className="rounded-2xl border border-dashed border-white/10 bg-[#0b0d13]/50 py-8 text-center text-xs text-white/45">
-                  暂无生成任务，在上方输入好友代码查战绩即可一键生成高光大片。
-                </div>
-              ) : (
-                <div className="grid grid-cols-1 items-start gap-4 xl:grid-cols-2">
-                  {jobs.map((job) => (
-                    <JobCard
-                      key={job.job_id}
-                      job={job}
-                      templates={templates}
-                      onDelete={handleDeleteJob}
-                      onCancel={handleCancelJob}
-                      onOpenReRender={(item) => setReRenderJob(item)}
-                      onRetryRender={handleRetryRenderJob}
-                      onOpenPublishKit={(item) => setPublishKitJob(item)}
-                      onNotify={showNotice}
-                    />
-                  ))}
-                </div>
-              )}
-            </section>
-          </div>
-
-          {/* 右栏：极简制片控制面板（桌面端吸顶且可独立滚动防裁切 CostPreviewBar） */}
-          <aside
-            id="studio-render-panel"
-            className="card !mb-0 min-w-0 space-y-4 lg:sticky lg:top-20 lg:max-h-[calc(100vh-5.5rem)] lg:overflow-y-auto"
-            aria-label="全局渲染设置"
-          >
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <Sparkles className="h-4 w-4 text-[#f0b849]" />
-                <h2 className="m-0 text-sm font-extrabold text-white">成片风格与参数</h2>
-              </div>
-              <span className="text-[11px] text-white/45">换参数 3 折秒重剪</span>
-            </div>
-
-            {/* 1. 已选模板摘要卡（无冗余下拉，按需弹窗切换/看样片） */}
-            <div className="relative">
-              <div className="mb-1.5 flex items-center justify-between">
-                <label htmlFor="template" className="!mb-0">
-                  包装模板
-                </label>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setTemplatePickerTarget('primary');
-                    setTemplatePreviewId(undefined);
-                    setTemplatePickerOpen(true);
-                  }}
-                  className="inline-flex items-center gap-1 border-0 bg-transparent p-0 text-xs font-semibold text-[#f0b849] hover:text-[#ffd479] cursor-pointer"
-                >
-                  <ArrowRightLeft className="h-3 w-3" />
-                  切换模板 ({templates.length})
-                </button>
-              </div>
-
-              <select
-                id="template"
-                name="template_id"
-                value={templateId}
-                onChange={(e) => {
-                  userModifiedDraftRef.current = true;
-                  setTemplateId(e.target.value);
-                }}
-                className="sr-only"
-              >
-                {templates.map((t) => (
-                  <option key={t.id} value={t.id}>
-                    {templateOptionLabel(t)}
-                  </option>
-                ))}
-              </select>
-
-              <div className="flex items-center gap-3 rounded-xl border border-white/10 bg-[#08090e] p-2.5">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setTemplatePickerTarget('primary');
-                    setTemplatePreviewId(
-                      selectedTemplate.has_sample ? selectedTemplate.id : undefined,
-                    );
-                    setTemplatePickerOpen(true);
-                  }}
-                  aria-label={`预览 ${selectedTemplate.name} 样片`}
-                  className="group relative h-14 w-24 shrink-0 overflow-hidden rounded-lg border border-white/12 bg-black p-0 cursor-pointer"
-                >
-                  {selectedTemplate.poster_url && isSafeURL(selectedTemplate.poster_url) ? (
-                    <img
-                      src={selectedTemplate.poster_url}
-                      alt={selectedTemplate.name}
-                      className={cn(
-                        'h-full w-full object-cover transition group-hover:scale-105',
-                        selectedTemplate.aspect === '9:16' && 'object-top',
-                      )}
-                    />
-                  ) : (
-                    <div className="flex h-full items-center justify-center text-[10px] text-white/45">
-                      {selectedTemplate.aspect}
-                    </div>
-                  )}
-                  <span className="absolute left-1 top-1 rounded bg-black/80 px-1 py-0.5 text-[9px] font-bold text-white">
-                    {selectedTemplate.aspect}
-                  </span>
-                  {selectedTemplate.has_sample && (
-                    <span className="absolute inset-0 flex items-center justify-center bg-black/35 transition group-hover:bg-black/20">
-                      <span className="flex h-6 w-6 items-center justify-center rounded-full bg-[#e5484d]/90 text-white">
-                        <Play className="h-3 w-3 fill-current pl-0.5" />
-                      </span>
-                    </span>
-                  )}
-                </button>
-
-                <div className="min-w-0 flex-1">
-                  <div className="flex items-center gap-1.5">
-                    <span className="truncate text-xs font-bold text-white">
-                      {selectedTemplate.name}
-                    </span>
-                    {premiumTemplateIds.includes(selectedTemplate.id) && (
-                      <span className="shrink-0 rounded bg-[#f0b849]/20 px-1.5 py-0.5 text-[9px] font-extrabold text-[#f0b849]">
-                        PRO{primaryExtraCredits > 0 ? ` +${primaryExtraCredits}积分` : ''}
-                      </span>
-                    )}
-                  </div>
-                  <div className="mt-0.5 line-clamp-1 text-[11px] text-white/50">
-                    {selectedTemplate.description ||
-                      `${selectedTemplate.width}×${selectedTemplate.height} @ ${selectedTemplate.fps || 60}fps`}
-                  </div>
-                  <div className="mt-1.5 flex items-center gap-1.5">
-                    <button
-                      type="button"
-                      className="dm-btn secondary sm !py-1 !px-2 text-[11px]"
-                      onClick={() => {
-                        setTemplatePickerTarget('primary');
-                        setTemplatePreviewId(undefined);
-                        setTemplatePickerOpen(true);
-                      }}
-                    >
-                      切换模板
-                    </button>
-                    {selectedTemplate.has_sample && (
-                      <button
-                        type="button"
-                        className="dm-btn secondary sm !py-1 !px-2 text-[11px]"
-                        onClick={() => {
-                          setTemplatePickerTarget('primary');
-                          setTemplatePreviewId(selectedTemplate.id);
-                          setTemplatePickerOpen(true);
-                        }}
-                      >
-                        <Play className="h-3 w-3" />
-                        看样片
-                      </button>
-                    )}
-                  </div>
-                </div>
-              </div>
-            </div>
-
-            {/* 2. 背景音乐 BGM（支持实时音频试听） */}
-            <BgmPicker
-              value={bgm}
-              selectedTemplateId={templateId}
-              defaultBgm={selectedTemplate.default_bgm}
-              onChange={(nextBgm) => {
-                userModifiedDraftRef.current = true;
-                setBgm(nextBgm);
-              }}
-            />
-
-            {/* 3. 核心竞争力：横竖屏双出 / 双模板联剪开关 */}
-            <div className="rounded-xl border border-[#a78bfa]/25 bg-[#121020]/70 p-3">
-              <label className="check text-xs" htmlFor="dual-export">
-                <input
-                  id="dual-export"
-                  type="checkbox"
-                  disabled={templates.length < 2}
-                  checked={dualExport}
-                  onChange={(e) => {
-                    userModifiedDraftRef.current = true;
-                    setDualExport(e.target.checked);
-                  }}
-                />
-                <span className="flex flex-col">
-                  <span className="inline-flex items-center gap-1 font-bold text-white">
-                    <Layers className="h-3.5 w-3.5 text-[#a78bfa]" />
-                    {dualModeLabel}
-                  </span>
-                  <span className="text-[10px] text-white/55">
-                    一次录制双端交付，第二套自动享 3 折母带价
-                  </span>
-                </span>
-              </label>
-
-              {dualExport && secondaryOptions.length > 0 && (
-                <div className="mt-2.5 space-y-2 border-t border-white/10 pt-2.5" data-testid="dual-export-panel">
-                  <div className="flex items-center justify-between gap-2">
-                    <label htmlFor="secondary-template" className="!mb-0">
-                      副模板（双出第二套）
-                    </label>
-                    <button
-                      type="button"
-                      data-testid="open-secondary-template-picker"
-                      onClick={() => {
-                        setTemplatePickerTarget('secondary');
-                        setTemplatePreviewId(undefined);
-                        setTemplatePickerOpen(true);
-                      }}
-                      className="inline-flex items-center gap-1 border-0 bg-transparent p-0 text-xs font-semibold text-[#a78bfa] hover:text-white cursor-pointer"
-                    >
-                      <ArrowRightLeft className="h-3 w-3" />
-                      选副模板
-                    </button>
-                  </div>
-
-                  {secondaryTemplate && (
-                    <button
-                      type="button"
-                      data-testid="secondary-template-card"
-                      onClick={() => {
-                        setTemplatePickerTarget('secondary');
-                        setTemplatePreviewId(undefined);
-                        setTemplatePickerOpen(true);
-                      }}
-                      className="flex w-full items-center gap-2.5 rounded-lg border border-white/10 bg-[#08090e] p-2 text-left transition hover:border-[#a78bfa]/50 cursor-pointer"
-                    >
-                      <span className="shrink-0 rounded bg-[#a78bfa]/20 px-1.5 py-0.5 text-[10px] font-bold text-[#c4b5fd]">
-                        {secondaryTemplate.aspect}
-                      </span>
-                      <span className="min-w-0 flex-1 truncate text-xs font-semibold text-white">
-                        {secondaryTemplate.name}
-                      </span>
-                      {premiumTemplateIds.includes(secondaryTemplate.id) && (
-                        <span className="shrink-0 rounded bg-[#f0b849]/20 px-1.5 py-0.5 text-[9px] font-extrabold text-[#f0b849]">
-                          PRO{secondaryExtraCredits > 0 ? ` +${secondaryExtraCredits}积分` : ''}
-                        </span>
-                      )}
-                    </button>
-                  )}
-
-                  <select
-                    id="secondary-template"
-                    aria-label="副模板（双出）"
-                    value={secondaryTemplateId}
-                    onChange={(e) => {
-                      userModifiedDraftRef.current = true;
-                      setSecondaryTemplateId(e.target.value);
-                    }}
-                    className="!py-1.5 text-xs"
-                  >
-                    {secondaryOptions.map((t) => {
-                      const extra = getTemplateExtraCredits(t);
-                      return (
-                        <option key={t.id} value={t.id}>
-                          {templateOptionLabel(t)}
-                          {premiumTemplateIds.includes(t.id)
-                            ? extra > 0
-                              ? ` [PRO +${extra}积分]`
-                              : ' [高级]'
-                            : ''}
-                        </option>
-                      );
-                    })}
-                  </select>
-                </div>
-              )}
-            </div>
-
-            {/* 4. 清晰收口的进阶选项（画质 / 水印 / 角标 / 预设 / 高级选项） */}
-            <div className="space-y-3 rounded-xl border border-white/[0.08] bg-[#08090e] p-3">
-              <div className="grid grid-cols-1 gap-2.5">
-                <div>
-                  <label htmlFor="quality">画质档位</label>
-                  <select
-                    id="quality"
-                    name="quality"
-                    value={quality}
-                    onChange={(e) => {
-                      userModifiedDraftRef.current = true;
-                      setQuality(e.target.value as 'social' | 'high');
-                    }}
-                    className="!py-1.5 text-xs"
-                  >
-                    <option value="social">社交分享版（微信秒发推荐）</option>
-                    <option value="high">
-                      1080p60 原画版
-                      {isGuestLocked
-                        ? '（需登录）'
-                        : !isVipOrAdmin && pricing?.quality_high_credits
-                          ? `（+${pricing.quality_high_credits} 积分）`
-                          : ''}
-                    </option>
-                  </select>
-                </div>
-
-                <div>
-                  <label htmlFor="custom-tag">
-                    主播自定义角标（可选
-                    {isGuestLocked
-                      ? ' · 需登录'
-                      : !isVipOrAdmin && pricing?.custom_tag_credits
-                        ? ` · +${pricing.custom_tag_credits} 积分`
-                        : ''}
-                    ）
-                  </label>
-                  <input
-                    id="custom-tag"
-                    name="custom_tag"
-                    maxLength={32}
-                    aria-invalid={Boolean(customTagWarning)}
-                    value={customTag}
-                    onChange={(e) => {
-                      userModifiedDraftRef.current = true;
-                      setCustomTag(e.target.value);
-                      if (customTagWarning) setCustomTagWarning('');
-                    }}
-                    placeholder="如：抖音@刀塔老哥（限32字）"
-                    className="!py-1.5 text-xs"
-                  />
-                  {customTagWarning && (
-                    <div className="err" role="alert" data-testid="custom-tag-warning">
-                      {customTagWarning}
-                    </div>
-                  )}
-                </div>
-
-                <label className="check text-xs" htmlFor="no-watermark">
-                  <input
-                    id="no-watermark"
-                    type="checkbox"
-                    checked={removeWatermark}
-                    onChange={(e) => {
-                      userModifiedDraftRef.current = true;
-                      watermarkTouchedRef.current = true;
-                      setRemoveWatermark(e.target.checked);
-                    }}
-                  />
-                  <span>
-                    去除品牌水印
-                    {isGuestLocked
-                      ? '（登录后解锁）'
-                      : isVipOrAdmin
-                        ? '（会员默认免费无水印）'
-                        : pricing?.no_watermark_credits
-                          ? `（+${pricing.no_watermark_credits} 积分）`
-                          : ''}
-                  </span>
-                </label>
-              </div>
-
-              {/* 全局高级选项折叠区（force 覆盖全部选局模式） */}
-              <details
-                className="border-t border-white/[0.08] pt-2.5"
-                data-testid="global-advanced-options"
-              >
-                <summary className="cursor-pointer select-none text-[11px] font-semibold text-white/65 hover:text-white">
-                  高级选项{force ? '（已开启强制重录）' : ''}
-                </summary>
-                <div className="mt-2 space-y-2">
-                  <label className="check text-xs" htmlFor="force">
-                    <input
-                      id="force"
-                      name="force"
-                      type="checkbox"
-                      checked={force}
-                      onChange={(e) => setForce(e.target.checked)}
-                    />
-                    <span>强制重录（忽略已缓存的同参数任务与母带）</span>
-                  </label>
-                  {force && (
-                    <div
-                      className="rounded-lg border border-[#f0b849]/35 bg-[#f0b849]/10 px-2.5 py-1.5 text-[11px] text-[#f6d383]"
-                      data-testid="force-warning-hint"
-                    >
-                      已开启强制重录：将跳过同参数缓存与母带复用，按全新录制任务重新计费并执行。
-                    </div>
-                  )}
-                </div>
-              </details>
-
-              {/* 创作者预设 */}
-              {canAccessPersonalCreatorApis && (
-                <div className="border-t border-white/[0.08] pt-2.5" data-testid="presets-bar">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-[11px] font-semibold text-white/65">
-                      常用预设（{presets.length}/{maxPresets}）
-                    </span>
-                    <button
-                      type="button"
-                      className="dm-btn secondary sm !py-1 !px-2 text-[11px]"
-                      onClick={() => setShowPresetForm((v) => !v)}
-                    >
-                      {showPresetForm ? '收起' : '+ 保存当前为预设'}
-                    </button>
-                  </div>
-
-                  {presets.length > 0 && (
-                    <div className="mt-2 flex flex-wrap gap-1.5">
-                      {presets.map((p) => (
-                        <div
-                          key={p.preset_id}
-                          data-testid={`preset-${p.preset_id}`}
-                          className="inline-flex items-center overflow-hidden rounded-full border border-white/12 bg-[#141722] text-xs"
-                        >
-                          <button
-                            type="button"
-                            onClick={() => handleApplyPreset(p)}
-                            title={`应用预设：${p.template_ids.join(' + ')}`}
-                            className="border-0 bg-transparent px-2.5 py-1 text-[11px] font-medium text-white/90 hover:bg-white/8 cursor-pointer"
-                          >
-                            {p.is_default ? '★ ' : ''}
-                            {p.name}
-                            {p.template_ids.length >= 2 ? ' (双出)' : ''}
-                          </button>
-                          <button
-                            type="button"
-                            aria-label={`删除预设 ${p.name}`}
-                            onClick={() => void handleDeletePreset(p)}
-                            className="border-0 border-l border-white/10 bg-transparent px-1.5 py-1 text-[11px] text-white/45 hover:bg-[#ef5350]/20 hover:text-[#ff7e7b] cursor-pointer"
-                          >
-                            ×
-                          </button>
-                        </div>
-                      ))}
-                    </div>
-                  )}
-
-                  {showPresetForm && (
-                    <form
-                      className="mt-2 flex flex-wrap items-center gap-2"
-                      onSubmit={(e) => void handleSavePreset(e)}
-                    >
-                      <input
-                        aria-label="预设名称"
-                        maxLength={32}
-                        value={presetName}
-                        onChange={(e) => setPresetName(e.target.value)}
-                        placeholder="如：B站+抖音双出常用"
-                        className="flex-1 min-w-[130px] !py-1.5 text-xs"
-                      />
-                      <label className="check text-xs">
-                        <input
-                          type="checkbox"
-                          checked={presetIsDefault}
-                          onChange={(e) => setPresetIsDefault(e.target.checked)}
-                        />
-                        <span>默认</span>
-                      </label>
-                      <button type="submit" className="dm-btn sm" disabled={presetSaving}>
-                        {presetSaving ? '保存中…' : '保存预设'}
-                      </button>
-                    </form>
-                  )}
-                </div>
-              )}
-            </div>
-
-            {/* 5. 实时计费条 */}
-            {activeTemplateIds.length >= 2 ? (
-              <div
-                className={cn(
-                  'rounded-xl border p-3.5',
-                  batchEstimate && !batchEstimate.allowed
-                    ? 'border-[#ef5350]/45 bg-[#221014]/85'
-                    : 'border-[#a78bfa]/35 bg-[#151226]/75',
-                )}
-                data-testid="batch-cost-preview-bar"
-              >
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className="pill purple">
-                    {isCrossAspectDual ? '横竖屏双出 · 2 套模板' : '双模板联剪 · 2 套模板'}
-                  </span>
-                  {authStatus === 'ready' && auth.auth_enabled && batchEstimate && (
-                    <span className="text-[11px] text-white/60 dm-tnum">
-                      当前可用 {batchEstimate.available_credits} 积分
-                    </span>
-                  )}
-                </div>
-
-                {authStatus === 'loading' ? (
-                  <div className="mt-2 text-xs text-white/60">正在同步账号状态与计费模式…</div>
-                ) : authStatus === 'error' ? (
-                  <div className="mt-2 text-xs text-[#ffb3b1]">账号服务连接异常，请点击顶部横幅重试。</div>
-                ) : estimateLoading && !batchEstimate ? (
-                  <div className="mt-2 text-xs text-white/60">正在计算双出批量预估…</div>
-                ) : batchEstimate ? (
-                  <>
-                    <div className="mt-2 flex flex-wrap items-center gap-2">
-                      <span className="text-sm font-extrabold text-white dm-tnum">
-                        {!auth.auth_enabled
-                          ? '开源免费模式 · 预计 0 积分'
-                          : `双出总计消耗 ${batchEstimate.total_cost_credits} 积分`}
-                      </span>
-                      {batchEstimate.sub_quota_used > 0 && (
-                        <span className="pill gold">
-                          <Crown className="h-3 w-3" />
-                          月卡抵扣 {batchEstimate.sub_quota_used} 次（剩{' '}
-                          {batchEstimate.sub_quota_remaining} 次）
-                        </span>
-                      )}
-                    </div>
-
-                    {Array.isArray(batchEstimate.items) && (
-                      <div className="mt-2 flex flex-wrap gap-1.5">
-                        {batchEstimate.items.map((item, idx) => {
-                          const tName =
-                            templates.find((t) => t.id === item.template_id)?.name ||
-                            item.template_id;
-                          return (
-                            <span
-                              key={item.template_id}
-                              className="rounded-md border border-white/8 bg-black/35 px-2 py-0.5 text-[11px] text-white/70 dm-tnum"
-                            >
-                              #{idx + 1} {tName}: {item.decision.cost_credits} 积分
-                              {item.decision.has_master_tape ? '（母带复用价）' : ''}
-                            </span>
-                          );
-                        })}
-                      </div>
-                    )}
-
-                    <QueueEstimateStrip
-                      queueEstimate={batchEstimate.queue_estimate}
-                      showVipUpsell={!auth.subscription && auth.user?.role !== 'admin'}
-                    />
-
-                    {!batchEstimate.allowed && (
-                      <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 border-t border-white/10 pt-2">
-                        <span className="text-xs text-[#ff9390]">
-                          {batchEstimate.denial_message || '当前权益或余额不足以提交双出批次'}
-                        </span>
-                        {(batchEstimate.denial_code === 'FEATURE_REQUIRES_LOGIN' ||
-                          batchEstimate.denial_code === 'GUEST_QUOTA_EXCEEDED') && (
-                          <button
-                            type="button"
-                            className="dm-btn sm"
-                            onClick={() => openAuthModal('login')}
-                          >
-                            立即登录解锁
-                          </button>
-                        )}
-                        {batchEstimate.denial_code === 'INSUFFICIENT_CREDITS' && (
-                          <Link
-                            to={buildBillingHref({
-                              from: 'studio',
-                              need:
-                                batchEstimate.total_cost_credits > batchEstimate.available_credits
-                                  ? batchEstimate.total_cost_credits -
-                                    batchEstimate.available_credits
-                                  : undefined,
-                            })}
-                            className="btn gold sm"
-                          >
-                            前往充值 / 开月卡
-                          </Link>
-                        )}
-                      </div>
-                    )}
-                  </>
-                ) : (
-                  <div className="err">{estimateError || '双出计费预估暂不可用'}</div>
-                )}
-              </div>
-            ) : (
-              <CostPreviewBar
-                authEnabled={auth.auth_enabled}
-                authStatus={authStatus}
-                decision={estimate}
-                loading={estimateLoading}
-                error={estimateError}
-                onOpenLogin={() => openAuthModal('login')}
-              />
-            )}
-          </aside>
+          <StudioConfigSidebar
+            templates={templates}
+            templateId={templateId}
+            selectedTemplate={selectedTemplate}
+            secondaryTemplate={secondaryTemplate || undefined}
+            secondaryTemplateId={secondaryTemplateId}
+            secondaryOptions={secondaryOptions}
+            premiumTemplateIds={premiumTemplateIds}
+            primaryExtraCredits={primaryExtraCredits}
+            secondaryExtraCredits={secondaryExtraCredits}
+            getTemplateExtraCredits={getTemplateExtraCredits}
+            onSelectTemplateId={(id) => {
+              userModifiedDraftRef.current = true;
+              setTemplateId(id);
+            }}
+            onSelectSecondaryTemplateId={(id) => {
+              userModifiedDraftRef.current = true;
+              setSecondaryTemplateId(id);
+            }}
+            onOpenTemplatePicker={(target, previewId) => {
+              setTemplatePickerTarget(target);
+              setTemplatePreviewId(previewId);
+              setTemplatePickerOpen(true);
+            }}
+            bgm={bgm}
+            onChangeBgm={(nextBgm) => {
+              userModifiedDraftRef.current = true;
+              setBgm(nextBgm);
+            }}
+            dualExport={dualExport}
+            dualModeLabel={dualModeLabel}
+            isCrossAspectDual={isCrossAspectDual}
+            onToggleDualExport={(next) => {
+              userModifiedDraftRef.current = true;
+              setDualExport(next);
+            }}
+            quality={quality}
+            onChangeQuality={(q) => {
+              userModifiedDraftRef.current = true;
+              setQuality(q);
+            }}
+            customTag={customTag}
+            customTagWarning={customTagWarning}
+            onChangeCustomTag={(v) => {
+              userModifiedDraftRef.current = true;
+              setCustomTag(v);
+              if (customTagWarning) setCustomTagWarning('');
+            }}
+            removeWatermark={removeWatermark}
+            onToggleRemoveWatermark={(next) => {
+              userModifiedDraftRef.current = true;
+              watermarkTouchedRef.current = true;
+              setRemoveWatermark(next);
+            }}
+            force={force}
+            onToggleForce={setForce}
+            isGuestLocked={isGuestLocked}
+            isVipOrAdmin={isVipOrAdmin}
+            pricing={pricing}
+            canAccessPersonalCreatorApis={canAccessPersonalCreatorApis}
+            presets={presets}
+            maxPresets={maxPresets}
+            showPresetForm={showPresetForm}
+            onTogglePresetForm={() => setShowPresetForm((v) => !v)}
+            presetName={presetName}
+            onChangePresetName={setPresetName}
+            presetIsDefault={presetIsDefault}
+            onTogglePresetIsDefault={setPresetIsDefault}
+            presetSaving={presetSaving}
+            onApplyPreset={handleApplyPreset}
+            onDeletePreset={(item) => void handleDeletePreset(item)}
+            onSavePreset={(e) => void handleSavePreset(e)}
+            activeTemplateIds={activeTemplateIds}
+            auth={auth}
+            authStatus={authStatus}
+            estimate={estimate}
+            batchEstimate={batchEstimate}
+            estimateLoading={estimateLoading}
+            estimateError={estimateError}
+            onOpenLogin={() => openAuthModal('login')}
+          />
         </div>
 
         {/* 弹窗 1：按需模板选择与样片预览 */}
@@ -2591,22 +1305,16 @@ export function Studio() {
           dualExport={activeTemplateIds.length >= 2}
           modeSummary={previewModeSummary}
           submitting={previewSubmitting}
-          onClose={() => {
-            previewAbortRef.current?.abort();
-            setPreviewTarget(null);
-            setPreviewSubmitError(null);
-          }}
+          onClose={closePreview}
           onRefresh={() => {
             if (previewTarget) {
               void openHighlightPreview(previewTarget.matchId, previewTarget.steam32Id, true);
             }
           }}
           onSubmitSelected={handleSubmitFromPreview}
-          onClearSubmitError={() => setPreviewSubmitError(null)}
+          onClearSubmitError={clearSubmitError}
           onOpenLogin={() => {
-            previewAbortRef.current?.abort();
-            setPreviewTarget(null);
-            setPreviewSubmitError(null);
+            closePreview();
             openAuthModal('login');
           }}
           onManualFallback={() => {

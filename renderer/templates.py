@@ -32,7 +32,7 @@ from heroes import (
     hero_display_name, hero_slug,
 )
 
-DEFAULT_TEMPLATE_ID = "esports-clean-16x9"
+DEFAULT_TEMPLATE_ID = "cinema-combat-16x9"
 TEMPLATE_FILE = "template.yaml"
 TEMPLATE_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
 ASPECT_RATIOS = {"16:9": (16.0, 9.0), "9:16": (9.0, 16.0)}

@@ -620,6 +620,7 @@ export interface CancelOrderResponse {
 
 export interface AdminWorkerItem {
   worker_id: string;
+  capability?: 'full' | 'gpu_record' | 'compose_only' | string;
   online: boolean;
   status?: 'online' | 'offline' | string;
   first_seen_at?: string;
@@ -645,6 +646,46 @@ export interface AdminOverview {
   worker_count?: number;
   total_workers?: number;
   workers?: AdminWorkerItem[];
+}
+
+export interface BackupStatus {
+  enabled: boolean;
+  interval_hours: number;
+  upload_s3: boolean;
+  last_run_at?: string;
+  last_success_at?: string;
+  last_path?: string;
+  last_s3_key?: string;
+  last_size_bytes?: number;
+  last_error?: string;
+  total_success: number;
+  total_failures: number;
+}
+
+export interface AdminMetricsSummary {
+  window_hours: number;
+  queue_depth: Record<string, number>;
+  jobs_24h_done: number;
+  jobs_24h_failed: number;
+  jobs_24h_cancelled: number;
+  master_hit_rate_pct: number;
+  master_hits_24h: number;
+  master_misses_24h: number;
+  median_analyze_sec: number;
+  median_render_cold_sec: number;
+  median_render_reuse_sec: number;
+  failure_breakdown_24h: Record<string, number>;
+  disk_free_bytes: number;
+  workers_by_capability: Record<string, number>;
+  process_metrics: {
+    opendota_requests_total: number;
+    opendota_429_total: number;
+    rate_limit_rejected: Record<string, number>;
+    master_tape_events: Record<string, number>;
+    failure_categories: Record<string, number>;
+  };
+  backup: BackupStatus;
+  generated_at: string;
 }
 
 export interface AdminOrderRefundResult {

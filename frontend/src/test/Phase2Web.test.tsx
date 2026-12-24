@@ -812,7 +812,7 @@ describe('Phase 2 Web Frontend Upgrades', () => {
     const user = userEvent.setup();
     expect(STAGE_TEXT.requeued_lease_timeout).toBeTruthy();
     expect(STAGE_TEXT.storing).toBeTruthy();
-    expect(FALLBACK_TEMPLATE.id).toBe('esports-clean-16x9');
+    expect(FALLBACK_TEMPLATE.id).toBe('cinema-combat-16x9');
 
     const soonIso = new Date(Date.now() + 2 * 86400 * 1000).toISOString();
     const jobsList: Job[] = [

@@ -3,10 +3,12 @@ import type {
   AdminCreditAdjustResult,
   AdminJobCancelResult,
   AdminJobItem,
+  AdminMetricsSummary,
   AdminOrderRefundResult,
   AdminOverview,
   AdminUserItem,
   AuditLogEntry,
+  BackupStatus,
   FunnelReport,
   Order,
 } from '../types/api';
@@ -149,4 +151,20 @@ export function getAdminAuditLogs(params: {
   return apiRequest<{ items: AuditLogEntry[]; total: number }>(
     `/api/admin/audit-logs?${sp.toString()}`,
   );
+}
+
+export function getAdminMetricsSummary(): Promise<AdminMetricsSummary> {
+  return apiRequest<AdminMetricsSummary>('/api/admin/metrics/summary');
+}
+
+export function triggerAdminBackup(): Promise<{
+  ok: boolean;
+  local_path: string;
+  s3_key?: string;
+  size_bytes: number;
+  pruned_files: number;
+  duration_ms: number;
+  status: BackupStatus;
+}> {
+  return apiRequest('/api/admin/backup', { method: 'POST' });
 }

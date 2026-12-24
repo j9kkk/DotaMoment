@@ -223,6 +223,7 @@ func newPhase4TestEnv(
 		PublicBaseURL:     "https://dotamoment.test",
 	}
 	pricingCfg := billing.DefaultPricingConfig()
+	pricingCfg.PremiumTemplateIDs = []string{"douyin-headline-9x16"}
 	payCfg := payment.Config{
 		Provider:      payment.ProviderSandbox,
 		PublicBaseURL: "https://dotamoment.test",

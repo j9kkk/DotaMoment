@@ -22,46 +22,24 @@ def shipped_dir():
 class ShippedTemplateTests(unittest.TestCase):
     def setUp(self):
         self.root = shipped_dir()
-        self.t16 = load_template("esports-clean-16x9", self.root)
+        self.t16 = load_template("cinema-combat-16x9", self.root)
         self.t916 = load_template("vertical-hype-9x16", self.root)
-        self.tdouyin = load_template("douyin-headline-9x16", self.root)
+        self.tphonk = load_template("phonk-montage-9x16", self.root)
+        self.trush = load_template("combat-rush-9x16", self.root)
 
     def test_load_templates_lists_all_shipped_packages(self):
         loaded = {t.id: t for t in load_templates(self.root)}
-        self.assertIn("esports-clean-16x9", loaded)
-        self.assertIn("vertical-hype-9x16", loaded)
-        self.assertIn("douyin-headline-9x16", loaded)
-        self.assertIn("douyin-viral-9x16", loaded)
-        self.assertIn("phonk-montage-9x16", loaded)
-        self.assertIn("bilibili-esports-16x9", loaded)
-        self.assertIn("cinema-combat-16x9", loaded)
-        self.assertIn("combat-rush-9x16", loaded)
+        self.assertEqual(
+            set(loaded.keys()),
+            {"cinema-combat-16x9", "combat-rush-9x16", "phonk-montage-9x16", "vertical-hype-9x16"},
+        )
         self.assertNotIn("_assets", loaded)
-        self.assertTrue(loaded["esports-clean-16x9"].is_default)
+        self.assertTrue(loaded["cinema-combat-16x9"].is_default)
         self.assertFalse(loaded["vertical-hype-9x16"].is_default)
-        self.assertFalse(loaded["douyin-headline-9x16"].is_default)
-        self.assertFalse(loaded["douyin-viral-9x16"].is_default)
         self.assertFalse(loaded["phonk-montage-9x16"].is_default)
-        self.assertFalse(loaded["bilibili-esports-16x9"].is_default)
+        self.assertFalse(loaded["combat-rush-9x16"].is_default)
 
     def test_viral_shipped_templates_contracts(self):
-        dy = load_template("douyin-viral-9x16", self.root)
-        self.assertEqual((dy.aspect, dy.width, dy.height, dy.fps), ("9:16", 1080, 1920, 60))
-        self.assertFalse(dy.intro.enabled)
-        self.assertTrue(dy.outro.enabled)
-        self.assertEqual(dy.outro.style, "esports_pro")
-        self.assertTrue(dy.outro.show_hero_portrait)
-        self.assertEqual(dy.headline.style, "douyin_viral")
-        self.assertTrue(dy.headline.show_hero_portrait)
-        self.assertEqual(dy.badge.style, "douyin_fire")
-        self.assertEqual(dy.badge.animate, "slide_in")
-        self.assertTrue(dy.badge.bilingual)
-        self.assertEqual(dy.effects.color_grade, "vivid_esports")
-        self.assertEqual(dy.effects.clip_flash, "white")
-        self.assertTrue(dy.effects.fg_frame)
-        self.assertTrue(dy.effects.progress_bar)
-        self.assertGreater(dy.effects.bg_dim, 0.0)
-
         ph = load_template("phonk-montage-9x16", self.root)
         self.assertEqual((ph.aspect, ph.width, ph.height, ph.fps), ("9:16", 1080, 1920, 60))
         self.assertFalse(ph.intro.enabled)
@@ -72,18 +50,6 @@ class ShippedTemplateTests(unittest.TestCase):
         self.assertTrue(ph.effects.rgb_glitch)
         self.assertTrue(ph.effects.impact_shake)
         self.assertGreater(ph.effects.vignette, 0.3)
-
-        bili = load_template("bilibili-esports-16x9", self.root)
-        self.assertEqual((bili.aspect, bili.width, bili.height, bili.fps), ("16:9", 1920, 1080, 60))
-        self.assertTrue(bili.intro.enabled)
-        self.assertEqual(bili.intro.style, "esports_pro")
-        self.assertEqual(bili.outro.style, "esports_pro")
-        self.assertEqual(bili.badge.style, "esports_banner")
-        self.assertEqual(bili.badge.position, "top_left")
-        self.assertEqual(bili.badge.animate, "slide_in")
-        self.assertTrue(bili.badge.bilingual)
-        self.assertEqual(bili.effects.color_grade, "cinematic_gold")
-        self.assertTrue(bili.effects.progress_bar)
 
     def test_combat_montage_templates_contracts(self):
         editing_fields = {f.name for f in dataclasses.fields(templates.Editing)}
@@ -117,25 +83,17 @@ class ShippedTemplateTests(unittest.TestCase):
         self.assertAlmostEqual(rush.audio.bgm_volume, 0.38)
         self.assertAlmostEqual(rush.audio.duck_game_volume, 0.75)
 
-    def test_esports_clean_16x9_contract(self):
+    def test_cinema_combat_16x9_default_contract(self):
         t = self.t16
-        self.assertEqual(t.id, "esports-clean-16x9")
-        self.assertEqual(t.name, "电竞简洁风 (16:9)")
+        self.assertEqual(t.id, "cinema-combat-16x9")
         self.assertEqual(t.aspect, "16:9")
         self.assertEqual((t.width, t.height, t.fps), (1920, 1080, 60))
         self.assertTrue(t.is_default)
         self.assertEqual(t.layout.mode, "fit")
-        self.assertAlmostEqual(t.intro.duration_sec, 2.5)
-        self.assertTrue(t.intro.enabled)
-        self.assertAlmostEqual(t.outro.duration_sec, 2.0)
+        self.assertFalse(t.intro.enabled)
         self.assertTrue(t.outro.enabled)
-        self.assertEqual(t.transition.type, "fade")
-        self.assertAlmostEqual(t.transition.duration_sec, 0.6)
         self.assertTrue(t.badge.enabled)
-        self.assertEqual(t.badge.position, "top_right")
-        self.assertEqual(t.badge.accent_color, "#ffb020")
         self.assertTrue(t.description)
-        self.assertTrue(t.intro.title_template)
         self.assertTrue(t.outro.title_template)
 
     def test_vertical_hype_9x16_contract(self):
@@ -161,36 +119,40 @@ class ShippedTemplateTests(unittest.TestCase):
         self.assertIn("{hero_cn}", t.intro.title_template)
         self.assertIn("{kda}", t.intro.subtitle_template)
 
-    def test_douyin_headline_9x16_contract(self):
-        t = self.tdouyin
-        self.assertEqual(t.id, "douyin-headline-9x16")
+    def test_phonk_headline_9x16_contract(self):
+        t = self.tphonk
+        self.assertEqual(t.id, "phonk-montage-9x16")
         self.assertEqual(t.aspect, "9:16")
         self.assertEqual((t.width, t.height, t.fps), (1080, 1920, 60))
         self.assertFalse(t.is_default)
         self.assertEqual(t.layout.mode, "blur_pad")
         self.assertTrue(t.headline.enabled)
         self.assertIn("{hero_cn}", t.headline.top_title_template)
-        self.assertIn("{kda}", t.headline.bottom_stats_template)
-        self.assertEqual(t.headline.accent_color, "#ffbe0b")
-        self.assertFalse(t.watermark.enabled)
 
     def test_directory_and_bgm_resolution(self):
-        self.assertTrue(self.t16.directory.endswith(os.path.join("esports-clean-16x9")))
-        self.assertIsNone(self.t16.bgm_path())
-        with open(os.path.join(self.t16.directory, "template.yaml"), encoding="utf-8") as fh:
+        self.assertTrue(self.t916.directory.endswith(os.path.join("vertical-hype-9x16")))
+        self.assertIsNone(self.t916.bgm_path())
+        with open(os.path.join(self.t916.directory, "template.yaml"), encoding="utf-8") as fh:
             data = yaml.safe_load(fh)
         data["audio"]["bgm_file"] = "assets/hype.wav"
-        t = templates.validate_template(data, expected_id="esports-clean-16x9",
-                                        directory="/templates/esports-clean-16x9")
-        self.assertEqual(t.bgm_path(), "/templates/esports-clean-16x9/assets/hype.wav")
+        t = templates.validate_template(data, expected_id="vertical-hype-9x16",
+                                        directory="/templates/vertical-hype-9x16")
+        self.assertEqual(t.bgm_path(), "/templates/vertical-hype-9x16/assets/hype.wav")
 
 
 class TemplateValidationTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        base = load_template("esports-clean-16x9", shipped_dir())
+        base = load_template("cinema-combat-16x9", shipped_dir())
         with open(os.path.join(base.directory, "template.yaml"), encoding="utf-8") as fh:
             cls.base = yaml.safe_load(fh)
+        cls.base["id"] = "esports-clean-16x9"
+        cls.base["intro"] = {
+            "enabled": True,
+            "duration_sec": 2.5,
+            "title_template": "HIGHLIGHT",
+            "subtitle_template": "{hero_cn}",
+        }
 
     def setUp(self):
         self.tmp = tempfile.mkdtemp(prefix="tpl-test-")

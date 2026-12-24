@@ -103,7 +103,7 @@ services:
       PRICE_NO_WATERMARK: ${PRICE_NO_WATERMARK:-3}
       PRICE_CUSTOM_TAG: ${PRICE_CUSTOM_TAG:-3}
       PRICE_CUSTOM_CLIPS: ${PRICE_CUSTOM_CLIPS:-5}
-      PREMIUM_TEMPLATE_IDS: ${PREMIUM_TEMPLATE_IDS:-douyin-headline-9x16}
+      PREMIUM_TEMPLATE_IDS: ${PREMIUM_TEMPLATE_IDS:-combat-rush-9x16,phonk-montage-9x16}
       REFERRAL_REWARD_INVITER: ${REFERRAL_REWARD_INVITER:-20}
       REFERRAL_REWARD_INVITEE: ${REFERRAL_REWARD_INVITEE:-10}
 
@@ -141,10 +141,53 @@ services:
       WATCHER_STAGGER_MS: ${WATCHER_STAGGER_MS:-1500}
       WATCHER_MAX_PER_TICK: ${WATCHER_MAX_PER_TICK:-20}
 
+      # Phase 5 (Stage C / v0.5-infra) Online Backup, Prometheus Metrics & Multi-Node Sync
+      BACKUP_INTERVAL_HOURS: ${BACKUP_INTERVAL_HOURS:-24}
+      BACKUP_KEEP_DAYS: ${BACKUP_KEEP_DAYS:-7}
+      BACKUP_MAX_FILES: ${BACKUP_MAX_FILES:-14}
+      BACKUP_UPLOAD_S3: ${BACKUP_UPLOAD_S3:-0}
+      METRICS_TOKEN: ${METRICS_TOKEN:-}
+      MASTER_SYNC_ENABLED: ${MASTER_SYNC_ENABLED:-0}
+
   renderer:
     environment:
       WORKER_TOKEN: ${WORKER_TOKEN:-}
       WORKER_ID: ${WORKER_ID:-gpu-host-1}
+      WORKER_CAPABILITY: ${WORKER_CAPABILITY:-full}
+      GPU_WORKER_ACCEPT_REUSE: ${GPU_WORKER_ACCEPT_REUSE:-1}
+      MASTER_SYNC_ENABLED: ${MASTER_SYNC_ENABLED:-0}
+
+  # Optional CPU-only compose worker for parallel master-tape reuse without touching /dev/dri or Dota 2.
+  # Enable via: docker compose -f docker-compose.yml -f docker-compose.prod.yml --profile multi-worker up -d
+  compose-worker:
+    profiles: ["multi-worker"]
+    image: dotamoment/renderer:${DOTAMOMENT_VERSION:-0.1}
+    network_mode: host
+    depends_on:
+      - server
+    environment:
+      SERVER_URL: http://127.0.0.1:${DOTAMOMENT_PORT:-8080}
+      WORKER_TOKEN: ${WORKER_TOKEN:-}
+      WORKER_ID: ${COMPOSE_WORKER_ID:-cpu-compose-1}
+      WORKER_CAPABILITY: compose_only
+      MASTER_SYNC_ENABLED: ${MASTER_SYNC_ENABLED:-0}
+      FFMPEG_THREADS: ${FFMPEG_THREADS:-4}
+      WORK_DIR: /data/work
+      OUTPUTS_DIR: /data/outputs
+      CLIPS_DIR: /data/clips
+      HUD_MODE: clean
+      TEMPLATES_DIR: /templates
+      POLL_INTERVAL_SEC: "3"
+      HEARTBEAT_INTERVAL_SEC: "15"
+    volumes:
+      - ./data/work:/data/work
+      - ./data/outputs:/data/outputs
+      - ./data/clips:/data/clips
+      - ./templates:/templates:ro
+    entrypoint: []
+    command: ["python3", "-u", "/opt/renderer/worker.py"]
+    stop_grace_period: 60s
+    restart: unless-stopped
 
   caddy:
     image: ${CADDY_IMAGE:-caddy:2-alpine}

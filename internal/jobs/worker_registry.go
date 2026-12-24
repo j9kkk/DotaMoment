@@ -12,11 +12,29 @@ import (
 const (
 	defaultWorkerOfflineSec = 120
 	defaultWorkerRegistryID = "default"
+
+	// Worker 能力角色：full（全能）、gpu_record（专注冷录）、compose_only（纯 CPU 合成复用）。
+	WorkerCapFull        = "full"
+	WorkerCapGPURecord   = "gpu_record"
+	WorkerCapComposeOnly = "compose_only"
 )
+
+// NormalizeWorkerCapability 将请求头或环境变量中的 Worker 能力角色归一化（未知/空一律归为 full）。
+func NormalizeWorkerCapability(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case WorkerCapGPURecord, "gpu", "record":
+		return WorkerCapGPURecord
+	case WorkerCapComposeOnly, "compose", "cpu":
+		return WorkerCapComposeOnly
+	default:
+		return WorkerCapFull
+	}
+}
 
 // WorkerInfo 描述单个已注册渲染 Worker 节点的实时观测明细。
 type WorkerInfo struct {
 	WorkerID    string    `json:"worker_id"`
+	Capability  string    `json:"capability"`
 	Online      bool      `json:"online"`
 	FirstSeenAt time.Time `json:"first_seen_at"`
 	LastSeenAt  time.Time `json:"last_seen_at"`
@@ -29,6 +47,7 @@ type workerRecord struct {
 	firstSeen   time.Time
 	lastSeen    time.Time
 	jobsClaimed int64
+	capability  string
 }
 
 // WorkerStatusSnapshot 描述当前渲染 Worker 的在线状态快照，供 /readyz 与离线告警巡检使用。
@@ -83,21 +102,11 @@ func WorkerOfflineWindowFromEnv() time.Duration {
 // Touch 记录一次来自 Worker 的保活/领单信号。
 // 缺失或非法的 workerID 自动归入 "default"（与 DB 租约空串职责分离）。
 func (r *WorkerRegistry) Touch(workerID string, now time.Time) {
-	if r == nil {
-		return
-	}
-	if now.IsZero() {
-		now = time.Now()
-	}
-	id := normalizeRegistryWorkerID(workerID)
-
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.touchLocked(id, now)
+	r.TouchWithCapability(workerID, "", now)
 }
 
-// RecordClaim 记录一次 Worker 成功领取任务并刷新其存活时间。
-func (r *WorkerRegistry) RecordClaim(workerID string, now time.Time) {
+// TouchWithCapability 记录来自 Worker 的保活信号并更新其能力角色（capability 为空时保留原值或默认 full）。
+func (r *WorkerRegistry) TouchWithCapability(workerID, capability string, now time.Time) {
 	if r == nil {
 		return
 	}
@@ -109,6 +118,36 @@ func (r *WorkerRegistry) RecordClaim(workerID string, now time.Time) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	rec := r.touchLocked(id, now)
+	if strings.TrimSpace(capability) != "" {
+		rec.capability = NormalizeWorkerCapability(capability)
+	} else if rec.capability == "" {
+		rec.capability = WorkerCapFull
+	}
+}
+
+// RecordClaim 记录一次 Worker 成功领取任务并刷新其存活时间。
+func (r *WorkerRegistry) RecordClaim(workerID string, now time.Time) {
+	r.RecordClaimWithCapability(workerID, "", now)
+}
+
+// RecordClaimWithCapability 记录 Worker 领取任务并同步能力角色。
+func (r *WorkerRegistry) RecordClaimWithCapability(workerID, capability string, now time.Time) {
+	if r == nil {
+		return
+	}
+	if now.IsZero() {
+		now = time.Now()
+	}
+	id := normalizeRegistryWorkerID(workerID)
+
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	rec := r.touchLocked(id, now)
+	if strings.TrimSpace(capability) != "" {
+		rec.capability = NormalizeWorkerCapability(capability)
+	} else if rec.capability == "" {
+		rec.capability = WorkerCapFull
+	}
 	rec.jobsClaimed++
 }
 
@@ -176,6 +215,7 @@ func (r *WorkerRegistry) ListWorkers(now time.Time, offlineAfter time.Duration) 
 		}
 		out = append(out, WorkerInfo{
 			WorkerID:    id,
+			Capability:  NormalizeWorkerCapability(rec.capability),
 			Online:      online,
 			FirstSeenAt: rec.firstSeen.UTC(),
 			LastSeenAt:  rec.lastSeen.UTC(),

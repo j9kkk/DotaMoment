@@ -22,6 +22,7 @@ type AdminJobFilter struct {
 // AdminWorkerItem 是 GET /api/admin/overview 中单个渲染 Worker 节点的明细视图。
 type AdminWorkerItem struct {
 	WorkerID    string    `json:"worker_id"`
+	Capability  string    `json:"capability,omitempty"`
 	Online      bool      `json:"online"`
 	FirstSeenAt time.Time `json:"first_seen_at,omitempty"`
 	LastSeenAt  time.Time `json:"last_seen_at"`

@@ -615,7 +615,7 @@ class MasterTapeTests(unittest.TestCase):
                                          os.path.join(self.dir, "clip-02.mp4")])
         self.assertEqual(seen["labels"], ["TRIPLE KILL", "RAMPAGE"])
         self.assertEqual(seen["meta"].match_id, 8000000000)
-        self.assertEqual(r.template.id, "esports-clean-16x9")
+        self.assertEqual(r.template.id, "cinema-combat-16x9")
 
     def test_master_hit_uses_the_requested_template(self):
         self._publish()
@@ -689,7 +689,7 @@ class MasterTapeTests(unittest.TestCase):
             outputs_dir=os.path.join(self.tmp, "out"),
             work_dir=os.path.join(self.tmp, "work"),
             clips_dir=os.path.join(self.tmp, "clips"), hud_mode="clean",
-            template_id="douyin-headline-9x16")
+            template_id="combat-rush-9x16")
         r._launch_dota = lambda *a, **k: self.fail("换模板/画质/BGM/水印/角标必须复用干净母带")
         r.record_clip = lambda *a, **k: self.fail("不得重录")
 
@@ -717,7 +717,7 @@ class MasterTapeTests(unittest.TestCase):
             out = r.render(payload, "/tmp/x.dem", "jobopts", render_options=opts)
 
         self.assertTrue(os.path.isfile(out))
-        self.assertEqual(captured["template_id"], "douyin-headline-9x16")
+        self.assertEqual(captured["template_id"], "combat-rush-9x16")
         self.assertEqual(captured["clip_paths"], [os.path.join(self.dir, "clip-01.mp4"),
                                                   os.path.join(self.dir, "clip-02.mp4")])
         self.assertEqual(captured["quality"], "high")

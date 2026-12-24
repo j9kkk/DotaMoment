@@ -362,6 +362,7 @@ type Job struct {
 	MediaExpiredAt  string               `json:"media_expired_at,omitempty"`
 	MediaExpiresAt  string               `json:"media_expires_at,omitempty"`
 	MasterReused    bool                 `json:"master_reused,omitempty"`
+	NeedsRecord     bool                 `json:"-"`
 	ReadyAt         *time.Time           `json:"ready_at,omitempty"`
 	RenderStartedAt *time.Time           `json:"render_started_at,omitempty"`
 	FinishedAt      *time.Time           `json:"finished_at,omitempty"`
@@ -513,7 +514,7 @@ CREATE TABLE IF NOT EXISTS jobs (
 	id TEXT PRIMARY KEY,
 	match_id INTEGER NOT NULL,
 	steam32_id INTEGER NOT NULL,
-	template_id TEXT NOT NULL DEFAULT 'esports-clean-16x9',
+	template_id TEXT NOT NULL DEFAULT 'cinema-combat-16x9',
 	priority INTEGER NOT NULL DEFAULT 0,
 	options_json TEXT NOT NULL DEFAULT '',
 	status TEXT NOT NULL,
@@ -537,7 +538,7 @@ CREATE INDEX IF NOT EXISTS idx_jobs_created ON jobs(created_at DESC);
 		column string
 		ddl    string
 	}{
-		{"template_id", `ALTER TABLE jobs ADD COLUMN template_id TEXT NOT NULL DEFAULT 'esports-clean-16x9'`},
+		{"template_id", `ALTER TABLE jobs ADD COLUMN template_id TEXT NOT NULL DEFAULT 'cinema-combat-16x9'`},
 		{"priority", `ALTER TABLE jobs ADD COLUMN priority INTEGER NOT NULL DEFAULT 0`},
 		{"options_json", `ALTER TABLE jobs ADD COLUMN options_json TEXT NOT NULL DEFAULT ''`},
 		{"retry_count", `ALTER TABLE jobs ADD COLUMN retry_count INTEGER NOT NULL DEFAULT 0`},
@@ -557,6 +558,7 @@ CREATE INDEX IF NOT EXISTS idx_jobs_created ON jobs(created_at DESC);
 		{"render_started_at", `ALTER TABLE jobs ADD COLUMN render_started_at INTEGER NOT NULL DEFAULT 0`},
 		{"finished_at", `ALTER TABLE jobs ADD COLUMN finished_at INTEGER NOT NULL DEFAULT 0`},
 		{"master_reused", `ALTER TABLE jobs ADD COLUMN master_reused INTEGER NOT NULL DEFAULT 0`},
+		{"needs_record", `ALTER TABLE jobs ADD COLUMN needs_record INTEGER NOT NULL DEFAULT 0`},
 	}
 	for _, m := range migrations {
 		has, err := s.hasColumn("jobs", m.column)
@@ -602,6 +604,26 @@ CREATE INDEX IF NOT EXISTS idx_match_previews_exp ON match_previews(expires_at);
 `
 	if _, err := s.db.Exec(previewSchema); err != nil {
 		return fmt.Errorf("初始化 match_previews 表失败: %w", err)
+	}
+	const masterTapeSchema = `
+CREATE TABLE IF NOT EXISTS master_tapes (
+	tape_key TEXT PRIMARY KEY,
+	match_id INTEGER NOT NULL,
+	steam32_id INTEGER NOT NULL,
+	hud_mode TEXT NOT NULL,
+	size TEXT NOT NULL,
+	fps INTEGER NOT NULL,
+	clips_hash TEXT NOT NULL,
+	storage_prefix TEXT NOT NULL,
+	manifest_json TEXT NOT NULL,
+	total_bytes INTEGER NOT NULL DEFAULT 0,
+	created_at INTEGER NOT NULL,
+	expires_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_master_tapes_exp ON master_tapes(expires_at);
+`
+	if _, err := s.db.Exec(masterTapeSchema); err != nil {
+		return fmt.Errorf("初始化 master_tapes 表失败: %w", err)
 	}
 	return nil
 }
@@ -964,7 +986,7 @@ func (s *Store) SetPriority(id string, priority int) error {
 	return nil
 }
 
-const jobColumns = `id, batch_id, match_id, steam32_id, template_id, priority, options_json, status, stage, stage_detail, progress, error, highlights, replay_path, retry_count, worker_id, client_ip, video_key, poster_key, cover_key, user_id, cost_credits, billing_state, share_token, media_expired_at, master_reused, ready_at, render_started_at, finished_at, created_at, updated_at`
+const jobColumns = `id, batch_id, match_id, steam32_id, template_id, priority, options_json, status, stage, stage_detail, progress, error, highlights, replay_path, retry_count, worker_id, client_ip, video_key, poster_key, cover_key, user_id, cost_credits, billing_state, share_token, media_expired_at, master_reused, needs_record, ready_at, render_started_at, finished_at, created_at, updated_at`
 
 func scanJob(sc interface{ Scan(...any) error }) (*Job, error) {
 	var (
@@ -972,6 +994,7 @@ func scanJob(sc interface{ Scan(...any) error }) (*Job, error) {
 		optionsJSON     string
 		highlights      string
 		masterReusedInt int
+		needsRecordInt  int
 		readyUnix       int64
 		renderStartUnix int64
 		finishedUnix    int64
@@ -982,11 +1005,12 @@ func scanJob(sc interface{ Scan(...any) error }) (*Job, error) {
 		&j.Status, &j.Stage, &j.StageDetail, &j.Progress, &j.Error, &highlights, &j.ReplayPath,
 		&j.RetryCount, &j.WorkerID, &j.ClientIP, &j.VideoKey, &j.PosterKey, &j.CoverKey,
 		&j.UserID, &j.CostCredits, &j.BillingState, &j.ShareToken, &j.MediaExpiredAt,
-		&masterReusedInt, &readyUnix, &renderStartUnix, &finishedUnix,
+		&masterReusedInt, &needsRecordInt, &readyUnix, &renderStartUnix, &finishedUnix,
 		&created, &updated); err != nil {
 		return nil, err
 	}
 	j.MasterReused = masterReusedInt != 0
+	j.NeedsRecord = needsRecordInt != 0
 	if readyUnix > 0 {
 		t := time.Unix(readyUnix, 0)
 		j.ReadyAt = &t
@@ -1944,20 +1968,133 @@ func (s *Store) ClaimNextByWorker(workerID string) (*Job, error) {
 
 // ClaimNextWithWorkerID 原子领取一个 ready_to_render 任务并绑定 workerID 租约归属。
 func (s *Store) ClaimNextWithWorkerID(workerID string) (*Job, error) {
+	return s.ClaimNextWithCapability(workerID, WorkerCapFull, true, false, false, nil)
+}
+
+// ClaimNextWithCapability 按 Worker 能力角色原子领取最合适的 ready_to_render 任务：
+//   - compose_only: 仅领取 matcher(j, remoteHashes)==true（命中本地或远端母带且非 needs_record）的任务；
+//   - gpu_record: 优先领取冷录任务；若 acceptReuseOnGPU 为真且无冷录任务，可兜底领取复用任务；
+//   - full: 若 preferColdOnFull 为真（例如已有在线 compose_only 节点），优先冷录任务，否则按队首优先级直接领取。
+//
+// 严守 SetMaxOpenConns(1) 纪律：事务内先读完所有候选与远端母带哈希并关闭 rows，matcher 绝不发起任何 DB 查询。
+func (s *Store) ClaimNextWithCapability(
+	workerID, capability string,
+	acceptReuseOnGPU bool,
+	preferColdOnFull bool,
+	checkRemoteMaster bool,
+	matcher func(j *Job, remoteHashes map[string]string) bool,
+) (*Job, error) {
+	capNorm := NormalizeWorkerCapability(capability)
 	tx, err := s.db.Begin()
 	if err != nil {
 		return nil, err
 	}
 	defer tx.Rollback()
 
-	row := tx.QueryRow(`SELECT `+jobColumns+` FROM jobs WHERE status = ? ORDER BY priority DESC, created_at ASC, rowid ASC LIMIT 1`, StatusReadyToRender)
-	j, err := scanJob(row)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, nil
+	// 兼容默认快路径：full 且无需按母带分流时只取队首 1 条。
+	if capNorm == WorkerCapFull && (!preferColdOnFull || matcher == nil) {
+		row := tx.QueryRow(`SELECT `+jobColumns+` FROM jobs WHERE status = ? ORDER BY priority DESC, created_at ASC, rowid ASC LIMIT 1`, StatusReadyToRender)
+		j, err := scanJob(row)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		return s.commitClaimTx(tx, j, workerID)
 	}
+
+	// 扫描最多前 50 条待渲染候选（先全部读入内存再关闭 rows，严守无嵌套 SQL 纪律）。
+	rows, err := tx.Query(`SELECT `+jobColumns+` FROM jobs WHERE status = ? ORDER BY priority DESC, created_at ASC, rowid ASC LIMIT 50`, StatusReadyToRender)
 	if err != nil {
 		return nil, err
 	}
+	var candidates []*Job
+	for rows.Next() {
+		j, serr := scanJob(rows)
+		if serr != nil {
+			rows.Close()
+			return nil, serr
+		}
+		candidates = append(candidates, j)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return nil, err
+	}
+	rows.Close()
+	if len(candidates) == 0 {
+		return nil, nil
+	}
+
+	var remoteHashes map[string]string
+	if checkRemoteMaster {
+		mrows, merr := tx.Query(`SELECT tape_key, clips_hash FROM master_tapes WHERE expires_at > ?`, time.Now().Unix())
+		if merr == nil {
+			remoteHashes = make(map[string]string)
+			for mrows.Next() {
+				var k, h string
+				if serr := mrows.Scan(&k, &h); serr == nil {
+					remoteHashes[k] = h
+				}
+			}
+			mrows.Close()
+		}
+	}
+
+	isReuse := func(j *Job) bool {
+		if j == nil || j.NeedsRecord || matcher == nil {
+			return false
+		}
+		return matcher(j, remoteHashes)
+	}
+
+	var chosen *Job
+	switch capNorm {
+	case WorkerCapComposeOnly:
+		for _, c := range candidates {
+			if isReuse(c) {
+				chosen = c
+				break
+			}
+		}
+	case WorkerCapGPURecord:
+		var firstReuse *Job
+		for _, c := range candidates {
+			if !isReuse(c) {
+				chosen = c
+				break
+			}
+			if firstReuse == nil {
+				firstReuse = c
+			}
+		}
+		if chosen == nil && acceptReuseOnGPU {
+			chosen = firstReuse
+		}
+	default: // full with preferColdOnFull
+		var firstReuse *Job
+		for _, c := range candidates {
+			if !isReuse(c) {
+				chosen = c
+				break
+			}
+			if firstReuse == nil {
+				firstReuse = c
+			}
+		}
+		if chosen == nil {
+			chosen = firstReuse
+		}
+	}
+
+	if chosen == nil {
+		return nil, nil
+	}
+	return s.commitClaimTx(tx, chosen, workerID)
+}
+
+func (s *Store) commitClaimTx(tx *sql.Tx, j *Job, workerID string) (*Job, error) {
 	now := time.Now().Unix()
 	res, err := tx.Exec(`UPDATE jobs SET status = ?, stage = ?, stage_detail = '', progress = ?, worker_id = ?, render_started_at = ?, updated_at = ? WHERE id = ? AND status = ?`,
 		StatusRendering, "claimed", 0, workerID, now, now, j.ID, StatusReadyToRender)
@@ -1980,6 +2117,44 @@ func (s *Store) ClaimNextWithWorkerID(workerID string) (*Job, error) {
 	j.RenderStartedAt = &started
 	j.UpdatedAt = started
 	return j, nil
+}
+
+// ReleaseClaimedJob 将当前 Worker 持有的 rendering 任务无损退回 ready_to_render：
+// 不递增 retry_count、不触发计费回滚，并按需置 needs_record=1 防止 compose_only 重复领取。
+func (s *Store) ReleaseClaimedJob(id, workerID string, needsRecord bool) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
+	var curStatus, curWorker string
+	if err := tx.QueryRow(`SELECT status, worker_id FROM jobs WHERE id = ?`, id).Scan(&curStatus, &curWorker); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrNotFound
+		}
+		return err
+	}
+	if curStatus != StatusRendering {
+		return ErrNotRendering
+	}
+	if workerID != "" && curWorker != "" && curWorker != workerID {
+		return ErrWorkerMismatch
+	}
+	nr := 0
+	if needsRecord {
+		nr = 1
+	}
+	now := time.Now().Unix()
+	res, err := tx.Exec(`UPDATE jobs SET status = ?, stage = 'requeued_needs_record', stage_detail = '', progress = 0, worker_id = '', render_started_at = 0, needs_record = CASE WHEN ? = 1 THEN 1 ELSE needs_record END, updated_at = ? WHERE id = ? AND status = ?`,
+		StatusReadyToRender, nr, now, id, StatusRendering)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n != 1 {
+		return ErrNotRendering
+	}
+	return tx.Commit()
 }
 
 // ReapStale 在单个 SQLite 事务内回收超时失联的 rendering 与卡死的 analyzing 任务：

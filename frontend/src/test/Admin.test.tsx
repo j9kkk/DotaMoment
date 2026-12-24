@@ -559,4 +559,134 @@ describe('Admin page', () => {
     expect(loginBtn).toHaveClass('dm-btn');
     expect(res401.container.querySelector('.dm-shell-bg')).toBeInTheDocument();
   });
+
+  it('renders worker capability badges, 24h metrics summary, and triggers online backup', async () => {
+    const user = userEvent.setup();
+    let backupCalls = 0;
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      const method = (init?.method || 'GET').toUpperCase();
+
+      if (url === '/api/auth/me') {
+        return jsonResponse({
+          auth_enabled: true,
+          authenticated: true,
+          is_guest: false,
+          guest_id: '',
+          user: {
+            user_id: 'u_admin',
+            role: 'admin',
+            nickname: 'Admin',
+            steam32_id: 0,
+            referral_code: 'ADMIN001',
+            status: 'active',
+            created_at: '2026-12-19T00:00:00Z',
+            updated_at: '2026-12-19T00:00:00Z',
+          },
+          balance: 999,
+          frozen: 0,
+          subscription: null,
+          guest_quota: { day: '2026-12-19', used: 0, limit: 2, remaining: 2 },
+          features: {
+            dev_login_enabled: true,
+            wechat_web_enabled: false,
+            wechat_mp_enabled: false,
+            payment_provider: 'sandbox',
+          },
+        });
+      }
+      if (url === '/api/admin/overview') {
+        return jsonResponse({
+          users_total: 10,
+          active_subs: 2,
+          jobs_total: 50,
+          jobs_today: 5,
+          jobs_by_status: { done: 48, failed: 2 },
+          queue_depth: 1,
+          inflight_jobs: 1,
+          revenue_fen_total: 1000,
+          revenue_fen_today: 0,
+          paid_orders_total: 1,
+          worker_online: true,
+          active_workers: 2,
+          workers: [
+            {
+              worker_id: 'gpu-node-1',
+              capability: 'gpu_record',
+              online: true,
+              last_seen_at: '2026-12-24T08:00:00Z',
+              jobs_claimed: 12,
+            },
+            {
+              worker_id: 'cpu-node-1',
+              capability: 'compose_only',
+              online: true,
+              last_seen_at: '2026-12-24T08:00:05Z',
+              jobs_claimed: 34,
+            },
+          ],
+        });
+      }
+      if (url === '/api/admin/metrics/summary') {
+        return jsonResponse({
+          window_hours: 24,
+          master_hits_24h: 18,
+          master_misses_24h: 6,
+          master_hit_rate_pct: 75.0,
+          median_analyze_sec: 14,
+          median_render_cold_sec: 165,
+          median_render_reuse_sec: 28,
+          disk_free_bytes: 53687091200,
+          process_metrics: { opendota_429_total: 3 },
+          backup: {
+            enabled: true,
+            last_success_at: '2026-12-24T07:00:00Z',
+            total_success: 4 + backupCalls,
+            total_failures: 0,
+          },
+        });
+      }
+      if (url === '/api/admin/backup' && method === 'POST') {
+        backupCalls += 1;
+        return jsonResponse({
+          ok: true,
+          file: 'dotamoment-20261224.db.gz',
+          size_bytes: 204800,
+          status: {
+            enabled: true,
+            last_success_at: '2026-12-24T08:05:00Z',
+            total_success: 4 + backupCalls,
+            total_failures: 0,
+          },
+        });
+      }
+      if (url.startsWith('/api/admin/users')) return jsonResponse({ items: [], total: 0 });
+      if (url.startsWith('/api/admin/jobs')) return jsonResponse({ items: [], total: 0 });
+      if (url.startsWith('/api/admin/orders')) return jsonResponse({ items: [], total: 0 });
+      return jsonResponse({});
+    });
+
+    render(
+      <MemoryRouter initialEntries={['/admin']}>
+        <AuthProvider>
+          <Admin />
+        </AuthProvider>
+      </MemoryRouter>,
+    );
+
+    const workersPanel = await screen.findByTestId('admin-workers-panel');
+    expect(workersPanel).toHaveTextContent('GPU 录制');
+    expect(workersPanel).toHaveTextContent('CPU 合成');
+
+    const metricsPanel = await screen.findByTestId('admin-metrics-summary');
+    expect(metricsPanel).toHaveTextContent('75.0%');
+    expect(metricsPanel).toHaveTextContent('165s / 28s');
+    expect(metricsPanel).toHaveTextContent('429 计数：3');
+
+    await user.click(screen.getByTestId('admin-trigger-backup-btn'));
+    await waitFor(() => {
+      expect(backupCalls).toBe(1);
+    });
+  });
 });

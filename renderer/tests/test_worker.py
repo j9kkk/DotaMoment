@@ -419,7 +419,7 @@ class WorkerTests(unittest.TestCase):
     def test_default_template_id_when_job_omits_it(self):
         plane = self._plane([make_job()])
         self.assertEqual(self._worker(plane).run(), 0)
-        self.assertEqual(FakeRenderer.instances[0].template.id, "esports-clean-16x9")
+        self.assertEqual(FakeRenderer.instances[0].template.id, "cinema-combat-16x9")
         self.assertEqual(plane.results[0]["status"], "done")
 
     def test_explicit_template_id_is_loaded_and_passed_to_the_renderer(self):
@@ -445,7 +445,7 @@ class WorkerTests(unittest.TestCase):
 
     def test_render_options_forwarded_from_claim_to_renderer(self):
         job = make_job()
-        job["template_id"] = "douyin-headline-9x16"
+        job["template_id"] = "combat-rush-9x16"
         job["render_options"] = {
             "quality": "social",
             "bgm": "hype",
@@ -455,7 +455,7 @@ class WorkerTests(unittest.TestCase):
         plane = self._plane([job])
         self.assertEqual(self._worker(plane).run(), 0)
         inst = FakeRenderer.instances[0]
-        self.assertEqual(inst.template.id, "douyin-headline-9x16")
+        self.assertEqual(inst.template.id, "combat-rush-9x16")
         self.assertEqual(inst.render_options, job["render_options"])
         self.assertEqual(plane.results[0]["status"], "done")
 

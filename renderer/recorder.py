@@ -22,6 +22,9 @@ the only channel that was verified to work on the live client
 
 from __future__ import annotations
 
+import contextlib
+import fcntl
+import hashlib
 import json
 import logging
 import os
@@ -60,6 +63,69 @@ class RenderCancelledError(RenderError):
 
     def __init__(self, message: str = "收到停止信号，终止渲染") -> None:
         super().__init__(message, detail=message, retryable=False)
+
+
+class MasterMissError(RenderError):
+    """Raised on compose_only workers when no matching local/remote master tape exists."""
+
+    def __init__(self, detail: str = "master tape missing or incompatible on compose_only worker") -> None:
+        super().__init__("母带缺失，需交由 GPU 节点录制", detail=detail, retryable=True)
+
+
+class MasterDirLock:
+    """Per-match directory flock preventing concurrent record/read races on the same master tape."""
+
+    def __init__(self, master_dir: str, poll: float = 0.25) -> None:
+        self.path = os.path.join(master_dir, ".master.lock")
+        self.poll = poll
+        self._fh = None
+
+    def acquire(self, stop: Optional[threading.Event] = None) -> "MasterDirLock":
+        os.makedirs(os.path.dirname(self.path) or ".", exist_ok=True)
+        fh = open(self.path, "a+")
+        try:
+            while True:
+                if stop is not None and stop.is_set():
+                    raise RenderCancelledError()
+                try:
+                    fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except BlockingIOError:
+                    time.sleep(self.poll)
+        except BaseException:
+            fh.close()
+            raise
+        self._fh = fh
+        return self
+
+    def release(self) -> None:
+        fh, self._fh = self._fh, None
+        if fh is None:
+            return
+        try:
+            fcntl.flock(fh, fcntl.LOCK_UN)
+        finally:
+            fh.close()
+
+    def __enter__(self) -> "MasterDirLock":
+        return self.acquire()
+
+    def __exit__(self, *exc_info) -> None:
+        self.release()
+
+
+def clips_signature(clips: Sequence["Clip"]) -> str:
+    """Deterministic SHA-256 over clip (id, start_tick, end_tick, camera_mode).
+
+    Matches Go ``jobs.ClipsSignature`` byte-for-byte.
+    """
+    if not clips:
+        return ""
+    lines = []
+    for c in clips:
+        cam = "player_view" if str(c.camera_mode or "").strip().lower() == "player_view" else "hero_chase"
+        lines.append("%s|%d|%d|%s" % (str(c.id).strip(), int(c.start_tick), int(c.end_tick), cam))
+    return hashlib.sha256("\n".join(lines).encode("utf-8")).hexdigest()
 
 
 class DotaCrashError(RenderError):
@@ -475,7 +541,12 @@ class ReplayRenderer:
                  render_options: Optional[Dict] = None,
                  progress: ProgressFn = _noop_progress,
                  diag_dir: Optional[str] = None,
-                 startup_retries: int = 1) -> None:
+                 startup_retries: int = 1,
+                 compose_only: bool = False,
+                 gpu_lock_factory: Optional[Callable[[], Any]] = None,
+                 remote_master_fetcher: Optional[Callable[[int, int, str, str], bool]] = None,
+                 remote_master_publisher: Optional[Callable[[int, int, str, str, str, int, str], None]] = None,
+                 dem_resolver: Optional[Callable[[], str]] = None) -> None:
         if hud_mode not in HUD_MODES:
             raise ValueError("非法 HUD_MODE %r（可选 %s）" % (hud_mode, "/".join(HUD_MODES)))
         self.width, self.height = parse_size(size)
@@ -515,6 +586,12 @@ class ReplayRenderer:
         self._panel_attempted = False
         self._panel_collapsed = False
         self.master_reused = False
+        self.supports_scoped_gpu_lock = True
+        self.compose_only = bool(compose_only)
+        self.gpu_lock_factory = gpu_lock_factory
+        self.remote_master_fetcher = remote_master_fetcher
+        self.remote_master_publisher = remote_master_publisher
+        self.dem_resolver = dem_resolver
 
     # -- lifecycle ---------------------------------------------------------- #
     def stop(self) -> None:
@@ -1197,7 +1274,7 @@ class ReplayRenderer:
 
     def _save_failure_diagnostics(self, exc: Exception) -> Optional[str]:
         """Persist a compact failure snapshot before cleanup wipes work_dir/console.log."""
-        if isinstance(exc, RenderCancelledError) or self._stopped:
+        if isinstance(exc, (RenderCancelledError, MasterMissError)) or self._stopped:
             return None
         try:
             dota_alive = self._is_dota_alive()
@@ -1314,10 +1391,38 @@ class ReplayRenderer:
                 kwargs["clip_events"] = clip_events
             self.compose(paths, labels, final, meta, **kwargs)
 
+        def _acquire_gpu_lock():
+            if self.gpu_lock_factory is None:
+                return contextlib.nullcontext()
+            return self.gpu_lock_factory()
+
+        def _try_load_or_fetch_master(clips_sig: str) -> Optional[List[str]]:
+            if self.force_rerecord:
+                return None
+            found = self.load_master(master_dir, clips)
+            if found:
+                return found
+            if self.remote_master_fetcher is not None and meta.match_id > 0 and meta.steam32_id > 0:
+                try:
+                    fetched = self.remote_master_fetcher(meta.match_id, meta.steam32_id, master_dir, clips_sig)
+                except Exception as exc:  # noqa: BLE001 - best-effort remote cache
+                    log.warning("拉取远端母带失败（降级本地录制）: %s", exc)
+                    fetched = False
+                if fetched:
+                    return self.load_master(master_dir, clips)
+            return None
+
+        clips_sig = clips_signature(clips)
         try:
+            # 1. Fast path: check local (or remote S3) master tape WITHOUT taking the GPU lock.
             master_clips = None
-            if not self.force_rerecord:
-                master_clips = self.load_master(master_dir, clips)
+            mlock = MasterDirLock(master_dir)
+            mlock.acquire(stop=self._stop_event)
+            try:
+                master_clips = _try_load_or_fetch_master(clips_sig)
+            finally:
+                mlock.release()
+
             if master_clips:
                 self.master_reused = True
                 self._report("loading_replay", 5,
@@ -1329,42 +1434,90 @@ class ReplayRenderer:
                 self._report("compositing", 99, "成片 %.2fs（复用母带 %d 段，tick_rate=%d）"
                              % (total, len(clips), tick_rate))
                 return final
-            self.master_reused = False
-            for startup_try in range(1 + self.startup_retries):
+
+            if self.compose_only:
+                raise MasterMissError(
+                    "compose_only 节点未命中匹配母带 (dir=%s, sig=%s)" % (master_dir, clips_sig[:12])
+                )
+
+            # 2. Cold record path: acquire GPU lock ONLY for Dota 2 launch + capture + master persist.
+            with _acquire_gpu_lock():
                 self._check_stopped()
-                if startup_try == 0:
-                    self._report("loading_replay", 5, "启动 Dota 2 回放 %s" % os.path.basename(dem_path))
-                else:
-                    self._report("loading_replay", 8,
-                                 "回放引擎启动异常，正在第 %d 次自动重试..." % startup_try)
+                # Double-check master tape after acquiring GPU lock (a sibling job in the same
+                # batch may have finished recording this exact match while we waited for the lock).
+                mlock = MasterDirLock(master_dir)
+                mlock.acquire(stop=self._stop_event)
                 try:
-                    self._launch_dota(dem_path)
-                    self.prepare_replay(spectator_index)
-                    break
-                except RenderError as exc:
-                    if exc.retryable and startup_try < self.startup_retries and not self._stopped:
-                        log.warning("startup attempt %d/%d failed (%s), restarting Dota 2 cleanly",
-                                    startup_try + 1, 1 + self.startup_retries, exc.detail)
-                        self._close_vc()
-                        self._stop_dota()
-                        self._panel_attempted = False
-                        self._panel_collapsed = False
-                        if self._stop_event.wait(2.0):
-                            raise RenderCancelledError() from exc
-                        continue
-                    raise
-            for i, clip in enumerate(clips, start=1):
-                self._check_stopped()
-                recorded.append(self.record_clip(clip, spectator_index, i, len(clips)))
-            # Release Dota 2 immediately after recording finishes so FFmpeg
-            # compositing gets full CPU/RAM/GPU headroom instead of competing
-            # with a live Source 2 client until finally().
-            self._close_vc()
-            self._stop_dota()
-            master_clips = self.persist_master(master_dir, clips, recorded, meta, tick_rate)
+                    master_clips = _try_load_or_fetch_master(clips_sig)
+                finally:
+                    mlock.release()
+
+                if master_clips:
+                    self.master_reused = True
+                    log.info("master tape hit on double-check after GPU lock: %s", master_dir)
+                else:
+                    self.master_reused = False
+                    effective_dem = dem_path
+                    if not effective_dem and self.dem_resolver is not None:
+                        effective_dem = self.dem_resolver()
+                    for startup_try in range(1 + self.startup_retries):
+                        self._check_stopped()
+                        if startup_try == 0:
+                            self._report("loading_replay", 5, "启动 Dota 2 回放 %s" % os.path.basename(effective_dem))
+                        else:
+                            self._report("loading_replay", 8,
+                                         "回放引擎启动异常，正在第 %d 次自动重试..." % startup_try)
+                        try:
+                            self._launch_dota(effective_dem)
+                            self.prepare_replay(spectator_index)
+                            break
+                        except RenderError as exc:
+                            if exc.retryable and startup_try < self.startup_retries and not self._stopped:
+                                log.warning("startup attempt %d/%d failed (%s), restarting Dota 2 cleanly",
+                                            startup_try + 1, 1 + self.startup_retries, exc.detail)
+                                self._close_vc()
+                                self._stop_dota()
+                                self._panel_attempted = False
+                                self._panel_collapsed = False
+                                if self._stop_event.wait(2.0):
+                                    raise RenderCancelledError() from exc
+                                continue
+                            raise
+                    for i, clip in enumerate(clips, start=1):
+                        self._check_stopped()
+                        recorded.append(self.record_clip(clip, spectator_index, i, len(clips)))
+                    # Release Dota 2 immediately after recording finishes so FFmpeg
+                    # compositing gets full CPU/RAM/GPU headroom and GPU lock can drop right away.
+                    self._close_vc()
+                    self._stop_dota()
+                    mlock = MasterDirLock(master_dir)
+                    mlock.acquire(stop=self._stop_event)
+                    try:
+                        master_clips = self.persist_master(master_dir, clips, recorded, meta, tick_rate)
+                    finally:
+                        mlock.release()
+
+            # 3. GPU lock is now released: best-effort sync master tape to S3, then composite unlocked.
+            if not self.master_reused and self.remote_master_publisher is not None and meta.match_id > 0 and meta.steam32_id > 0:
+                try:
+                    self.remote_master_publisher(
+                        meta.match_id, meta.steam32_id, master_dir,
+                        self.hud_mode, self.size, int(self.fps), clips_sig,
+                    )
+                except Exception as exc:  # noqa: BLE001 - best-effort S3 sync must never fail render
+                    log.warning("同步母带至对象存储失败（忽略，不影响成片合成）: %s", exc)
+
+            if self.master_reused:
+                self._report("loading_replay", 5,
+                             "命中干净母带 %s（hud_mode=%s，%d 段），跳过 Dota 2 录制"
+                             % (master_dir, self.hud_mode, len(master_clips)))
             _run_compose(master_clips)
             total = probe_duration(final)
-            self._report("compositing", 99, "成片 %.2fs（%d 段，tick_rate=%d）" % (total, len(clips), tick_rate))
+            if self.master_reused:
+                self._report("compositing", 99, "成片 %.2fs（复用母带 %d 段，tick_rate=%d）"
+                             % (total, len(clips), tick_rate))
+            else:
+                self._report("compositing", 99, "成片 %.2fs（%d 段，tick_rate=%d）" % (total, len(clips), tick_rate))
             return final
         except Exception as exc:
             self._save_failure_diagnostics(exc)

@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/j9kkk/dotamoment/internal/auth"
+	"github.com/j9kkk/dotamoment/internal/obs"
 )
 
 const (
@@ -224,6 +225,7 @@ type tokenBucket struct {
 type RateLimiter struct {
 	cfg     RateLimitConfig
 	nowFunc func() time.Time
+	Metrics *obs.Metrics
 
 	mu      sync.Mutex
 	buckets map[rateBucketKey]*tokenBucket
@@ -316,6 +318,13 @@ func (rl *RateLimiter) serveTier(tier rateLimitTier, w http.ResponseWriter, r *h
 	ip := ClientIP(r, rl.cfg.TrustProxyHeaders)
 	allowed, retryAfter := rl.allow(tier, ip, rl.now())
 	if !allowed {
+		if rl.Metrics != nil {
+			tierName := "read"
+			if tier == tierWrite {
+				tierName = "write"
+			}
+			rl.Metrics.IncRateLimitRejected(tierName)
+		}
 		sec := int(math.Ceil(retryAfter.Seconds()))
 		if sec < 1 {
 			sec = 1
@@ -328,7 +337,7 @@ func (rl *RateLimiter) serveTier(tier rateLimitTier, w http.ResponseWriter, r *h
 }
 
 func classifyRateLimitTier(method, path string) rateLimitTier {
-	if path == "/healthz" || path == "/readyz" {
+	if path == "/healthz" || path == "/readyz" || path == "/metrics" {
 		return tierNone
 	}
 	if path == "/api/worker" || strings.HasPrefix(path, "/api/worker/") {
@@ -528,8 +537,13 @@ func (r *statusRecorder) Unwrap() http.ResponseWriter {
 }
 
 // RequestLogMiddleware 记录结构化 HTTP 访问日志，并生成或透传 X-Request-ID。
-// 对高频静默路径（如 /healthz 或 204 的 /api/worker/claim）降级为 DEBUG 级别。
+// 对高频静默路径（如 /healthz、/metrics 或 204 的 /api/worker/claim）降级为 DEBUG 级别。
 func RequestLogMiddleware(logger *slog.Logger) func(http.Handler) http.Handler {
+	return RequestLogAndMetricsMiddleware(logger, nil)
+}
+
+// RequestLogAndMetricsMiddleware 记录结构化 HTTP 访问日志，并在 metrics 非空时上报请求计数与耗时直方图。
+func RequestLogAndMetricsMiddleware(logger *slog.Logger, metrics *obs.Metrics) func(http.Handler) http.Handler {
 	trustProxy := mwEnvBool("TRUST_PROXY_HEADERS", false)
 
 	return func(next http.Handler) http.Handler {
@@ -547,6 +561,11 @@ func RequestLogMiddleware(logger *slog.Logger) func(http.Handler) http.Handler {
 			}
 			next.ServeHTTP(rec, req)
 
+			dur := time.Since(start)
+			if metrics != nil && req.URL.Path != "/metrics" {
+				metrics.RecordHTTPRequest(req.URL.Path, req.Method, rec.status, dur.Seconds())
+			}
+
 			l := logger
 			if l == nil {
 				l = slog.Default()
@@ -563,7 +582,7 @@ func RequestLogMiddleware(logger *slog.Logger) func(http.Handler) http.Handler {
 				"path", req.URL.Path,
 				"status", rec.status,
 				"bytes", rec.bytes,
-				"duration_ms", time.Since(start).Milliseconds(),
+				"duration_ms", dur.Milliseconds(),
 				"client_ip", ClientIP(req, trustProxy),
 				"request_id", reqID,
 				"worker_id", workerID,
@@ -577,7 +596,7 @@ func accessLogLevel(path string, status int) slog.Level {
 		return slog.LevelError
 	}
 	if status < 400 {
-		if path == "/healthz" {
+		if path == "/healthz" || path == "/metrics" {
 			return slog.LevelDebug
 		}
 		if path == "/api/worker/claim" && status == http.StatusNoContent {

@@ -27,7 +27,9 @@ Environment:
 
 from __future__ import annotations
 
+import contextlib
 import fcntl
+import json
 import logging
 import math
 import os
@@ -211,13 +213,29 @@ class GpuRenderLock:
         self.release()
 
 
+WORKER_CAP_FULL = "full"
+WORKER_CAP_GPU_RECORD = "gpu_record"
+WORKER_CAP_COMPOSE_ONLY = "compose_only"
+
+
+def normalize_worker_capability(raw: Optional[str]) -> str:
+    val = str(raw or "").strip().lower()
+    if val in (WORKER_CAP_GPU_RECORD, "gpu", "record"):
+        return WORKER_CAP_GPU_RECORD
+    if val in (WORKER_CAP_COMPOSE_ONLY, "compose", "cpu"):
+        return WORKER_CAP_COMPOSE_ONLY
+    return WORKER_CAP_FULL
+
+
 class ControlPlane:
     """Thin HTTP client for the control plane (injectable session for tests)."""
 
     def __init__(self, base_url: str, session: Optional[requests.Session] = None,
                  timeout: float = 30.0,
                  worker_token: Optional[str] = None,
-                 worker_id: Optional[str] = None) -> None:
+                 worker_id: Optional[str] = None,
+                 capability: Optional[str] = None,
+                 accept_reuse_on_gpu: Optional[bool] = None) -> None:
         self.base_url = base_url.rstrip("/")
         self.session = session or requests.Session()
         self.timeout = timeout
@@ -228,6 +246,12 @@ class ControlPlane:
             env_wid = os.environ.get("WORKER_ID", "").strip()
             worker_id = env_wid or socket.gethostname()
         self.worker_id = str(worker_id).strip()
+        if capability is None:
+            capability = os.environ.get("WORKER_CAPABILITY", WORKER_CAP_FULL)
+        self.capability = normalize_worker_capability(capability)
+        if accept_reuse_on_gpu is None:
+            accept_reuse_on_gpu = os.environ.get("GPU_WORKER_ACCEPT_REUSE", "1").strip().lower() not in ("0", "false", "no", "off")
+        self.accept_reuse_on_gpu = bool(accept_reuse_on_gpu)
         # A container-wide HTTP_PROXY must not be applied to the control plane on
         # loopback (the renderer image exports the host proxy for Steam/CDN).
         host = urllib.parse.urlparse(self.base_url).hostname
@@ -239,6 +263,8 @@ class ControlPlane:
                 headers["Authorization"] = "Bearer %s" % self.worker_token
             if self.worker_id:
                 headers["X-Worker-ID"] = self.worker_id
+            headers["X-Worker-Capability"] = self.capability
+            headers["X-Worker-Accept-Reuse"] = "1" if self.accept_reuse_on_gpu else "0"
 
     def _url(self, path: str) -> str:
         if path.startswith("http://") or path.startswith("https://"):
@@ -341,6 +367,127 @@ class ControlPlane:
         except ValueError:
             return {"ok": True}
 
+    def release_job(self, job_id: str, reason: str = "master_miss",
+                    needs_record: bool = True) -> Dict:
+        """Losslessly return a claimed job to ready_to_render (used by compose_only on miss)."""
+        resp = self.session.post(
+            self._url("/api/worker/jobs/%s/release" % job_id),
+            json={"reason": reason, "needs_record": bool(needs_record)},
+            timeout=self.timeout,
+        )
+        if resp.status_code in (401, 409):
+            log.warning("release_job %s returned %d: %s", job_id, resp.status_code, resp.text[:200])
+            return {"ok": False, "status": resp.status_code}
+        resp.raise_for_status()
+        try:
+            return resp.json()
+        except ValueError:
+            return {"ok": True}
+
+    def upload_master_to_s3(self, match_id: int, steam32_id: int, master_dir: str,
+                            hud_mode: str, size: str, fps: int, clips_hash: str) -> bool:
+        """Upload local master tape files via control-plane presigned PUT URLs and commit index."""
+        tl_path = os.path.join(master_dir, recorder.TIMELINE_NAME)
+        if not os.path.isfile(tl_path):
+            return False
+        with open(tl_path, "r", encoding="utf-8") as fh:
+            manifest = json.load(fh)
+        entries = manifest.get("clips") or []
+        files_meta = [{"name": recorder.TIMELINE_NAME, "content_type": "application/json"}]
+        file_paths = {recorder.TIMELINE_NAME: tl_path}
+        total_bytes = os.path.getsize(tl_path)
+        for item in entries:
+            name = os.path.basename(str(item.get("file") or ""))
+            full = os.path.join(master_dir, name)
+            if not name or not os.path.isfile(full):
+                return False
+            files_meta.append({"name": name, "content_type": "video/mp4"})
+            file_paths[name] = full
+            total_bytes += os.path.getsize(full)
+
+        resp = self.session.post(
+            self._url("/api/worker/masters/presign-upload"),
+            json={
+                "match_id": int(match_id),
+                "steam32_id": int(steam32_id),
+                "clips_hash": clips_hash,
+                "files": files_meta,
+            },
+            timeout=self.timeout,
+        )
+        if resp.status_code != 200:
+            return False
+        data = resp.json()
+        if not data.get("enabled"):
+            return False
+        storage_prefix = str(data.get("storage_prefix") or "")
+        uploads = data.get("uploads") or []
+        for u in uploads:
+            name = str(u.get("name") or "")
+            put_url = str(u.get("put_url") or "")
+            ct = str(u.get("content_type") or "application/octet-stream")
+            local_path = file_paths.get(name)
+            if not local_path or not put_url:
+                return False
+            with open(local_path, "rb") as fh:
+                put_resp = requests.put(put_url, data=fh, headers={"Content-Type": ct}, timeout=600)
+                put_resp.raise_for_status()
+
+        commit_resp = self.session.post(
+            self._url("/api/worker/masters/commit"),
+            json={
+                "match_id": int(match_id),
+                "steam32_id": int(steam32_id),
+                "hud_mode": hud_mode,
+                "size": size,
+                "fps": int(fps),
+                "clips_hash": clips_hash,
+                "storage_prefix": storage_prefix,
+                "manifest": manifest,
+                "total_bytes": int(total_bytes),
+            },
+            timeout=self.timeout,
+        )
+        commit_resp.raise_for_status()
+        return True
+
+    def download_master_from_s3(self, match_id: int, steam32_id: int,
+                                master_dir: str, expected_clips_hash: str) -> bool:
+        """Fetch a matching remote S3 master tape into local ``master_dir`` atomically."""
+        resp = self.session.get(
+            self._url("/api/worker/masters/%d/%d/presign-download" % (int(match_id), int(steam32_id))),
+            timeout=self.timeout,
+        )
+        if resp.status_code != 200:
+            return False
+        data = resp.json()
+        if not data.get("available"):
+            return False
+        remote_hash = str(data.get("clips_hash") or "")
+        if expected_clips_hash and remote_hash and remote_hash != expected_clips_hash:
+            return False
+        files = data.get("files") or []
+        if not files:
+            return False
+        os.makedirs(master_dir, exist_ok=True)
+        # Download clips first, publish timeline.json last so load_master never sees a partial tape.
+        ordered = sorted(files, key=lambda x: (1 if x.get("name") == recorder.TIMELINE_NAME else 0, str(x.get("name") or "")))
+        for item in ordered:
+            name = os.path.basename(str(item.get("name") or ""))
+            get_url = str(item.get("get_url") or "")
+            if not name or not get_url:
+                return False
+            dst = os.path.join(master_dir, name)
+            tmp = dst + ".s3tmp"
+            with requests.get(get_url, stream=True, timeout=600) as r:
+                r.raise_for_status()
+                with open(tmp, "wb") as fh:
+                    for chunk in r.iter_content(chunk_size=1 << 20):
+                        if chunk:
+                            fh.write(chunk)
+            os.replace(tmp, dst)
+        return True
+
 
 class HeartbeatThread(threading.Thread):
     """Repeats the last stage/progress so long clips keep the job fresh."""
@@ -409,9 +556,19 @@ class RenderWorker:
                  gpu_lock_path: Optional[str] = None,
                  templates_dir: Optional[str] = None,
                  worker_token: Optional[str] = None,
-                 worker_id: Optional[str] = None) -> None:
+                 worker_id: Optional[str] = None,
+                 capability: Optional[str] = None,
+                 accept_reuse_on_gpu: Optional[bool] = None,
+                 master_sync_enabled: Optional[bool] = None) -> None:
+        if capability is None:
+            capability = os.environ.get("WORKER_CAPABILITY", WORKER_CAP_FULL)
+        self.capability = normalize_worker_capability(capability)
+        if master_sync_enabled is None:
+            master_sync_enabled = os.environ.get("MASTER_SYNC_ENABLED", "0").strip().lower() in ("1", "true", "yes", "on")
+        self.master_sync_enabled = bool(master_sync_enabled)
         self.plane = plane or ControlPlane(
-            server_url, worker_token=worker_token, worker_id=worker_id)
+            server_url, worker_token=worker_token, worker_id=worker_id,
+            capability=self.capability, accept_reuse_on_gpu=accept_reuse_on_gpu)
         self.dota2_dir = dota2_dir
         self.work_dir = work_dir
         self.outputs_dir = outputs_dir
@@ -433,7 +590,21 @@ class RenderWorker:
         self.jobs_done = 0
 
     # -- construction ------------------------------------------------------- #
-    def _default_renderer(self, progress, template: templates.Template) -> recorder.ReplayRenderer:
+    def _gpu_lock_cm(self):
+        @contextlib.contextmanager
+        def _ctx():
+            lock = GpuRenderLock(self.gpu_lock_path)
+            lock.acquire(stop=self._stop)
+            try:
+                yield lock
+            finally:
+                lock.release()
+        return _ctx()
+
+    def _default_renderer(self, progress, template: templates.Template,
+                          dem_resolver: Optional[Callable[[], str]] = None) -> recorder.ReplayRenderer:
+        fetcher = self.plane.download_master_from_s3 if self.master_sync_enabled else None
+        publisher = self.plane.upload_master_to_s3 if self.master_sync_enabled else None
         return recorder.ReplayRenderer(
             dota2_dir=self.dota2_dir, outputs_dir=self.outputs_dir,
             work_dir=tempfile.mkdtemp(prefix="render-", dir=self.work_dir),
@@ -445,7 +616,12 @@ class RenderWorker:
             clips_dir=self.clips_dir, hud_mode=self.hud_mode,
             force_rerecord=self.force_rerecord, template=template,
             progress=progress,
-            diag_dir=os.path.join(self.work_dir, "failed"))
+            diag_dir=os.path.join(self.work_dir, "failed"),
+            compose_only=(self.capability == WORKER_CAP_COMPOSE_ONLY),
+            gpu_lock_factory=self._gpu_lock_cm,
+            remote_master_fetcher=fetcher,
+            remote_master_publisher=publisher,
+            dem_resolver=dem_resolver)
 
     # -- lifecycle ---------------------------------------------------------- #
     def stop(self) -> None:
@@ -530,26 +706,54 @@ class RenderWorker:
         beat.start()
         work = tempfile.mkdtemp(prefix="job-%s-" % job_id, dir=self.work_dir)
         renderer = None
-        lock = GpuRenderLock(self.gpu_lock_path)
+        outer_lock: Optional[GpuRenderLock] = None
         try:
             # Resolve the template first: a missing/invalid template must fail
             # the job with a clear reason without waiting for the GPU lock.
             template = templates.load_template(template_id, self.templates_dir)
-            lock.acquire(stop=self._stop)
-            if cancelled_by_plane.is_set():
-                log.info("job %s aborted before replay resolution", job_id)
-                return
-            dem = self._resolve_replay(job, work, progress)
             if cancelled_by_plane.is_set():
                 log.info("job %s aborted before render start", job_id)
                 return
-            renderer = self.renderer_factory(progress, template)
+
+            using_default_factory = (self.renderer_factory == self._default_renderer)
+            if using_default_factory:
+                renderer = self._default_renderer(
+                    progress, template,
+                    dem_resolver=lambda: self._resolve_replay(job, work, progress),
+                )
+            else:
+                # Backward-compatible path for custom/mock renderer_factory in tests.
+                if self.capability != WORKER_CAP_COMPOSE_ONLY:
+                    outer_lock = GpuRenderLock(self.gpu_lock_path)
+                    outer_lock.acquire(stop=self._stop)
+                    if cancelled_by_plane.is_set():
+                        log.info("job %s aborted before replay resolution", job_id)
+                        return
+                renderer = self.renderer_factory(progress, template)
+
             self._renderer = renderer
+            scoped = bool(getattr(renderer, "supports_scoped_gpu_lock", False))
+            if scoped:
+                # Real ReplayRenderer handles master-check unlocked and acquires GPU lock
+                # strictly around Dota 2 cold-record + persist_master.
+                dem = ""
+            else:
+                dem = self._resolve_replay(job, work, progress)
+                if cancelled_by_plane.is_set():
+                    log.info("job %s aborted before render start", job_id)
+                    return
+
             if render_options:
                 video = renderer.render(job.get("highlights") or {}, dem, job_id,
                                         render_options=render_options)
             else:
                 video = renderer.render(job.get("highlights") or {}, dem, job_id)
+
+            # Release outer lock (if any) immediately after render() so poster/cover/upload never block GPU.
+            if outer_lock is not None:
+                outer_lock.release()
+                outer_lock = None
+
             if cancelled_by_plane.is_set():
                 log.info("job %s aborted after render; skipping poster/upload", job_id)
                 return
@@ -577,6 +781,13 @@ class RenderWorker:
                                             poster_path=poster, cover_path=cover_file,
                                             master_reused=reused_flag)
             log.info("job %s done: %s", job_id, result)
+        except recorder.MasterMissError as exc:
+            log.warning("job %s compose_only master miss, releasing back to queue: %s", job_id, exc.detail)
+            try:
+                self.plane.release_job(job_id, reason="master_miss", needs_record=True)
+            except Exception as rel_exc:  # noqa: BLE001
+                log.error("release_job failed for %s: %s", job_id, rel_exc)
+                self._fail(job_id, format_user_error(exc))
         except WorkerStopped:
             self._fail(job_id, "worker 收到退出信号，渲染中断")
         except recorder.RenderCancelledError as exc:
@@ -597,7 +808,8 @@ class RenderWorker:
             self._renderer = None
             if renderer is not None:
                 renderer.close()   # idempotent: kills Dota 2/ffmpeg children
-            lock.release()
+            if outer_lock is not None:
+                outer_lock.release()
             shutil.rmtree(work, ignore_errors=True)
 
     def _fail(self, job_id: str, reason: str) -> None:

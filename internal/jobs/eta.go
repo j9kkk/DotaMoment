@@ -265,6 +265,105 @@ func (e *ETACalculator) remainingAnalyzeSec(j ActiveQueueJob, b etaBaselines, no
 	return clampInt(rem, 5, 120)
 }
 
+type dualPoolScheduler struct {
+	gpu     intMinHeap
+	compose intMinHeap
+}
+
+func newDualPoolScheduler(gpuSlots, composeSlots int, rendering []ActiveQueueJob, isReuseFn func(ActiveQueueJob) bool, remFn func(ActiveQueueJob, bool) int) *dualPoolScheduler {
+	if gpuSlots <= 0 && composeSlots <= 0 {
+		return nil
+	}
+	// 当仅配置 compose_only 节点而无 GPU 节点时，仍保留 0 槽 GPU 以避免误判。
+	s := &dualPoolScheduler{}
+	var gpuBusy, composeBusy []int
+	for _, r := range rendering {
+		reused := isReuseFn(r)
+		rem := remFn(r, reused)
+		if reused && composeSlots > 0 && len(composeBusy) < composeSlots {
+			composeBusy = append(composeBusy, rem)
+		} else {
+			gpuBusy = append(gpuBusy, rem)
+		}
+	}
+	if gpuSlots > 0 {
+		s.gpu = make(intMinHeap, 0, maxInt(gpuSlots, len(gpuBusy)))
+		s.gpu = append(s.gpu, gpuBusy...)
+		for len(s.gpu) < gpuSlots {
+			s.gpu = append(s.gpu, 0)
+		}
+		heap.Init(&s.gpu)
+	}
+	if composeSlots > 0 {
+		s.compose = make(intMinHeap, 0, maxInt(composeSlots, len(composeBusy)))
+		s.compose = append(s.compose, composeBusy...)
+		for len(s.compose) < composeSlots {
+			s.compose = append(s.compose, 0)
+		}
+		heap.Init(&s.compose)
+	}
+	return s
+}
+
+func (s *dualPoolScheduler) schedule(reused bool, readyAt, dur int) (etaStart, etaDone int) {
+	if s == nil {
+		return 0, 0
+	}
+	useCompose := false
+	if reused && len(s.compose) > 0 {
+		if len(s.gpu) == 0 || s.compose[0] <= s.gpu[0] {
+			useCompose = true
+		}
+	}
+	if useCompose {
+		slotFree := heap.Pop(&s.compose).(int)
+		etaStart = maxInt(slotFree, readyAt)
+		etaDone = etaStart + dur
+		heap.Push(&s.compose, etaDone)
+		return etaStart, etaDone
+	}
+	if len(s.gpu) > 0 {
+		slotFree := heap.Pop(&s.gpu).(int)
+		etaStart = maxInt(slotFree, readyAt)
+		etaDone = etaStart + dur
+		heap.Push(&s.gpu, etaDone)
+		return etaStart, etaDone
+	}
+	if len(s.compose) > 0 {
+		slotFree := heap.Pop(&s.compose).(int)
+		etaStart = maxInt(slotFree, readyAt)
+		etaDone = etaStart + dur
+		heap.Push(&s.compose, etaDone)
+		return etaStart, etaDone
+	}
+	return 0, 0
+}
+
+func resolveWorkerPoolCounts(workers *WorkerRegistry, now time.Time, offlineAfter time.Duration, snap WorkerStatusSnapshot, workerOfflineConfirmed bool) (gpuSlots, composeSlots int) {
+	if workerOfflineConfirmed {
+		return 0, 0
+	}
+	if workers != nil && snap.ActiveWorkers > 0 {
+		for _, w := range workers.ListWorkers(now, offlineAfter) {
+			if !w.Online {
+				continue
+			}
+			if NormalizeWorkerCapability(w.Capability) == WorkerCapComposeOnly {
+				composeSlots++
+			} else {
+				gpuSlots++
+			}
+		}
+		if gpuSlots+composeSlots > 0 {
+			return gpuSlots, composeSlots
+		}
+	}
+	if snap.ActiveWorkers > 0 {
+		return snap.ActiveWorkers, 0
+	}
+	return 1, 0
+}
+
 // PopulateJobs 为列表中的活跃任务批量计算并填充 QueueInfo（终态任务保持 nil）。
 func (e *ETACalculator) PopulateJobs(list []*Job, workers *WorkerRegistry, offlineAfter time.Duration, readyRequireWorker bool) {
 	if e == nil || e.store == nil || len(list) == 0 {
@@ -295,14 +394,8 @@ func (e *ETACalculator) PopulateJobs(list []*Job, workers *WorkerRegistry, offli
 
 	workerOnline := snap.Online
 	workerOfflineConfirmed := snap.OfflineAlert || (readyRequireWorker && !snap.Online)
-	simWorkers := snap.ActiveWorkers
-	if simWorkers <= 0 {
-		if workerOfflineConfirmed {
-			simWorkers = 0
-		} else {
-			simWorkers = 1
-		}
-	}
+	gpuSlots, composeSlots := resolveWorkerPoolCounts(workers, now, offlineAfter, snap, workerOfflineConfirmed)
+	simWorkers := gpuSlots + composeSlots
 
 	var (
 		rendering []ActiveQueueJob
@@ -366,14 +459,17 @@ func (e *ETACalculator) PopulateJobs(list []*Job, workers *WorkerRegistry, offli
 	willHaveMaster := make(map[matchKey]bool)
 	infoByID := make(map[string]*QueueInfo, len(active))
 
-	// 1. 初始化多 Worker 最小堆（每个 slot 的剩余繁忙秒数）
-	var h intMinHeap
+	// 1. 初始化双池最小堆（GPU 池 + 纯合成 Compose 池）
+	var sched *dualPoolScheduler
 	if simWorkers > 0 {
-		h = make(intMinHeap, 0, maxInt(simWorkers, len(rendering)))
+		sched = newDualPoolScheduler(
+			gpuSlots, composeSlots, rendering,
+			func(r ActiveQueueJob) bool { return r.MasterReused || hasDiskMaster(r.MatchID, r.Steam32ID) },
+			func(r ActiveQueueJob, reused bool) int { return e.remainingRenderSec(r, reused, b, nowUnix) },
+		)
 		for _, r := range rendering {
 			reused := r.MasterReused || hasDiskMaster(r.MatchID, r.Steam32ID)
 			rem := e.remainingRenderSec(r, reused, b, nowUnix)
-			h = append(h, rem)
 			willHaveMaster[matchKey{r.MatchID, r.Steam32ID}] = true
 			infoByID[r.ID] = &QueueInfo{
 				AheadRendering: 0,
@@ -390,10 +486,6 @@ func (e *ETACalculator) PopulateJobs(list []*Job, workers *WorkerRegistry, offli
 				MayBePreempted: false,
 			}
 		}
-		for len(h) < simWorkers {
-			h = append(h, 0)
-		}
-		heap.Init(&h)
 	} else {
 		for _, r := range rendering {
 			reused := r.MasterReused || hasDiskMaster(r.MatchID, r.Steam32ID)
@@ -427,11 +519,8 @@ func (e *ETACalculator) PopulateJobs(list []*Job, workers *WorkerRegistry, offli
 
 		etaStart := 0
 		etaDone := 0
-		if simWorkers > 0 && len(h) > 0 {
-			slotFree := heap.Pop(&h).(int)
-			etaStart = maxInt(slotFree, remAnalyze)
-			etaDone = etaStart + estDur
-			heap.Push(&h, etaDone)
+		if sched != nil {
+			etaStart, etaDone = sched.schedule(reused, remAnalyze, estDur)
 		}
 
 		infoByID[wj.ID] = &QueueInfo{
@@ -534,7 +623,8 @@ func (e *ETACalculator) EstimateBeforeSubmit(
 	})
 
 	simulateForPriority := func(prio int) (aheadTotal int, etaStart int, etaDone int) {
-		if simWorkers <= 0 {
+		gpuSlots, composeSlots := resolveWorkerPoolCounts(workers, now, offlineAfter, snap, workerOfflineConfirmed)
+		if gpuSlots+composeSlots <= 0 {
 			ahead := len(rendering)
 			for _, wj := range waiting {
 				if wj.Priority >= prio {
@@ -547,16 +637,14 @@ func (e *ETACalculator) EstimateBeforeSubmit(
 			m, s int64
 		}
 		willHaveMaster := make(map[matchKey]bool)
-		h := make(intMinHeap, 0, maxInt(simWorkers, len(rendering)))
 		for _, r := range rendering {
-			reused := r.MasterReused || e.store.HasMasterTape(r.MatchID, r.Steam32ID)
-			h = append(h, e.remainingRenderSec(r, reused, b, nowUnix))
 			willHaveMaster[matchKey{r.MatchID, r.Steam32ID}] = true
 		}
-		for len(h) < simWorkers {
-			h = append(h, 0)
-		}
-		heap.Init(&h)
+		sched := newDualPoolScheduler(
+			gpuSlots, composeSlots, rendering,
+			func(r ActiveQueueJob) bool { return r.MasterReused || e.store.HasMasterTape(r.MatchID, r.Steam32ID) },
+			func(r ActiveQueueJob, reused bool) int { return e.remainingRenderSec(r, reused, b, nowUnix) },
+		)
 
 		ahead := len(rendering)
 		for _, wj := range waiting {
@@ -567,9 +655,8 @@ func (e *ETACalculator) EstimateBeforeSubmit(
 			mk := matchKey{wj.MatchID, wj.Steam32ID}
 			reused := e.store.HasMasterTape(wj.MatchID, wj.Steam32ID) || willHaveMaster[mk]
 			willHaveMaster[mk] = true
-			slotFree := heap.Pop(&h).(int)
 			estDur := e.estimateRenderSec(wj.TemplateID, reused, wj.ClipTotalSec, b)
-			heap.Push(&h, slotFree+estDur)
+			sched.schedule(reused, 0, estDur)
 		}
 
 		// 新任务本身的准备（分析）耗时：若已命中本地预览缓存则几乎为 0，否则用 avgAnalyzeSec
@@ -585,14 +672,11 @@ func (e *ETACalculator) EstimateBeforeSubmit(
 		firstStart := -1
 		lastDone := 0
 		for idx, tplID := range templateIDs {
-			slotFree := heap.Pop(&h).(int)
-			start := maxInt(slotFree, selfAnalyze)
+			estDur := e.estimateRenderSec(tplID, masterReady, 0, b)
+			start, done := sched.schedule(masterReady, selfAnalyze, estDur)
 			if idx == 0 {
 				firstStart = start
 			}
-			estDur := e.estimateRenderSec(tplID, masterReady, 0, b)
-			done := start + estDur
-			heap.Push(&h, done)
 			if done > lastDone {
 				lastDone = done
 			}

@@ -22,7 +22,7 @@ except ImportError:
 def _shipped_templates():
     root = templates.default_templates_dir()
     return (
-        templates.load_template("esports-clean-16x9", root),
+        templates.load_template("cinema-combat-16x9", root),
         templates.load_template("vertical-hype-9x16", root),
         root,
     )

@@ -1,200 +1,102 @@
 # DotaMoment
 
-DotaMoment `v0.1` 是一个自托管的 Dota 2 高光视频生成器：给定 `match_id` 与 `steam32_id`，
-它会自动拉取比赛回放、识别目标玩家的高光事件，在无头 Linux GPU 环境下驱动 Dota 2 回放并录制，
-再按声明式模板合成横屏 / 竖屏成片，最终在 Web 界面里预览与下载。
+DotaMoment 是一个面向 Dota 2 玩家与短视频创作者的高光视频生成平台：输入好友代码（Steam32）查最近战绩或指定 `match_id`，自动拉取 Valve `.dem` 回放、智能识别多类操作与团战高光，在无头 Linux GPU 环境下驱动 Dota 2 自动录制干净母带，按声明式爆款模板与节拍变速引擎合成横屏 / 竖屏成片，并提供 Web 工作台、微信小程序、封面/文案/剪映草稿交付套件及商业化计费闭环。
 
 ```text
-match_id + steam32_id + template_id
-        │
-        ▼
-  拉取 .dem 回放 ──▶ 解析并识别高光（三杀 / 四杀 / 暴走 / 抢盾）
-        │
-        ▼
-  渲染 worker：无头 Dota 2 回放 ──▶ 录干净母带 ──▶ 模板合成 ──▶ MP4
-        │
-        ▼
-  Web 界面预览 / 下载
+Steam32 查战绩 / match_id ──▶ 拉取 .dem 回放 ──▶ 高光引擎 + CameraDirector（可选预览选片）
+                                                       │
+                                                       ▼
+                     GPU 录制干净母带（持 GPU 锁）──▶ 释放锁 ──▶ CPU/FFmpeg 变速混剪 + 封面
+                                                       │
+                                                       ▼
+                       Web 工作台 / 微信小程序 / H5 分享页 / 剪映 Pro 草稿 / S3+CDN
 ```
 
-## 功能特性
+## 核心特性
 
-- **高光自动识别**：解析 Valve `.dem` 回放，按 Dota 原生 18 秒连杀窗口聚合，识别
-  `TRIPLE KILL` / `ULTRA KILL` / `RAMPAGE` 与 `AEGIS SNATCH`（Roshan 死亡后 20 秒内拾盾）；
-  每段事件首点前扩 10 s、末点后扩 5 s，重叠区间按优先级合并去重，只保留目标玩家的高光。
-- **无头 GPU 回放与录制**：sway headless + Xwayland 上以 X11 客户端运行 Dota 2，通过
-  VConsole2（TCP 29000）精确跳转 tick / 暂停 / 切镜头；视频走 `h264_vaapi` 硬件编码
-  （`wf-recorder`），音频走 PulseAudio null-sink + AAC，双进程并行采集后 `-c copy` 复用，
-  无重编码、无音画漂移。
-- **干净母带复用**：每局录完的原始片段原子落盘到 `data/clips/{match_id}_{steam32_id}/`
-  （`clip-*.mp4` + `timeline.json`），相同母带参数再次提交直接命中母带、跳过 Dota 2 录制秒级出片；
-  换模板直接按母带重新合成，改变 `HUD_MODE` / 尺寸 / 帧率 / 片段组成时自动重录。
-- **声明式模板引擎**：`templates/<id>/template.yaml` 定义画幅、布局（`fit` / `blur_pad`）、
-  片头/片尾文案、转场、角标、BGM；新增模板只需新增一个目录，无需改代码、无需重启服务。
-- **内置两套首发模板**：
-  - `esports-clean-16x9`（默认）：1920x1080@60，16:9 电竞简洁风，右上角角标；
-  - `vertical-hype-9x16`：1080x1920@60，模糊背景 + 清晰前景带的竖屏高燃风。
-- **Web 控制面**：内嵌单页界面 + REST API（提交/列表/详情/预览/下载/删除任务，模板实时扫描），
-  SQLite 持久化任务状态；`match_id + steam32_id + template_id` 三元组去重。
+- **高光引擎与自动镜头导演（`internal/analyzer`）**：
+  - 支持 17 类高光场景（五杀暴走、四杀、三杀、双杀、极限抢盾、肉山团灭、买活反杀、残血反杀、预判狙杀、完美团控、极限救人、以少打多、瞬间秒杀、连续收割、超神、团战、兜底单杀）及用户自定义/预览选片时间段；
+  - `CameraDirector` 自动按场景与距离/盲杀标签在 `hero_chase` 与 `player_view` 间决策视角。
+- **无头 GPU 录制 + 干净母带复用 + 能力分流（`renderer/`）**：
+  - sway headless + Xwayland + VConsole2 + `h264_vaapi` 硬件编码 + PulseAudio 无漂移音画采集；
+  - 干净母带原子落盘至 `data/clips/{match_id}_{steam32_id}/`，支持秒级复用换模板/换画质/换 BGM；
+  - GPU 锁仅包裹 Dota 2 冷录阶段，支持 `full` / `gpu_record` / `compose_only` Worker 能力分流、双池 ETA 与可选 S3 预签名母带跨节点同步。
+- **声明式爆款模板与节拍混剪（`templates/`）**：
+  - `cinema-combat-16x9`（默认）：16:9 电影级高燃战斗混剪（非线性变速 + 节拍踩点 + Bloom 辉光 + 宽银幕）；
+  - `combat-rush-9x16`：9:16 极速高能竖屏战斗剪辑；
+  - `phonk-montage-9x16`：9:16 Phonk 暗黑踩点混剪；
+  - `vertical-hype-9x16`：9:16 竖屏高燃风。
+- **全栈商业化与创作者套件**：
+  - React SPA（`frontend/`，内嵌至 Go 二进制 `web/dist/`）+ 原生 TypeScript 微信小程序（`miniprogram/`）；
+  - 邮箱优先 / 微信 OAuth / 小程序登录、原子积分账本与月卡/季卡订阅、微信支付 V3 + Sandbox、邀请返点、订阅消息推送、内容安全审核、转化漏斗与 Admin 管理台；
+  - 交互式先解析后选片、一键横竖屏批量双出、创作者预设、自动 Pillow 电竞封面、抖音/B站/微信三端文案、纯 Go 剪映 Pro 草稿包导出与月卡赛后自动监测。
+- **生产稳态与可观测性**：
+  - Worker Bearer Token 鉴权、分级 IP 限流、Lease Reaper 租约自愈、磁盘 TTL/LRU 清理、SQLite `VACUUM INTO` 在线热备（支持推送 S3）、Prometheus `/metrics` 与飞书/企微/通用 Webhook 告警。
 
-## 架构
-
-```text
-┌──────────┐   HTTP :8080    ┌──────────────────────────────────────┐
-│ Browser  │────────────────▶│ server (Go)                          │
-└──────────┘                 │ · 内嵌 Web UI（web/）                 │
-                             │ · 任务队列 + SQLite（internal/jobs）  │
-                             │ · OpenDota / Valve 回放下载（replay） │
-                             │ · .dem 解析与高光识别（analyzer）      │
-                             └───────▲───────────────────┬──────────┘
-                          claim / result                 │ /api/jobs/{id}/video
-                                     │                   ▼
-                     ┌───────────────┴────────────────────────────────┐
-                     │ renderer（Python worker，host 网络 + /dev/dri）│
-                     │ · 轮询任务 / 心跳 / 上传成片（worker.py）        │
-                     │ · 回放控制 + 双进程录制 + 母带缓存（recorder.py）│
-                     │ · VConsole2 客户端（vconsole.py）               │
-                     │ · 声明式模板校验与合成（templates/compositor）  │
-                     └────────────────────────────────────────────────┘
-```
+## 目录结构
 
 | 路径 | 职责 |
 | --- | --- |
-| `cmd/server/`、`internal/jobs/` | Go 控制面：HTTP API、任务状态机、SQLite 存储、模板扫描、内嵌 Web UI |
-| `internal/replay/` | OpenDota 元数据查询 + Valve 回放 CDN 下载与解压（输出 `.dem`） |
-| `internal/analyzer/` | `.dem` 解析与高光识别（`highlights.json` 契约） |
-| `web/` | 单页 Web 界面（Go `embed`） |
-| `renderer/` | Python 渲染 worker：`worker.py` / `recorder.py` / `vconsole.py` / `templates.py` / `compositor.py` |
-| `docker/` | `Dockerfile.server`、`Dockerfile.renderer` 与渲染容器内脚本（`docker/renderer/`） |
-| `templates/` | 声明式模板包（`templates/<id>/template.yaml`） |
+| `cmd/server/`、`internal/jobs/` | Go 控制面：HTTP API、能力分流队列、多池 ETA、Lease Reaper、在线热备与磁盘清理 |
+| `internal/analyzer/`、`internal/replay/` | `.dem` 解析、17 类高光识别与 `CameraDirector`；OpenDota 抗限流查询与 Valve 回放下载 |
+| `internal/auth/`、`internal/billing/`、`internal/payment/` | 账号认证与生命周期、服务端权益与原子积分账本、微信支付 V3 / Sandbox |
+| `internal/creator/`、`internal/watcher/`、`internal/notify/`、`internal/analytics/` | 预设/文案/剪映草稿、赛后监测、微信订阅推送与内容审核、转化漏斗 |
+| `internal/storage/`、`internal/obs/` | Local + 零依赖 SigV4 S3 存储（含母带预签名）、结构化日志、Webhook 告警与 Prometheus 指标 |
+| `frontend/`、`web/`、`miniprogram/` | React + Vite Web 应用（内嵌产物 `web/dist/`）与原生 TypeScript 微信小程序 |
+| `renderer/`、`templates/` | Python 渲染 Worker、VConsole2 录制器、声明式模板与节拍混剪引擎 |
+| `docker/`、`scripts/` | Dockerfiles、生产 Caddyfile、Dota 2 金丝雀更新与数据库恢复脚本 |
 
-## 环境要求
-
-- Linux x86_64 宿主机，Docker Engine + Docker Compose v2（`docker compose`）。
-- GPU 与 `/dev/dri`：需要 Vulkan 与 VAAPI H.264 硬件编码能力（AMD RADV / `radeonsi` 已实测；
-  任意暴露 `VAProfileH264.*EncSlice` 的 VAAPI 驱动均可）。renderer 容器使用 host 网络，
-  需要宿主 `video` / `render` 组的 GID（默认 44 / 109，可用 `getent group video render` 确认）。
-- 磁盘：完整 Dota 2 Linux 客户端约 88 GiB，加上回放、母带与成片，建议预留 100 GiB 以上。
-- Steam 账号：下载 Dota 2 客户端需要拥有 Dota 2 的 Steam 账号（`fetch-dota2.sh` 交互输入密码 /
-  Steam Guard）。
-- 网络：构建期需要访问 Docker 镜像源、`proxy.golang.org`、Debian apt 源；运行期需要访问
-  OpenDota API 与 Valve 回放 CDN。网络受限时在 `.env` 里配置 `HTTP_PROXY` / `HTTPS_PROXY`
-  以及可选的镜像源覆盖项。
-
-## Quick Start
+## Quick Start（本地零配置）
 
 ```bash
-# 1. 获取代码并生成环境文件
-git clone <your-repo-url> dotamoment
-cd dotamoment
+# 1. 生成环境文件并填写宿主 GPU video / render 组 GID
 cp .env.example .env
-getent group video render   # 把输出的 gid 填进 .env 的 VIDEO_GID / RENDER_GID
+getent group video render
 
 # 2. 构建镜像
 docker compose build
 
-# 3. 下载 Dota 2 客户端（需要拥有 Dota 2 的 Steam 账号，交互输入密码 / Steam Guard）
+# 3. 下载 Dota 2 Linux 客户端（需要拥有 Dota 2 的 Steam 账号）
 docker run --rm -it --network host \
   -v "$PWD/data/dota2:/data/dota2" \
   -e STEAM_USER=<your-steam-login> \
   dotamoment/renderer:0.1 fetch-dota2.sh
 
-# 4. 启动服务（控制面 + 渲染 worker）
+# 4. 启动控制面与渲染 Worker
 docker compose up -d --build
 
-# 5. 打开 Web 界面，提交 match_id + steam32_id 并选择模板
-#    http://127.0.0.1:8080/
+# 5. 访问 http://127.0.0.1:8080/
 ```
 
-说明：
-
-- 如果第 3 步访问 Valve CDN 需要代理，追加
-  `-e HTTP_PROXY=<proxy> -e HTTPS_PROXY=<proxy>`；`fetch-dota2.sh` 只在环境变量非空时才透传代理。
-- 第 3 步匿名登录下载的客户端不完整（缺 `gameinfo.gi`），必须用真实账号。
-- 8080 被占用时在 `.env` 里改 `DOTAMOMENT_PORT`，然后重新 `docker compose up -d`。
-- 镜像标签默认 `dotamoment/server:0.1` / `dotamoment/renderer:0.1`，可用 `DOTAMOMENT_VERSION` 覆盖。
-- 渲染链路自检（可选）：
+生产部署（自动 HTTPS + 鉴权 + 在线热备 + 可选纯 CPU 合成并发节点）：
 
 ```bash
-docker compose exec renderer verify-stage-a.sh
-docker compose exec renderer verify-stage-b.sh -m /data/replays/<file>.dem
+docker compose -f docker-compose.yml -f docker-compose.prod.yml --profile multi-worker up -d
 ```
-
-## 声明式模板扩展
-
-新增模板只需在 `templates/` 下放一个目录，无需改代码、无需重启：
-
-```yaml
-# templates/my-recap-9x16/template.yaml
-id: my-recap-9x16              # 必须与目录名一致
-name: "我的集锦 (9:16)"
-aspect: "9:16"                 # 16:9 或 9:16，须与 width:height 一致
-width: 1080
-height: 1920
-fps: 60
-is_default: false
-
-layout:
-  mode: blur_pad               # fit | blur_pad
-  crop_width_ratio: 0.70
-  blur_sigma: 20
-  fg_y_ratio: 0.45
-
-intro:
-  enabled: true
-  duration_sec: 2.5
-  title_template: "高光时刻"
-  subtitle_template: "{hero_name} · MATCH {match_id}"
-
-outro:
-  enabled: true
-  duration_sec: 2.0
-  title_template: "本局战绩"
-  subtitle_template: "{clip_count} 段高光 · MATCH {match_id}"
-
-transition:
-  type: fade
-  duration_sec: 0.5
-
-badge:
-  enabled: true
-  position: bottom_center
-  margin_x: 0
-  margin_y: 120
-  accent_color: "#ff3b5c"
-
-audio:
-  bgm_file: ""                 # 相对模板目录的路径，留空 = 不混 BGM
-  bgm_volume: 0.25
-  duck_game_volume: 1.0
-```
-
-保存后下一次 `GET /api/templates` 即会出现该模板，提交任务时传 `template_id: my-recap-9x16` 即可。
-完整 schema、占位符与合成管线见 [`docs/templates.md`](docs/templates.md)。
 
 ## 文档索引
 
 | 文档 | 内容 |
 | --- | --- |
-| [`docs/product-strategy.md`](docs/product-strategy.md) | 产品化演进战略目标、现状断层诊断、五阶段开发计划（`v0.3-alpha → v1.0`）与风险预案 |
-| [`docs/phase1-spec.md`](docs/phase1-spec.md) | Phase 1（`v0.3-alpha`）公测安全底座与单机生产稳态细化技术方案与验收标准 |
-| [`docs/phase2-spec.md`](docs/phase2-spec.md) | Phase 2（`v0.3-beta`）账号体系、积分/月卡变现闭环与 React 前端重构细化技术方案与验收标准 |
-| [`docs/phase3-spec.md`](docs/phase3-spec.md) | Phase 3（`v0.3 GA`）原生微信小程序裂变入口、微信订阅消息推送、内容安全与转化漏斗埋点细化技术方案与验收标准 |
-| [`docs/phase4-spec.md`](docs/phase4-spec.md) | Phase 4（`v0.4`）创作者效率套件与高光智能（预览选片、横竖屏双出与预设、封面/文案/剪映草稿、新检测器与月卡赛后自动监测）技术方案与验收标准 |
-| [`docs/roadmap.md`](docs/roadmap.md) | 商业化战略定稿、双客群定价框架与 `v0.2 → v0.4` 产品演进路线图 |
-| [`docs/viral-templates-research.md`](docs/viral-templates-research.md) | Dota 2 爆款视频拆解、开源工具调研与爆款模板复刻方案 |
-| [`docs/templates.md`](docs/templates.md) | 声明式模板包 schema、校验规则、文本占位符、合成管线与扩展示例 |
-| [`docs/renderer-env.md`](docs/renderer-env.md) | 渲染镜像内容、运行参数、无头显示栈、VAAPI 录制约束、阶段 A/B 验收记录 |
-| [`docs/renderer-worker.md`](docs/renderer-worker.md) | worker 生命周期、VConsole2 协议、`HUD_MODE` 画面形态、干净母带持久化与复用 |
-| [`.env.example`](.env.example) | 端口、GPU GID、VAAPI 驱动、代理与镜像源覆盖项模板 |
+| [`docs/product-strategy.md`](docs/product-strategy.md) | 产品化演进战略目标与五阶段路线图 |
+| [`docs/phase1-spec.md`](docs/phase1-spec.md) – [`docs/phase4-spec.md`](docs/phase4-spec.md) | Phase 1–4 冻结技术规格书与验收标准 |
+| [`docs/phase5-spec.md`](docs/phase5-spec.md) | Stage C（`v0.5-infra`）单机吞吐、在线热备、Prometheus 指标、S3 母带同步与重构规格书 |
+| [`docs/templates.md`](docs/templates.md) | 声明式模板包 schema 与扩展说明 |
+| [`docs/renderer-env.md`](docs/renderer-env.md) / [`docs/renderer-worker.md`](docs/renderer-worker.md) | 渲染环境、VConsole2 协议与干净母带复用规范 |
+| [`.env.example`](.env.example) | 全量环境变量配置模板 |
 
 ## 开发与测试
 
 ```bash
-# Go：静态检查 + 竞态检测单测
-go vet ./... && go test -race ./...
+# Go：静态检查 + 竞态检测单测 + 纯静态构建
+go vet ./... && go test -race ./... && CGO_ENABLED=0 go build ./cmd/server
 
-# Python 渲染侧单测（在 renderer 镜像内跑，含真实 FFmpeg 合成）
-docker run --rm -v "$PWD/renderer:/src:ro" -w /src -e PYTHONPATH=/src \
+# Python 渲染侧单测（在 renderer 镜像内跑，含真实 Pillow & FFmpeg）
+docker run --rm -v "$PWD/renderer:/src:ro" -v "$PWD/templates:/templates:ro" \
+  -w /src -e PYTHONPATH=/src -e TEMPLATES_DIR=/templates \
   dotamoment/renderer:0.1 python3 -m unittest discover -s /src/tests -v
+
+# React Web 与微信小程序
+(cd frontend && npm run typecheck && npm test && npm run build)
+(cd miniprogram && npm run typecheck && npm test)
 ```

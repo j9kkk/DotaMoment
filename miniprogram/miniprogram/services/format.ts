@@ -12,9 +12,9 @@ const STEAM64_OFFSET = 76561197960265728n;
 const MAX_STEAM32 = 4294967295;
 
 export const FALLBACK_TEMPLATE: Template = {
-  id: 'esports-clean-16x9',
-  name: '电竞简洁风 (16:9)',
-  description: '16:9 横屏电竞简洁风',
+  id: 'cinema-combat-16x9',
+  name: '电影级战斗混剪 (16:9)',
+  description: '16:9 电影级高燃战斗混剪',
   aspect: '16:9',
   width: 1920,
   height: 1080,

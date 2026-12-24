@@ -181,6 +181,42 @@ func main() {
 
 	rateCfg := jobs.RateLimitConfigFromEnv()
 	rateLimiter := jobs.NewRateLimiter(rateCfg)
+	metricsReg := obs.NewMetrics()
+	rateLimiter.Metrics = metricsReg
+	metricsReg.SetOpenDota429Callback(func(consec int64, endpoint string) {
+		if consec >= 3 && alerter != nil {
+			alerter.Notify(
+				context.Background(),
+				"opendota_rate_limited",
+				"warn",
+				"OpenDota 连续 429 限流告警",
+				fmt.Sprintf("OpenDota %s 接口已连续触发 %d 次 429 限流，请检查 OPENDOTA_API_KEY 或缓存配置", endpoint, consec),
+				map[string]any{"consecutive_429": consec, "endpoint": endpoint},
+			)
+		}
+	})
+	odClient.OnHTTPStatus = metricsReg.RecordOpenDotaRequest
+
+	backupCfg := jobs.BackupConfigFromEnv()
+	dbBackuper := jobs.NewDBBackuper(store, backupCfg, storageProvider, logger)
+	dbBackuper.SetResultCallback(func(res jobs.BackupResult, err error) {
+		if err != nil {
+			metricsReg.RecordBackupResult(false, 0)
+			if alerter != nil {
+				alerter.Notify(
+					context.Background(),
+					"sqlite_backup_failed",
+					"error",
+					"SQLite 在线热备失败告警",
+					fmt.Sprintf("数据库在线热备失败: %v", err),
+					map[string]any{"error": err.Error()},
+				)
+			}
+			return
+		}
+		metricsReg.RecordBackupResult(true, res.CompletedAt.Unix())
+	})
+
 	workers := jobs.NewWorkerRegistry()
 	workerOfflineAfter := jobs.WorkerOfflineWindowFromEnv()
 	readyRequireWorker := envBool("READY_REQUIRE_WORKER", false)
@@ -203,6 +239,12 @@ func main() {
 	srv.PublicBaseURL = strings.TrimSpace(os.Getenv("PUBLIC_BASE_URL"))
 	srv.Alerter = alerter
 	srv.Logger = logger
+	srv.Metrics = metricsReg
+	srv.MetricsToken = jobs.MetricsTokenFromEnv()
+	srv.Backuper = dbBackuper
+	srv.AdminDevOpen = adminDevOpen
+	srv.MasterSyncEnabled = jobs.MasterSyncEnabledFromEnv()
+	srv.ClipsTTLDays = cleanupCfg.ClipsTTLDays()
 	srv.PreviewCacheTTL = jobs.PreviewCacheTTLFromEnv()
 	srv.PreviewTimeout = jobs.PreviewTimeoutFromEnv()
 
@@ -440,6 +482,9 @@ func main() {
 	// 启动后台单机防爆盘 TTL/LRU 清理器，随 ctx 取消优雅退出。
 	cleaner := jobs.NewCleaner(store, cleanupCfg)
 	cleaner.SetSkipMarkMediaExpired(storageProvider.Name() == storage.BackendS3)
+	cleaner.SetMasterTapePruneCallback(func(tape jobs.MasterTape) {
+		jobs.DeleteMasterTapeS3Objects(storageProvider, tape)
+	})
 	cleaner.SetLowDiskCallback(func(freeBytes, minFreeBytes uint64) {
 		freeGiB := float64(freeBytes) / float64(1<<30)
 		minGiB := float64(minFreeBytes) / float64(1<<30)
@@ -568,6 +613,17 @@ func main() {
 		defer bgWG.Done()
 		analyticsStore.StartPruner(ctx, logger)
 	}()
+
+	// Phase 5 (Stage C): 若配置 BACKUP_INTERVAL_HOURS > 0，启动 SQLite 在线热备后台协程。
+	if backupCfg.Interval > 0 {
+		dbBackuper.Start(ctx)
+		logger.Info("sqlite online backuper started",
+			"interval", backupCfg.Interval.String(),
+			"keep_days", backupCfg.KeepDays,
+			"max_files", backupCfg.MaxFiles,
+			"upload_s3", backupCfg.UploadS3,
+		)
+	}
 
 	httpSrv := &http.Server{
 		Addr:              listenAddr,
@@ -843,6 +899,7 @@ func (a *adminBackendAdapter) Overview(ctx context.Context) (*payment.AdminOverv
 		for _, w := range a.workers.ListWorkers(now, a.workerOfflineAfter) {
 			workerItems = append(workerItems, payment.AdminWorkerItem{
 				WorkerID:    w.WorkerID,
+				Capability:  w.Capability,
 				Online:      w.Online,
 				FirstSeenAt: w.FirstSeenAt,
 				LastSeenAt:  w.LastSeenAt,

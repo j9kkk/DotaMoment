@@ -564,3 +564,39 @@ func TestS3ProviderErrorHandlingAndValidation(t *testing.T) {
 		}
 	}
 }
+
+func TestS3Provider_PresignPutAndGet(t *testing.T) {
+	p, err := NewS3(S3Config{
+		Endpoint:        "https://s3.example.com",
+		Region:          "ap-shanghai",
+		Bucket:          "dotamoment",
+		AccessKeyID:     "AKIA_TEST",
+		SecretAccessKey: "SECRET_TEST",
+		KeyPrefix:       "prod",
+		PublicBaseURL:   "https://cdn.example.com",
+	})
+	if err != nil {
+		t.Fatalf("NewS3: %v", err)
+	}
+	p.now = func() time.Time { return time.Date(2026, 12, 24, 8, 0, 0, 0, time.UTC) }
+
+	putURL, err := p.PresignPut("masters/123_456/abcd/clip-01.mp4", "video/mp4", 15*time.Minute)
+	if err != nil {
+		t.Fatalf("PresignPut: %v", err)
+	}
+	getURL, err := p.PresignGet("masters/123_456/abcd/clip-01.mp4", 15*time.Minute)
+	if err != nil {
+		t.Fatalf("PresignGet: %v", err)
+	}
+	if putURL == getURL {
+		t.Fatalf("expected distinct signatures for PUT vs GET presigned URLs")
+	}
+	for name, u := range map[string]string{"put": putURL, "get": getURL} {
+		if !strings.Contains(u, "X-Amz-Signature=") || !strings.Contains(u, "X-Amz-Expires=900") {
+			t.Errorf("%s presigned URL missing SigV4 params: %s", name, u)
+		}
+		if strings.Contains(u, "cdn.example.com") {
+			t.Errorf("%s presigned URL should target private S3 endpoint, not public CDN: %s", name, u)
+		}
+	}
+}

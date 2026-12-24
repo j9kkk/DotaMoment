@@ -42,7 +42,10 @@ type S3Provider struct {
 	now             func() time.Time
 }
 
-var _ Provider = (*S3Provider)(nil)
+var (
+	_ Provider        = (*S3Provider)(nil)
+	_ MasterPresigner = (*S3Provider)(nil)
+)
 
 // NewS3 校验配置并构造 S3Provider。
 func NewS3(cfg S3Config) (*S3Provider, error) {
@@ -208,7 +211,28 @@ func (p *S3Provider) PublicURL(key string, ttl time.Duration) (string, error) {
 	if p.publicBaseURL != "" {
 		return p.publicBaseURL + "/" + encodeURIPath(fullKey), nil
 	}
+	return p.presignMethodURL(http.MethodGet, fullKey, ttl)
+}
 
+// PresignGet 始终签发 AWS SigV4 GET 预签名 URL（忽略 PublicBaseURL，供内部 Worker 私有拉取母带）。
+func (p *S3Provider) PresignGet(key string, ttl time.Duration) (string, error) {
+	fullKey, err := p.fullKey(key)
+	if err != nil {
+		return "", err
+	}
+	return p.presignMethodURL(http.MethodGet, fullKey, ttl)
+}
+
+// PresignPut 签发 AWS SigV4 PUT 预签名 URL（仅签 host，兼容任意 Content-Type 直传）。
+func (p *S3Provider) PresignPut(key, _ string, ttl time.Duration) (string, error) {
+	fullKey, err := p.fullKey(key)
+	if err != nil {
+		return "", err
+	}
+	return p.presignMethodURL(http.MethodPut, fullKey, ttl)
+}
+
+func (p *S3Provider) presignMethodURL(method, fullKey string, ttl time.Duration) (string, error) {
 	if ttl <= 0 {
 		ttl = p.presignTTL
 	}
@@ -238,7 +262,7 @@ func (p *S3Provider) PublicURL(key string, ttl time.Duration) (string, error) {
 	canonicalQuery := buildCanonicalQuery(params)
 	canonicalHeaders := "host:" + host + "\n"
 	canonicalReq := strings.Join([]string{
-		http.MethodGet,
+		method,
 		canonicalURI,
 		canonicalQuery,
 		canonicalHeaders,

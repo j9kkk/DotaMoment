@@ -123,6 +123,18 @@ type Server struct {
 	PreviewTimeout time.Duration
 	// ETA 负责实时排队位置与等待时间预估。
 	ETA *ETACalculator
+	// Metrics 收集 Prometheus 指标与内存统计快照（零值安全，nil 时按需初始化）。
+	Metrics *obs.Metrics
+	// MetricsToken 可选保护 GET /metrics 的 Bearer Token。
+	MetricsToken string
+	// Backuper 负责 SQLite 在线热备（供定时任务与 Admin 手动触发使用）。
+	Backuper *DBBackuper
+	// AdminDevOpen 允许在本地开发模式放开管理员接口。
+	AdminDevOpen bool
+	// MasterSyncEnabled 控制是否开启跨节点 S3 母带预签名同步（需 STORAGE_BACKEND=s3）。
+	MasterSyncEnabled bool
+	// ClipsTTLDays 控制远端母带索引 master_tapes 的过期天数（默认 7）。
+	ClipsTTLDays int
 	// previewMu 与 previewFlights 实现 per-(match_id, steam32_id) singleflight 并发合并。
 	previewMu      sync.Mutex
 	previewFlights map[[2]int64]*previewCall
@@ -291,9 +303,21 @@ func (s *Server) touchWorker(workerID string) {
 	}
 }
 
+func (s *Server) touchWorkerWithCapability(workerID, capability string) {
+	if s.Workers != nil {
+		s.Workers.TouchWithCapability(workerID, capability, time.Now())
+	}
+}
+
 func (s *Server) recordWorkerClaim(workerID string) {
 	if s.Workers != nil {
 		s.Workers.RecordClaim(workerID, time.Now())
+	}
+}
+
+func (s *Server) recordWorkerClaimWithCapability(workerID, capability string) {
+	if s.Workers != nil {
+		s.Workers.RecordClaimWithCapability(workerID, capability, time.Now())
 	}
 }
 
@@ -485,6 +509,9 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /share/{id}", s.handleShare)
 	mux.HandleFunc("GET /healthz", s.handleHealthz)
 	mux.HandleFunc("GET /readyz", s.handleReadyz)
+	mux.HandleFunc("GET /metrics", s.handleMetrics)
+	mux.HandleFunc("GET /api/admin/metrics/summary", s.handleAdminMetricsSummary)
+	mux.HandleFunc("POST /api/admin/backup", s.handleAdminBackupNow)
 	mux.HandleFunc("GET /api/queue/status", s.handleQueueStatus)
 	mux.HandleFunc("GET /api/templates", s.handleListTemplates)
 	mux.HandleFunc("GET /api/templates/{id}/sample", s.handleTemplateSample)
@@ -510,6 +537,10 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("GET /api/worker/jobs/{id}/replay", workerAuth(http.HandlerFunc(s.handleWorkerReplay)))
 	mux.Handle("POST /api/worker/jobs/{id}/heartbeat", workerAuth(http.HandlerFunc(s.handleHeartbeat)))
 	mux.Handle("POST /api/worker/jobs/{id}/result", workerAuth(http.HandlerFunc(s.handleResult)))
+	mux.Handle("POST /api/worker/jobs/{id}/release", workerAuth(http.HandlerFunc(s.handleReleaseJob)))
+	mux.Handle("POST /api/worker/masters/presign-upload", workerAuth(http.HandlerFunc(s.handleMasterPresignUpload)))
+	mux.Handle("POST /api/worker/masters/commit", workerAuth(http.HandlerFunc(s.handleMasterCommit)))
+	mux.Handle("GET /api/worker/masters/{match_id}/{steam32_id}/presign-download", workerAuth(http.HandlerFunc(s.handleMasterPresignDownload)))
 
 	if s.AuthHandlers != nil {
 		s.AuthHandlers.Register(mux)
@@ -558,7 +589,7 @@ func (s *Server) Handler() http.Handler {
 		authed := s.AuthMiddleware.Wrap(inner)
 		h = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			p := r.URL.Path
-			if p == "/healthz" || p == "/readyz" ||
+			if p == "/healthz" || p == "/readyz" || p == "/metrics" ||
 				strings.HasPrefix(p, "/assets/") ||
 				strings.HasPrefix(p, "/api/worker/") ||
 				p == "/api/billing/webhooks/wechat" {
@@ -568,7 +599,7 @@ func (s *Server) Handler() http.Handler {
 			authed.ServeHTTP(w, r)
 		})
 	}
-	return RequestLogMiddleware(s.Logger)(h)
+	return RequestLogAndMetricsMiddleware(s.Logger, s.Metrics)(h)
 }
 
 func (s *Server) handleHealthz(w http.ResponseWriter, r *http.Request) {
@@ -1672,9 +1703,30 @@ func (s *Server) handleCover(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleClaim(w http.ResponseWriter, r *http.Request) {
 	workerID := WorkerIDFromRequest(r)
-	s.touchWorker(workerID)
+	capability := WorkerCapabilityFromRequest(r)
+	acceptReuse := WorkerAcceptReuseFromRequest(r)
+	s.touchWorkerWithCapability(workerID, capability)
 
-	job, err := s.Store.ClaimNextWithWorkerID(workerID)
+	hasComposeWorkers := false
+	if s.Workers != nil {
+		byCap := s.countOnlineWorkersByCapability()
+		hasComposeWorkers = byCap[WorkerCapComposeOnly] > 0
+	}
+
+	checkRemote := s.masterPresigner() != nil
+	matcher := func(j *Job, remoteHashes map[string]string) bool {
+		if s.Store.MatchesLocalMasterTape(j) {
+			return true
+		}
+		if checkRemote && len(remoteHashes) > 0 {
+			if sig := ClipsSignature(j.Highlights); sig != "" && remoteHashes[masterTapeKey(j.MatchID, j.Steam32ID)] == sig {
+				return true
+			}
+		}
+		return false
+	}
+
+	job, err := s.Store.ClaimNextWithCapability(workerID, capability, acceptReuse, hasComposeWorkers, checkRemote, matcher)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, "领取任务失败: "+err.Error())
 		return
@@ -1683,17 +1735,27 @@ func (s *Server) handleClaim(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
-	s.recordWorkerClaim(workerID)
-	writeJSON(w, http.StatusOK, map[string]any{
-		"job_id":              job.ID,
-		"match_id":            job.MatchID,
-		"steam32_id":          job.Steam32ID,
-		"template_id":         job.TemplateID,
-		"highlights":          job.Highlights,
-		"replay_download_url": fmt.Sprintf("/api/worker/jobs/%s/replay", job.ID),
-		"replay_local_path":   s.Store.DemPath(job.MatchID),
-		"render_options":      job.WorkerRenderOptions(),
-	})
+	matchedLocal, matchedRemote := s.matchJobMasterTape(job)
+	s.recordWorkerClaimWithCapability(workerID, capability)
+
+	resp := map[string]any{
+		"job_id":                job.ID,
+		"match_id":              job.MatchID,
+		"steam32_id":            job.Steam32ID,
+		"template_id":           job.TemplateID,
+		"highlights":            job.Highlights,
+		"replay_download_url":   fmt.Sprintf("/api/worker/jobs/%s/replay", job.ID),
+		"replay_local_path":     s.Store.DemPath(job.MatchID),
+		"render_options":        job.WorkerRenderOptions(),
+		"master_expected_reuse": matchedLocal || matchedRemote != nil,
+	}
+	if matchedRemote != nil {
+		resp["remote_master"] = map[string]any{
+			"available":  true,
+			"clips_hash": matchedRemote.ClipsHash,
+		}
+	}
+	writeJSON(w, http.StatusOK, resp)
 }
 
 func (s *Server) handleWorkerReplay(w http.ResponseWriter, r *http.Request) {
@@ -2504,7 +2566,7 @@ func (s *Server) OnJobTerminalFailed(jobID string) {
 // 1. 非阻塞派发微信订阅消息推送（done / failed）；
 // 2. 在 status == done 时写入服务端权威 job_done 漏斗事件（继承 job_submit 来源）。
 func (s *Server) emitJobTerminal(jobID, status, errMsg string) {
-	if s == nil || (s.NotifyDispatcher == nil && s.AnalyticsStore == nil) {
+	if s == nil || (s.NotifyDispatcher == nil && s.AnalyticsStore == nil && s.Metrics == nil) {
 		return
 	}
 	var job *Job
@@ -2513,6 +2575,43 @@ func (s *Server) emitJobTerminal(jobID, status, errMsg string) {
 			job = j
 		} else {
 			s.logger().Warn("emitJobTerminal load job failed", "job_id", jobID, "status", status, "error", err)
+		}
+	}
+
+	if s.Metrics != nil {
+		tplID := ""
+		reused := false
+		reason := strings.TrimSpace(errMsg)
+		if job != nil {
+			tplID = job.TemplateID
+			reused = job.MasterReused
+			if reason == "" {
+				reason = strings.TrimSpace(job.Error)
+			}
+			if status == StatusDone {
+				if job.ReadyAt != nil && !job.CreatedAt.IsZero() && job.ReadyAt.After(job.CreatedAt) {
+					s.Metrics.ObserveStageDuration("analyze", job.ReadyAt.Sub(job.CreatedAt).Seconds())
+				}
+				if job.RenderStartedAt != nil && job.ReadyAt != nil && job.RenderStartedAt.After(*job.ReadyAt) {
+					s.Metrics.ObserveStageDuration("queue_wait", job.RenderStartedAt.Sub(*job.ReadyAt).Seconds())
+				}
+				if job.FinishedAt != nil && job.RenderStartedAt != nil && job.FinishedAt.After(*job.RenderStartedAt) {
+					stage := "render_cold"
+					if reused {
+						stage = "render_reuse"
+					}
+					s.Metrics.ObserveStageDuration(stage, job.FinishedAt.Sub(*job.RenderStartedAt).Seconds())
+				}
+				if reused {
+					s.Metrics.IncMasterTapeEvent("hit")
+				} else {
+					s.Metrics.IncMasterTapeEvent("miss")
+				}
+			}
+		}
+		s.Metrics.IncJobFinished(status, tplID, reused)
+		if status == StatusFailed {
+			s.Metrics.IncJobFailure(reason)
 		}
 	}
 

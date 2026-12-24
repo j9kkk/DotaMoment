@@ -476,7 +476,7 @@ func TestPhase2E2E_GuestQuotaAndDedupe(t *testing.T) {
 		{"no watermark", map[string]any{"match_id": 1001, "steam32_id": 10, "watermark": false}},
 		{"custom tag", map[string]any{"match_id": 1001, "steam32_id": 10, "custom_tag": "主播"}},
 		{"custom clips", map[string]any{"match_id": 1001, "steam32_id": 10, "custom_clips": []map[string]any{{"start_sec": 10, "end_sec": 20}}}},
-		{"premium template", map[string]any{"match_id": 1001, "steam32_id": 10, "template_id": "douyin-headline-9x16"}},
+		{"premium template", map[string]any{"match_id": 1001, "steam32_id": 10, "template_id": "combat-rush-9x16"}},
 	} {
 		r, body := doClientJSON(t, guest, env.ts.URL, http.MethodPost, "/api/jobs", tc.req)
 		if r.StatusCode != http.StatusForbidden || body["code"] != billing.DenialFeatureRequiresLogin {

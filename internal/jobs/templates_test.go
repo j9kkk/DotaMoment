@@ -129,8 +129,8 @@ fps: 30
 	if !loaded {
 		t.Fatal("应加载到有效模板")
 	}
-	if def != DefaultTemplateID {
-		t.Fatalf("默认模板应为 %s，实际 %s", DefaultTemplateID, def)
+	if def != "esports-clean-16x9" {
+		t.Fatalf("默认模板应为 esports-clean-16x9，实际 %s", def)
 	}
 	if len(list) != 3 {
 		t.Fatalf("应加载 3 个有效模板，实际 %d: %+v", len(list), list)
@@ -161,7 +161,7 @@ func TestGetTemplatesAPI(t *testing.T) {
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("GET /api/templates 应 200，实际 %d", resp.StatusCode)
 	}
-	if body["default_template_id"] != DefaultTemplateID {
+	if body["default_template_id"] != "esports-clean-16x9" {
 		t.Fatalf("default_template_id 不符: %v", body["default_template_id"])
 	}
 	list, _ := body["templates"].([]any)
@@ -222,14 +222,14 @@ func TestCreateJobTemplateValidationAndDefault(t *testing.T) {
 		t.Fatalf("缺省模板创建应 200，实际 %d: %v", resp2.StatusCode, body2)
 	}
 	id, _ := body2["job_id"].(string)
-	if id == "" || body2["template_id"] != DefaultTemplateID {
+	if id == "" || body2["template_id"] != "esports-clean-16x9" {
 		t.Fatalf("返回体应带默认 template_id: %v", body2)
 	}
 	job, err := store.Get(id)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if job.TemplateID != DefaultTemplateID {
+	if job.TemplateID != "esports-clean-16x9" {
 		t.Fatalf("缺省应落默认模板，实际 %q", job.TemplateID)
 	}
 

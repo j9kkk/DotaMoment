@@ -60,7 +60,7 @@ const (
 	defaultSignupBonusCredits     = 20
 	defaultReferralInviterCredits = 20
 	defaultReferralInviteeCredits = 10
-	defaultPremiumTemplates       = "douyin-headline-9x16"
+	defaultPremiumTemplates       = "combat-rush-9x16,phonk-montage-9x16"
 
 	subRollingCycle = 30 * 24 * time.Hour
 )
@@ -169,8 +169,18 @@ func DefaultPricingConfig() PricingConfig {
 		SignupBonusCredits:     defaultSignupBonusCredits,
 		ReferralInviterCredits: defaultReferralInviterCredits,
 		ReferralInviteeCredits: defaultReferralInviteeCredits,
-		PremiumTemplateIDs:     []string{defaultPremiumTemplates},
+		PremiumTemplateIDs:     parseCSVTemplates(defaultPremiumTemplates),
 	}
+}
+
+func parseCSVTemplates(raw string) []string {
+	var out []string
+	for _, part := range strings.Split(raw, ",") {
+		if s := strings.TrimSpace(part); s != "" {
+			out = append(out, s)
+		}
+	}
+	return out
 }
 
 // PricingConfigFromEnv 从环境变量加载定价配置（缺失时回落安全默认值）。

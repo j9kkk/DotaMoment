@@ -1,0 +1,92 @@
+# Single Source of Truth for Clip KeyEvent types (analyzer / renderer / frontend).
+
+key_event_types:
+  - id: kill
+    verb_cn: "击杀"
+    default_role: climax
+    default_weight: 5.0
+
+  - id: assist
+    verb_cn: "助攻"
+    default_role: aftermath
+    default_weight: 2.0
+
+  - id: low_hp
+    verb_cn: "残血"
+    default_role: setup
+    default_weight: 3.0
+
+  - id: ally_low_hp
+    verb_cn: "队友濒危"
+    default_role: setup
+    default_weight: 3.0
+
+  - id: ultimate
+    verb_cn: "团控"
+    default_role: climax
+    default_weight: 8.0
+
+  - id: cast
+    verb_cn: "释放"
+    default_role: setup
+    default_weight: 3.5
+
+  - id: save
+    verb_cn: "救人"
+    default_role: climax
+    default_weight: 7.0
+
+  - id: buyback
+    verb_cn: "买活"
+    default_role: setup
+    default_weight: 3.0
+
+  - id: aegis_snatch
+    verb_cn: "抢盾"
+    default_role: climax
+    default_weight: 10.0
+
+  - id: godlike
+    verb_cn: "超神"
+    default_role: climax
+    default_weight: 6.0
+
+  - id: burst_start
+    verb_cn: "爆发起手"
+    default_role: setup
+    default_weight: 3.5
+
+  - id: interrupt
+    verb_cn: "打断"
+    default_role: climax
+    default_weight: 7.0
+
+  - id: tp_arrival
+    verb_cn: "TP支援"
+    default_role: setup
+    default_weight: 4.0
+
+  - id: spell_reflect
+    verb_cn: "法术反制"
+    default_role: climax
+    default_weight: 6.0
+
+  - id: blink_in
+    verb_cn: "跳刀先手"
+    default_role: setup
+    default_weight: 4.0
+
+  - id: reincarnation
+    verb_cn: "复活重生"
+    default_role: setup
+    default_weight: 5.0
+
+  - id: smoke_break
+    verb_cn: "破雾开团"
+    default_role: setup
+    default_weight: 3.5
+
+  - id: escape
+    verb_cn: "丝血逃生"
+    default_role: climax
+    default_weight: 6.0

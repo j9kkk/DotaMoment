@@ -1,5 +1,5 @@
 # 运行期数据与产物（绝不入 git）
-data/
+/data/
 probe/
 *.dem
 *.dem.bz2

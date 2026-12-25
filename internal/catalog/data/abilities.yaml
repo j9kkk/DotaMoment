@@ -1,0 +1,1016 @@
+# Single Source of Truth for Dota 2 abilities, items, CN names, traits, and matcher tokens.
+# D3 verified cleanups applied: removed dead clockwerk_hookshot; split reposition trait from mobility.
+modifier_suffixes:
+- _debuff
+- _buff
+- _fade
+- _stun
+- _stunned
+- _slow
+- _root
+- _silence
+- _aura
+- _thinker
+- _burn
+- _active
+- _target
+- _cast
+teleport_tokens:
+- tpscroll
+- travel_boots
+- teleport
+save_tokens:
+- shallow_grave
+- false_promise
+- disruption
+- astral_imprisonment
+- glimmer_cape
+- lotus_orb
+- aphotic_shield
+- cold_embrace
+- guardian_angel
+- force_staff
+- hurricane_pike
+- mekansm
+- guardian_greaves
+- solar_crest
+- snowball
+- supernova
+- the_box
+- hand_of_god
+- purification
+- fates_edict
+- nether_swap
+- gobble_up
+- pavise
+- pipe
+- crimson_guard
+channeled_ult_tokens:
+- black_hole
+- freezing_field
+- death_ward
+- fiends_grip
+- epicenter
+- illuminate
+- dismember
+- shackles
+- upheaval
+- life_drain
+- pulverize
+- sharpshooter
+- mortimer_kisses
+- tame_the_beasts
+- rearm
+big_teamfight_tokens:
+- black_hole
+- reverse_polarity
+- ravage
+- chronosphere
+- dream_coil
+- overgrowth
+- global_silence
+- static_storm
+- arena_of_blood
+- winters_curse
+- earth_splitter
+- echo_slam
+- epicenter
+- freezing_field
+- wukongs_command
+- invoker_tornado
+- invoker_deafening_blast
+- ghostship
+- kunkka_torrent
+- ice_blast
+- call_down
+- macropyre
+- wall_of_replica
+- rain_of_chaos
+- supernova
+- song_of_the_siren
+- stampede
+counterplay_tokens:
+- laguna_blade
+- finger_of_death
+- reapers_scythe
+- doom
+- duel
+- fiends_grip
+- flaming_lasso
+- primal_roar
+- dismember
+- sunder
+- mana_void
+- culling_blade
+- assassinate
+- rupture
+- demonic_purge
+- soul_chain
+- hex
+- voodoo
+- sheepstick
+- abyssal_blade
+- bloodthorn
+- orchid
+- nullifier
+- dagon
+- ethereal_blade
+- shackles
+- impale
+- storm_bolt
+- magic_missile
+- hellfire_blast
+- chaos_bolt
+- telekinesis
+- nether_swap
+- glimpse
+- x_marks_the_spot
+- track
+- amplify_damage
+- shallow_grave
+- eul
+- cyclone
+- wind_waker
+- rod_of_atos
+- frostbite
+- cold_snap
+- astral_imprisonment
+- disruption
+- fireblast
+- adaptive_strike
+- nether_strike
+abilities:
+- name: abaddon_aphotic_shield
+  cn: 无光之盾
+- name: abaddon_death_coil
+  cn: 迷雾缠绕
+- name: abyssal_underlord_dark_rift
+  traits:
+  - mobility
+- name: ancient_apparition_cold_feet
+  cn: 寒霜之足
+  traits:
+  - dot_only
+- name: ancient_apparition_ice_blast
+  cn: 冰晶爆轰
+  traits:
+  - skillshot
+  - global_travel
+  - ultimate
+- name: antimage_blink
+  cn: 闪烁
+  traits:
+  - mobility
+- name: antimage_mana_void
+  cn: 法力虚空
+  traits:
+  - ultimate
+- name: axe_battle_hunger
+  cn: 战斗饥渴
+  traits:
+  - dot_only
+- name: axe_berserkers_call
+  cn: 狂战士之吼
+- name: axe_culling_blade
+  cn: 淘汰之刃
+  traits:
+  - ultimate
+- name: bane_fiends_grip
+  cn: 魔爪
+  traits:
+  - ultimate
+- name: batrider_flaming_lasso
+  cn: 燃烧枷锁
+  traits:
+  - reposition
+  - ultimate
+- name: beastmaster_primal_roar
+  cn: 原始咆哮
+  traits:
+  - ultimate
+- name: bloodseeker_rupture
+  cn: 割裂
+  traits:
+  - dot_only
+- name: centaur_hoof_stomp
+  cn: 马蹄践踏
+- name: centaur_stampede
+  cn: 奔袭冲撞
+  traits:
+  - ultimate
+- name: chen_hand_of_god
+  cn: 上帝之手
+- name: crystal_maiden_freezing_field
+  cn: 极寒领域
+  traits:
+  - ultimate
+- name: crystal_maiden_frostbite
+  cn: 冰封禁制
+- name: dark_seer_vacuum
+  cn: 真空
+- name: dark_seer_wall_of_replica
+  cn: 复制之墙
+  traits:
+  - ultimate
+- name: dawnbreaker_solar_guardian
+  cn: 天光现世
+  traits:
+  - mobility
+  - ultimate
+- name: dazzle_poison_touch
+  traits:
+  - dot_only
+- name: dazzle_shadow_wave
+  cn: 暗影波
+- name: dazzle_shallow_grave
+  cn: 薄葬
+- name: disruptor_glimpse
+  cn: 恶念瞥视
+  traits:
+  - reposition
+- name: disruptor_static_storm
+  cn: 静态风暴
+  traits:
+  - ultimate
+- name: doom_bringer_doom
+  cn: 末日
+  traits:
+  - dot_only
+  - ultimate
+- name: earth_spirit_boulder_smash
+  cn: 巨石冲击
+  traits:
+  - skillshot
+- name: earth_spirit_rolling_boulder
+  cn: 巨石翻滚
+  traits:
+  - skillshot
+  - mobility
+- name: earthshaker_echo_slam
+  cn: 回音击
+  traits:
+  - ultimate
+- name: earthshaker_enchant_totem
+  cn: 强化图腾
+  traits:
+  - mobility
+- name: earthshaker_fissure
+  cn: 沟壑
+  traits:
+  - skillshot
+- name: elder_titan_earth_splitter
+  cn: 裂地沟壑
+  traits:
+  - skillshot
+  - ultimate
+- name: ember_spirit_activate_fire_remnant
+  cn: 激活残焰
+  traits:
+  - mobility
+- name: ember_spirit_fire_remnant
+  traits:
+  - ultimate
+- name: ember_spirit_searing_chains
+  cn: 炎阳索
+- name: ember_spirit_sleight_of_fist
+  cn: 无影拳
+- name: enigma_black_hole
+  cn: 黑洞
+  traits:
+  - skillshot
+  - ultimate
+- name: faceless_void_chronosphere
+  cn: 时间结界
+  traits:
+  - skillshot
+  - ultimate
+- name: faceless_void_time_walk
+  traits:
+  - mobility
+- name: furion_teleportation
+  cn: 传送
+  traits:
+  - mobility
+- name: furion_wrath_of_nature
+  cn: 自然之怒
+  traits:
+  - skillshot
+  - global_travel
+- name: grimstroke_dark_artistry
+  cn: 命运之笔
+  traits:
+  - skillshot
+- name: grimstroke_soul_chain
+  cn: 缚魂
+  traits:
+  - ultimate
+- name: gyrocopter_call_down
+  cn: 召唤飞弹
+  traits:
+  - skillshot
+- name: gyrocopter_homing_missile
+  cn: 追踪导弹
+  traits:
+  - skillshot
+  - global_travel
+- name: gyrocopter_rocket_barrage
+  cn: 火箭弹幕
+- name: hoodwink_acorn_shot
+  cn: 爆栗出击
+- name: hoodwink_bushwhack
+  cn: 野地奇袭
+  traits:
+  - skillshot
+- name: hoodwink_sharpshooter
+  cn: 一箭穿心
+  traits:
+  - skillshot
+- name: huskar_burning_spear
+  cn: 沸血之矛
+  traits:
+  - dot_only
+- name: invoker_alacrity
+  cn: 灵动迅捷
+- name: invoker_cataclysm
+  cn: 天火降世
+- name: invoker_chaos_meteor
+  cn: 混沌陨石
+  traits:
+  - dot_only
+- name: invoker_cold_snap
+  cn: 急速冷却
+  traits:
+  - dot_only
+- name: invoker_deafening_blast
+  cn: 超震声波
+  traits:
+  - skillshot
+- name: invoker_emp
+  cn: 电磁脉冲
+- name: invoker_forge_spirit
+  cn: 熔炉精灵
+- name: invoker_ghost_walk
+  cn: 幽灵漫步
+- name: invoker_ice_wall
+  cn: 寒冰之墙
+- name: invoker_sun_strike
+  cn: 阳炎冲击(天火)
+  traits:
+  - skillshot
+- name: invoker_tornado
+  cn: 强袭飓风
+  traits:
+  - skillshot
+- name: item_abyssal_blade
+  cn: 深渊之刃
+- name: item_angels_demise
+  cn: 绝刃
+- name: item_arcane_blink
+  cn: 秘奥闪光
+  traits:
+  - mobility
+- name: item_black_king_bar
+  cn: 黑皇杖
+- name: item_blade_mail
+  cn: 刃甲
+  traits:
+  - dot_only
+- name: item_blink
+  cn: 闪烁匕首
+  traits:
+  - mobility
+- name: item_bloodthorn
+  cn: 血棘
+- name: item_crimson_guard
+  cn: 赤红甲
+- name: item_cyclone
+  cn: Eul的神圣法杖
+- name: item_dagon
+  cn: 达贡之神力
+- name: item_dagon_2
+  cn: 达贡之神力
+- name: item_dagon_3
+  cn: 达贡之神力
+- name: item_dagon_4
+  cn: 达贡之神力
+- name: item_dagon_5
+  cn: 达贡之神力
+- name: item_devastator
+  cn: 绝刃
+- name: item_diffusal_blade
+  cn: 净魂之刃
+- name: item_disperser
+  cn: 散魂剑
+- name: item_ethereal_blade
+  cn: 虚灵之刃
+- name: item_force_staff
+  cn: 原力法杖
+  traits:
+  - mobility
+- name: item_glimmer_cape
+  cn: 微光披风
+- name: item_guardian_greaves
+  cn: 卫士胫甲
+- name: item_gungir
+  cn: 缚灵索
+- name: item_hurricane_pike
+  cn: 飓风长戟
+  traits:
+  - mobility
+- name: item_lotus_orb
+  cn: 清莲宝珠
+- name: item_maelstrom
+  cn: 漩涡
+- name: item_manta
+  cn: 幻影斧
+- name: item_mekansm
+  cn: 梅肯斯姆
+- name: item_mjollnir
+  cn: 雷神之锤
+- name: item_nullifier
+  cn: 否决坠饰
+- name: item_orb_of_venom
+  cn: 淬毒之珠
+  traits:
+  - dot_only
+- name: item_orchid
+  cn: 紫怨
+- name: item_overwhelming_blink
+  cn: 盛势闪光
+  traits:
+  - mobility
+- name: item_pavise
+  cn: 长盾
+- name: item_phylactery
+  cn: 灵匣
+- name: item_pipe
+  cn: 洞察烟斗
+- name: item_radiance
+  cn: 辉耀
+  traits:
+  - dot_only
+- name: item_refresher
+  cn: 刷新球
+- name: item_revenants_brooch
+  cn: 英灵胸针
+- name: item_rod_of_atos
+  cn: 阿托斯之棍
+- name: item_satanic
+  cn: 撒旦之邪力
+- name: item_sheepstick
+  cn: 邪恶镰刀
+- name: item_shivas_guard
+  cn: 希瓦的守护
+- name: item_solar_crest
+  cn: 炎阳纹章
+- name: item_spirit_vessel
+  cn: 魂之灵瓮
+  traits:
+  - dot_only
+- name: item_swift_blink
+  cn: 迅疾闪光
+  traits:
+  - mobility
+- name: item_tpscroll
+  cn: 回城卷轴
+  traits:
+  - mobility
+- name: item_travel_boots
+  cn: 远行鞋
+  traits:
+  - mobility
+- name: item_travel_boots_2
+  cn: 远行鞋
+  traits:
+  - mobility
+- name: item_urn_of_shadows
+  cn: 影之灵龛
+  traits:
+  - dot_only
+- name: item_wind_waker
+  cn: 风之杖
+- name: item_witch_blade
+  cn: 巫师之刃
+- name: jakiro_dual_breath
+  cn: 冰火交加
+  traits:
+  - dot_only
+- name: jakiro_ice_path
+  cn: 冰封路径
+  traits:
+  - skillshot
+- name: jakiro_liquid_fire
+  traits:
+  - dot_only
+- name: jakiro_macropyre
+  cn: 烈焰焚身
+  traits:
+  - ultimate
+- name: juggernaut_blade_fury
+  cn: 剑刃风暴
+- name: juggernaut_omni_slash
+  cn: 无敌斩
+  traits:
+  - ultimate
+- name: keeper_of_the_light_illuminate
+  cn: 冲击波
+  traits:
+  - skillshot
+- name: kunkka_ghostship
+  cn: 幽灵船
+  traits:
+  - skillshot
+  - ultimate
+- name: kunkka_tidebringer
+  cn: 潮汐使者
+- name: kunkka_torrent
+  cn: 洪流
+  traits:
+  - skillshot
+- name: kunkka_x_marks_the_spot
+  cn: X标记
+  traits:
+  - reposition
+- name: legion_commander_duel
+  cn: 决斗
+  traits:
+  - ultimate
+- name: leshrac_pulse_nova
+  cn: 脉冲新星
+- name: leshrac_split_earth
+  cn: 撕裂大地
+  traits:
+  - skillshot
+- name: lich_chain_frost
+  cn: 连环霜冻
+  traits:
+  - ultimate
+- name: lina_dragon_slave
+  cn: 龙破斩
+- name: lina_laguna_blade
+  cn: 神灭斩
+  traits:
+  - ultimate
+- name: lina_light_strike_array
+  cn: 光击阵
+  traits:
+  - skillshot
+- name: lion_finger_of_death
+  cn: 死亡一指
+  traits:
+  - ultimate
+- name: lion_impale
+  cn: 裂地尖刺
+  traits:
+  - skillshot
+- name: lion_voodoo
+  cn: 妖术
+- name: magnataur_reverse_polarity
+  cn: 两级反转
+  traits:
+  - ultimate
+- name: magnataur_shockwave
+  cn: 震荡波
+  traits:
+  - skillshot
+- name: magnataur_skewer
+  cn: 巨角冲撞
+  traits:
+  - mobility
+  - reposition
+- name: marci_companion_run
+  traits:
+  - mobility
+- name: marci_unleash
+  traits:
+  - ultimate
+- name: mars_arena_of_blood
+  cn: 热血竞技场
+  traits:
+  - ultimate
+- name: mars_gods_rebuke
+  cn: 神之谴戒
+- name: mars_spear
+  cn: 战神迅矛
+  traits:
+  - skillshot
+  - mobility
+- name: meepo_earthbind
+  cn: 地之束缚
+  traits:
+  - skillshot
+- name: meepo_poof
+  cn: 忽悠
+- name: mirana_arrow
+  cn: 月神之箭
+  traits:
+  - skillshot
+  - global_travel
+- name: mirana_leap
+  traits:
+  - mobility
+- name: mirana_starfall
+  cn: 群星风暴
+- name: monkey_king_boundless_strike
+  cn: 棒击大地
+- name: monkey_king_tree_dance
+  traits:
+  - mobility
+- name: monkey_king_wukongs_command
+  cn: 猴子猴孙
+  traits:
+  - ultimate
+- name: morphling_adaptive_strike_agi
+  cn: 变体打击
+- name: morphling_waveform
+  cn: 波浪形态
+  traits:
+  - mobility
+- name: muerta_dead_shot
+  cn: 穿心冷枪
+  traits:
+  - skillshot
+- name: muerta_pierce_the_veil
+  cn: 越界
+  traits:
+  - ultimate
+- name: naga_siren_song_of_the_siren
+  cn: 海妖之歌
+  traits:
+  - ultimate
+- name: necrolyte_death_pulse
+  cn: 死亡脉冲
+- name: necrolyte_reapers_scythe
+  cn: 死神镰刀
+  traits:
+  - ultimate
+- name: nevermore_requiem
+  cn: 魂之挽歌
+  traits:
+  - ultimate
+- name: nevermore_shadowraze1
+  cn: 毁灭阴影(近)
+- name: nevermore_shadowraze2
+  cn: 毁灭阴影(中)
+- name: nevermore_shadowraze3
+  cn: 毁灭阴影(远)
+- name: nyx_assassin_impale
+  cn: 穿刺
+  traits:
+  - skillshot
+- name: nyx_assassin_vendetta
+  cn: 复仇
+- name: obsidian_destroyer_astral_imprisonment
+  cn: 星体禁锢
+- name: obsidian_destroyer_sanity_eclipse
+  traits:
+  - ultimate
+- name: ogre_magi_fireblast
+  cn: 火焰爆轰
+- name: ogre_magi_ignite
+  cn: 引燃
+  traits:
+  - dot_only
+- name: omniknight_guardian_angel
+  cn: 守护天使
+  traits:
+  - ultimate
+- name: omniknight_purification
+  cn: 洗礼
+- name: oracle_false_promise
+  cn: 虚妄之诺
+  traits:
+  - ultimate
+- name: oracle_fates_edict
+  cn: 命运敕令
+- name: oracle_purifying_flames
+  cn: 涤罪之焰
+- name: pangolier_swashbuckle
+  traits:
+  - mobility
+- name: phantom_assassin_coup_de_grace
+  cn: 恩赐解脱
+- name: phantom_assassin_phantom_strike
+  cn: 魅影无形
+  traits:
+  - mobility
+- name: phantom_assassin_stifling_dagger
+  cn: 窒息之刃
+- name: phoenix_icarus_dive
+  traits:
+  - mobility
+- name: phoenix_sun_ray
+  cn: 烈日炙烤
+  traits:
+  - skillshot
+- name: phoenix_supernova
+  cn: 超新星
+  traits:
+  - ultimate
+- name: primal_beast_onslaught
+  cn: 突
+  traits:
+  - mobility
+- name: primal_beast_pulverize
+  cn: 捶
+  traits:
+  - ultimate
+- name: primal_beast_rock_throw
+  cn: 投掷巨石
+  traits:
+  - skillshot
+- name: puck_dream_coil
+  cn: 梦境缠绕
+  traits:
+  - ultimate
+- name: puck_ethereal_jaunt
+  traits:
+  - mobility
+- name: puck_illusory_orb
+  cn: 幻象法球
+  traits:
+  - skillshot
+  - mobility
+- name: puck_waning_rift
+  cn: 新月之痕
+- name: pudge_dismember
+  cn: 肢解
+  traits:
+  - ultimate
+- name: pudge_meat_hook
+  cn: 肉钩
+  traits:
+  - skillshot
+  - reposition
+- name: pudge_rot
+  cn: 腐烂
+- name: pugna_life_drain
+  cn: 生命汲取
+- name: queenofpain_blink
+  cn: 闪烁
+  traits:
+  - mobility
+- name: queenofpain_scream_of_pain
+  cn: 痛苦尖叫
+- name: queenofpain_shadow_strike
+  cn: 暗影突袭
+  traits:
+  - dot_only
+- name: queenofpain_sonic_wave
+  cn: 超声冲击波
+  traits:
+  - skillshot
+  - ultimate
+- name: rattletrap_hookshot
+  cn: 发射钩爪
+  traits:
+  - skillshot
+  - mobility
+- name: rattletrap_rocket_flare
+  cn: 照明火箭
+  traits:
+  - skillshot
+  - global_travel
+- name: razor_eye_of_the_storm
+  traits:
+  - ultimate
+- name: riki_blink_strike
+  traits:
+  - mobility
+- name: ringmaster_tame_the_beasts
+  cn: 驯兽鞭
+  traits:
+  - skillshot
+- name: ringmaster_the_box
+  cn: 逃生魔盒
+- name: ringmaster_wheel
+  traits:
+  - ultimate
+- name: rubick_fade_bolt
+  cn: 弱化能流
+- name: rubick_spell_steal
+  traits:
+  - ultimate
+- name: rubick_telekinesis
+  cn: 隔空取物
+- name: sandking_burrowstrike
+  cn: 掘地穿刺
+  traits:
+  - mobility
+- name: sandking_epicenter
+  cn: 地震
+  traits:
+  - ultimate
+- name: shadow_demon_demonic_purge
+  traits:
+  - ultimate
+- name: shadow_demon_disruption
+  cn: 崩裂禁锢
+- name: shadow_demon_shadow_poison
+  traits:
+  - dot_only
+- name: shadow_shaman_shackles
+  cn: 枷锁
+- name: shredder_chakram
+  cn: 锯齿飞轮
+  traits:
+  - skillshot
+- name: shredder_chakram_2
+  cn: 锯齿飞轮
+  traits:
+  - skillshot
+- name: shredder_timber_chain
+  traits:
+  - mobility
+- name: shredder_whirling_death
+  cn: 死亡旋风
+- name: silencer_curse_of_the_silent
+  traits:
+  - dot_only
+- name: silencer_global_silence
+  cn: 全领域静默
+  traits:
+  - ultimate
+- name: skywrath_mage_arcane_bolt
+  cn: 奥法鹰隼
+- name: skywrath_mage_mystic_flare
+  cn: 神秘之耀
+  traits:
+  - skillshot
+- name: slardar_amplify_damage
+  traits:
+  - ultimate
+- name: slark_dark_pact
+  cn: 黑暗契约
+- name: slark_pounce
+  cn: 突袭
+  traits:
+  - mobility
+- name: slark_shadow_dance
+  traits:
+  - ultimate
+- name: snapfire_gobble_up
+  cn: 血盆大口
+- name: snapfire_mortimer_kisses
+  cn: 蜥蜴绝吻
+  traits:
+  - skillshot
+  - ultimate
+- name: snapfire_scatterblast
+  cn: 电光石火
+- name: sniper_assassinate
+  cn: 暗杀
+  traits:
+  - skillshot
+- name: sniper_shrapnel
+  cn: 榴霰弹
+- name: spectre_haunt
+  traits:
+  - ultimate
+- name: spectre_reality
+  traits:
+  - mobility
+- name: spirit_breaker_charge_of_darkness
+  cn: 暗影冲刺
+  traits:
+  - mobility
+- name: spirit_breaker_nether_strike
+  cn: 幽冥一击
+- name: storm_spirit_ball_lightning
+  cn: 球状闪电
+  traits:
+  - mobility
+  - ultimate
+- name: storm_spirit_electric_vortex
+  cn: 电子涡流
+- name: sven_gods_strength
+  traits:
+  - ultimate
+- name: techies_land_mines
+  cn: 感应地雷
+  traits:
+  - skillshot
+- name: techies_sticky_bomb
+  cn: 粘性炸弹
+  traits:
+  - skillshot
+- name: techies_suicide
+  cn: 爆破起飞
+- name: templar_assassin_meld
+  cn: 隐匿
+- name: terrorblade_sunder
+  cn: 魂断
+  traits:
+  - ultimate
+- name: tidehunter_ravage
+  cn: 毁灭
+  traits:
+  - ultimate
+- name: tinker_heat_seeking_missile
+  cn: 热导飞弹
+- name: tinker_keen_teleport
+  cn: 基恩传送
+  traits:
+  - mobility
+- name: tinker_laser
+  cn: 激光
+- name: tiny_avalanche
+  cn: 山崩
+- name: tiny_toss
+  cn: 投掷
+  traits:
+  - mobility
+  - reposition
+- name: treant_overgrowth
+  cn: 疯狂生长
+  traits:
+  - ultimate
+- name: tusk_snowball
+  cn: 雪球
+  traits:
+  - mobility
+- name: tusk_walrus_punch
+  cn: 海象神拳
+- name: ursa_earthshock
+  cn: 震撼大地
+- name: ursa_fury_swipes
+  cn: 怒意狂击
+- name: vengefulspirit_nether_swap
+  cn: 移形换位
+  traits:
+  - reposition
+- name: venomancer_poison_nova
+  cn: 剧毒新星
+  traits:
+  - dot_only
+- name: venomancer_poison_sting
+  traits:
+  - dot_only
+- name: venomancer_venomous_gale
+  cn: 瘴气
+  traits:
+  - skillshot
+- name: viper_poison_attack
+  traits:
+  - dot_only
+- name: viper_viper_strike
+  cn: 蝮蛇突袭
+  traits:
+  - dot_only
+- name: void_spirit_aether_remnant
+  cn: 残阴
+  traits:
+  - skillshot
+- name: void_spirit_astral_step
+  cn: 太虚之径
+  traits:
+  - mobility
+  - ultimate
+- name: void_spirit_dissimilate
+  cn: 异化
+- name: void_spirit_resonant_pulse
+  cn: 共鸣脉冲
+- name: warlock_fatal_bonds
+  cn: 致命链接
+  traits:
+  - dot_only
+- name: warlock_rain_of_chaos
+  cn: 混乱之祭
+  traits:
+  - ultimate
+- name: warlock_upheaval
+  cn: 剧变
+- name: windrunner_powershot
+  cn: 强力击
+  traits:
+  - skillshot
+- name: windrunner_shackleshot
+  cn: 束缚击
+- name: winter_wyvern_cold_embrace
+  cn: 极寒之拥
+- name: winter_wyvern_winters_curse
+  cn: 寒冬诅咒
+  traits:
+  - ultimate
+- name: wisp_relocate
+  traits:
+  - mobility
+- name: witch_doctor_death_ward
+  cn: 死亡守卫
+  traits:
+  - ultimate
+- name: witch_doctor_maledict
+  cn: 诅咒
+  traits:
+  - dot_only
+- name: zuus_arc_lightning
+  cn: 弧形闪电
+- name: zuus_lightning_bolt
+  cn: 雷击
+  traits:
+  - skillshot
+- name: zuus_thundergods_wrath
+  cn: 雷神之怒
+  traits:
+  - skillshot
+  - ultimate

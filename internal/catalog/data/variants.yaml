@@ -1,0 +1,67 @@
+# Hero signature variants (single optional variant per clip, incremental over generic scenes).
+# Frozen schema in M1; hero detectors activate these in M4-B with experimental/beta/ga gating.
+
+variants:
+  - id: invoker_sunstrike_snipe
+    hero_slug: invoker
+    parent_scene: skillshot_kill
+    label: "SUNSTRIKE SNIPE"
+    label_cn: "天火盲狙"
+    badge_color: "#f97316"
+    status: planned
+
+  - id: pudge_blind_hook
+    hero_slug: pudge
+    parent_scene: skillshot_kill
+    label: "BLIND HOOK"
+    label_cn: "盲视野神钩"
+    badge_color: "#22c55e"
+    status: planned
+
+  - id: mirana_long_arrow
+    hero_slug: mirana
+    parent_scene: skillshot_kill
+    label: "MAX ARROW"
+    label_cn: "五秒神箭"
+    badge_color: "#38bdf8"
+    status: planned
+
+  - id: enigma_black_hole_wipe
+    hero_slug: enigma
+    parent_scene: big_ultimate
+    label: "BLACK HOLE"
+    label_cn: "拉满黑洞"
+    badge_color: "#a855f7"
+    status: planned
+
+  - id: magnataur_rp_skewer
+    hero_slug: magnataur
+    parent_scene: big_ultimate
+    label: "RP SKEWER"
+    label_cn: "颠勺两级反转"
+    badge_color: "#c084fc"
+    status: planned
+
+  - id: earthshaker_echo_slam
+    hero_slug: earthshaker
+    parent_scene: big_ultimate
+    label: "ECHO SLAM"
+    label_cn: "百万回音击"
+    badge_color: "#f59e0b"
+    status: planned
+
+  - id: rubick_stolen_ult
+    hero_slug: rubick
+    parent_scene: big_ultimate
+    label: "STOLEN ULT"
+    label_cn: "以彼之道"
+    badge_color: "#10b981"
+    status: planned
+
+  - id: axe_dunk_chain
+    hero_slug: axe
+    parent_scene: skirmish
+    label: "DUNK CHAIN"
+    label_cn: "连环淘汰"
+    badge_color: "#ef4444"
+    status: planned

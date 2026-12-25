@@ -1,0 +1,253 @@
+# Single Source of Truth for semantic clip tags (display label, noisy filter, UI badge class).
+
+tags:
+  - id: first_blood
+    label_cn: "一血"
+    noisy: false
+    color_class: "pill purple"
+
+  - id: blink_read
+    label_cn: "预判位移"
+    noisy: false
+    color_class: "pill purple"
+
+  - id: fog_blind
+    label_cn: "迷雾盲杀"
+    noisy: false
+    color_class: "pill purple"
+
+  - id: long_range
+    label_cn: "超远狙杀"
+    noisy: false
+    color_class: "pill purple"
+
+  - id: mid_range
+    label_cn: "远距命中"
+    noisy: false
+    color_class: "pill purple"
+
+  - id: clutch_survived
+    label_cn: "残血存活"
+    noisy: false
+    color_class: "pill purple"
+
+  - id: clutch_trade
+    label_cn: "丝血互换"
+    noisy: false
+    color_class: "pill purple"
+
+  - id: burst_delete
+    label_cn: "瞬间爆发"
+    noisy: false
+    color_class: "pill purple"
+
+  - id: crit_delete
+    label_cn: "暴击秒杀"
+    noisy: false
+    color_class: "pill purple"
+
+  - id: underleveled
+    label_cn: "越级反杀"
+    noisy: false
+    color_class: "pill purple"
+
+  - id: outnumbered
+    label_cn: "以少打多"
+    noisy: false
+    color_class: "pill purple"
+
+  - id: solo_damage
+    label_cn: "高额单杀"
+    noisy: false
+    color_class: "pill purple"
+
+  - id: skirmish
+    label_cn: "连续收割"
+    noisy: false
+    color_class: "pill purple"
+
+  - id: godlike
+    label_cn: "超神"
+    noisy: false
+    color_class: "pill purple"
+
+  - id: teamfight
+    label_cn: "团战"
+    noisy: false
+    color_class: "pill purple"
+
+  - id: aegis_snatch
+    label_cn: "抢盾"
+    noisy: false
+    color_class: "pill purple"
+
+  - id: buyback_turnaround
+    label_cn: "买活反杀"
+    noisy: false
+    color_class: "pill purple"
+
+  - id: roshan_wipe
+    label_cn: "肉山团灭"
+    noisy: false
+    color_class: "pill purple"
+
+  - id: clutch_interrupt
+    label_cn: "极限断大"
+    noisy: false
+    color_class: "pill tag-clutch_interrupt"
+
+  - id: ult_interrupt
+    label_cn: "打断大招"
+    noisy: false
+    color_class: "pill tag-clutch_interrupt"
+
+  - id: tp_interrupt
+    label_cn: "打断回城"
+    noisy: false
+    color_class: "pill tag-clutch_interrupt"
+
+  - id: tp_countergank
+    label_cn: "千里支援"
+    noisy: false
+    color_class: "pill tag-tp_countergank"
+
+  - id: spell_reflect
+    label_cn: "法术反制"
+    noisy: false
+    color_class: "pill tag-spell_reflect"
+
+  - id: highground_fight
+    label_cn: "高地攻防"
+    noisy: false
+    color_class: "pill tag-highground_fight"
+
+  - id: support_play
+    label_cn: "精彩辅助"
+    noisy: false
+    color_class: "pill purple"
+
+  - id: shutdown
+    label_cn: "终结连杀"
+    noisy: false
+    color_class: "pill purple"
+
+  - id: smoke_gank
+    label_cn: "开雾奇袭"
+    noisy: false
+    color_class: "pill purple"
+
+  - id: reincarnation_turn
+    label_cn: "复活反杀"
+    noisy: false
+    color_class: "pill purple"
+
+  - id: tp_save
+    label_cn: "TP救人"
+    noisy: false
+    color_class: "pill tag-tp_countergank"
+
+  # Internal/noisy tags kept for camera director or scoring, hidden in UI tag pills.
+  - id: assist_only
+    label_cn: "纯助攻参与"
+    noisy: true
+    color_class: ""
+
+  - id: global_snipe
+    label_cn: "全图狙杀"
+    noisy: true
+    color_class: ""
+
+  - id: fog_prediction
+    label_cn: "视野预判"
+    noisy: true
+    color_class: ""
+
+  - id: camera_pan
+    label_cn: "远距镜头调度"
+    noisy: true
+    color_class: ""
+
+  - id: skillshot
+    label_cn: "预判"
+    noisy: true
+    color_class: ""
+
+  - id: skillshot_kill
+    label_cn: "预判狙杀"
+    noisy: true
+    color_class: ""
+
+  - id: multikill
+    label_cn: "连杀"
+    noisy: true
+    color_class: ""
+
+  - id: double_kill
+    label_cn: "双杀斩获"
+    noisy: true
+    color_class: ""
+
+  - id: triple_kill
+    label_cn: "三杀收割"
+    noisy: true
+    color_class: ""
+
+  - id: ultra_kill
+    label_cn: "四杀狂飙"
+    noisy: true
+    color_class: ""
+
+  - id: rampage
+    label_cn: "五杀暴走"
+    noisy: true
+    color_class: ""
+
+  - id: streak
+    label_cn: "连胜"
+    noisy: true
+    color_class: ""
+
+  - id: teamfight_setup
+    label_cn: "团战开团"
+    noisy: true
+    color_class: ""
+
+  - id: solo_kill
+    label_cn: "精准单杀"
+    noisy: true
+    color_class: ""
+
+  - id: clutch
+    label_cn: "极限"
+    noisy: true
+    color_class: ""
+
+  - id: clutch_kill
+    label_cn: "残血反杀"
+    noisy: true
+    color_class: ""
+
+  - id: clutch_save
+    label_cn: "极限救人"
+    noisy: true
+    color_class: ""
+
+  - id: big_ultimate
+    label_cn: "完美团控"
+    noisy: true
+    color_class: ""
+
+  - id: solo_outplay
+    label_cn: "以少打多"
+    noisy: true
+    color_class: ""
+
+  - id: objective
+    label_cn: "地图目标"
+    noisy: true
+    color_class: ""
+
+  - id: offscreen_kill
+    label_cn: "屏外击杀"
+    noisy: true
+    color_class: ""

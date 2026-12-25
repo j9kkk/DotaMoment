@@ -1,0 +1,71 @@
+# Single Source of Truth for Dota 2 game modes and lobby types.
+
+game_modes:
+  - id: 1
+    code: all_pick
+    name_cn: "全阵营选择"
+    supported_recent: true
+    is_turbo: false
+
+  - id: 2
+    code: captains_mode
+    name_cn: "队长模式"
+    supported_recent: true
+    is_turbo: false
+
+  - id: 3
+    code: random_draft
+    name_cn: "随机征召"
+    supported_recent: true
+    is_turbo: false
+
+  - id: 4
+    code: single_draft
+    name_cn: "单一征召"
+    supported_recent: false
+    is_turbo: false
+
+  - id: 5
+    code: all_random
+    name_cn: "全随机"
+    supported_recent: false
+    is_turbo: false
+
+  - id: 18
+    code: ability_draft
+    name_cn: "技能征召"
+    supported_recent: false
+    is_turbo: false
+
+  - id: 22
+    code: all_draft
+    name_cn: "天梯/全选"
+    supported_recent: true
+    is_turbo: false
+
+  - id: 23
+    code: turbo
+    name_cn: "快速模式"
+    supported_recent: true
+    is_turbo: true
+
+lobby_types:
+  - id: 0
+    code: normal
+    name_cn: "普通匹配"
+    supported_recent: true
+
+  - id: 2
+    code: tournament
+    name_cn: "锦标赛"
+    supported_recent: true
+
+  - id: 7
+    code: ranked
+    name_cn: "天梯"
+    supported_recent: true
+
+  - id: 9
+    code: battle_cup
+    name_cn: "勇士联赛"
+    supported_recent: true

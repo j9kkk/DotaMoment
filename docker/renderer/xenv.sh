@@ -102,6 +102,9 @@ renderer_detect_wayland_display() {
 renderer_wayland_mode() {
     local mode="${1:-${RENDERER_WAYLAND_SCREEN:-1920x1080}}"
     local refresh="${2:-${RENDERER_WAYLAND_REFRESH:-60}}"
+    refresh="${refresh%Hz}"
+    refresh="${refresh%hz}"
+    refresh="${refresh:-60}"
     case "$mode" in
         *@*) printf '%s\n' "$mode" ;;
         *) printf '%s@%sHz\n' "$mode" "$refresh" ;;

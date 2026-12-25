@@ -37,6 +37,7 @@ services:
       HTTPS_PROXY: ${HTTPS_PROXY:-}
       NO_PROXY: 127.0.0.1,localhost,.valve.net,.dota2.com.cn
       TEMPLATES_DIR: /templates
+      ALLOW_PLAYER_VIEW: ${ALLOW_PLAYER_VIEW:-0}
       AUTH_ENABLED: ${AUTH_ENABLED:-0}
       AUTH_EMAIL_ENABLED: ${AUTH_EMAIL_ENABLED:-1}
       AUTH_EMAIL_VERIFY_REQUIRED: ${AUTH_EMAIL_VERIFY_REQUIRED:-0}
@@ -93,6 +94,8 @@ services:
       MESA_SHADER_CACHE_DIR: ${MESA_SHADER_CACHE_DIR:-/data/shader_cache}
       RENDERER_GRAPHICS_PROFILE: ${RENDERER_GRAPHICS_PROFILE:-balanced}
       RENDERER_FPS_MAX: ${RENDERER_FPS_MAX:-120}
+      RENDERER_WAYLAND_REFRESH: ${RENDERER_WAYLAND_REFRESH:-60}
+      CAPTURE_DUP_WARN_RATIO: ${CAPTURE_DUP_WARN_RATIO:-0.10}
     volumes:
       - ./data:/data
       - ./templates:/templates:ro

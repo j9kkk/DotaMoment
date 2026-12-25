@@ -4,75 +4,88 @@
   "steam32_id": 140599753,
   "hero_npc": "npc_dota_hero_magnataur",
   "hero_cn": "马格纳斯",
-  "clip_count": 4,
+  "clip_count": 5,
   "clips": [
     {
       "id": "clip-1",
-      "type": "skillshot_kill",
-      "label": "SKILLSHOT KILL",
-      "label_cn": "预判狙杀",
-      "summary": "超远狙杀狙杀马格纳斯",
-      "start_tick": 24555,
-      "end_tick": 24840,
-      "start_sec": 658.97,
-      "end_sec": 668.47,
-      "score": 68,
+      "type": "great_escape",
+      "label": "GREAT ESCAPE",
+      "label_cn": "丝血逃生",
+      "summary": "多敌围剿下丝血使用巨角冲撞极限逃生",
+      "start_tick": 21530,
+      "end_tick": 21896,
+      "start_sec": 558.13,
+      "end_sec": 570.33,
+      "score": 59,
       "key_events": [
         {
-          "sec": 664.47,
-          "type": "kill",
-          "target": "npc_dota_hero_magnataur",
+          "sec": 564.33,
+          "type": "escape",
           "role": "climax",
           "weight": 7,
-          "desc": "击杀 马格纳斯",
-          "target_slot": 1
+          "detail": "magnataur_skewer",
+          "desc": "巨角冲撞极限逃生"
+        },
+        {
+          "sec": 564.4,
+          "type": "low_hp",
+          "role": "setup",
+          "weight": 3.5,
+          "detail": "hp_5%",
+          "desc": "残血 5%"
         }
       ],
       "tags": [
-        "skillshot",
-        "skillshot_kill",
-        "long_range"
+        "great_escape",
+        "clutch_survived",
+        "clutch"
       ],
       "camera": {
         "mode": "hero_chase",
-        "reason": "rule:skillshot_long_range"
+        "reason": "default"
       }
     },
     {
       "id": "clip-2",
-      "type": "double_kill",
-      "label": "DOUBLE KILL",
-      "label_cn": "双杀斩获",
-      "summary": "9.5秒内双杀斩获 食人魔魔法师、巫妖",
-      "start_tick": 38466,
-      "end_tick": 39200,
-      "start_sec": 1122.67,
-      "end_sec": 1147.13,
-      "score": 48,
+      "type": "blink_initiation",
+      "label": "BLINK INITIATION",
+      "label_cn": "跳刀先手",
+      "summary": "跳刀先手接两级反转开团，斩杀熊战士",
+      "start_tick": 40008,
+      "end_tick": 40445,
+      "start_sec": 1174.07,
+      "end_sec": 1188.63,
+      "score": 58,
       "key_events": [
         {
-          "sec": 1132.67,
-          "type": "kill",
-          "target": "npc_dota_hero_ogre_magi",
-          "role": "climax",
+          "sec": 1179.07,
+          "type": "blink_in",
+          "role": "setup",
           "weight": 5,
-          "desc": "击杀 食人魔魔法师",
-          "target_slot": 129
+          "detail": "item_blink",
+          "desc": "闪烁匕首切入先手"
         },
         {
-          "sec": 1142.13,
+          "sec": 1179.47,
+          "type": "ultimate",
+          "role": "climax",
+          "weight": 7.5,
+          "detail": "magnataur_reverse_polarity",
+          "desc": "两级反转 团控"
+        },
+        {
+          "sec": 1183.13,
           "type": "kill",
-          "target": "npc_dota_hero_lich",
+          "target": "npc_dota_hero_ursa",
           "role": "climax",
           "weight": 5,
-          "detail": "magnataur_shockwave",
-          "desc": "震荡波 击杀 巫妖",
-          "target_slot": 128
+          "desc": "击杀 熊战士",
+          "target_slot": 130
         }
       ],
       "tags": [
-        "multikill",
-        "double_kill"
+        "blink_initiation",
+        "teamfight_setup"
       ],
       "camera": {
         "mode": "hero_chase",
@@ -81,16 +94,79 @@
     },
     {
       "id": "clip-3",
+      "type": "blink_initiation",
+      "label": "BLINK INITIATION",
+      "label_cn": "跳刀先手",
+      "summary": "跳刀先手接两级反转控住多名敌人，助力团战收割",
+      "start_tick": 47184,
+      "end_tick": 47605,
+      "start_sec": 1413.27,
+      "end_sec": 1427.3,
+      "score": 56,
+      "key_events": [
+        {
+          "sec": 1418.27,
+          "type": "blink_in",
+          "role": "setup",
+          "weight": 5,
+          "detail": "item_blink",
+          "desc": "闪烁匕首切入先手"
+        },
+        {
+          "sec": 1418.6,
+          "type": "ultimate",
+          "role": "climax",
+          "weight": 7.5,
+          "detail": "magnataur_reverse_polarity",
+          "desc": "两级反转 团控"
+        },
+        {
+          "sec": 1421.8,
+          "type": "assist",
+          "target": "npc_dota_hero_ursa",
+          "role": "aftermath",
+          "weight": 2,
+          "desc": "助攻 熊战士",
+          "target_slot": 130
+        }
+      ],
+      "tags": [
+        "blink_initiation",
+        "teamfight_setup"
+      ],
+      "camera": {
+        "mode": "hero_chase",
+        "reason": "default"
+      }
+    },
+    {
+      "id": "clip-4",
       "type": "buyback_turnaround",
       "label": "BUYBACK TURNAROUND",
       "label_cn": "买活反杀",
       "summary": "买活重返战场完成翻盘反杀，击杀巫妖",
-      "start_tick": 52010,
-      "end_tick": 52400,
-      "start_sec": 1574.13,
-      "end_sec": 1587.13,
-      "score": 70,
+      "start_tick": 52000,
+      "end_tick": 52415,
+      "start_sec": 1573.8,
+      "end_sec": 1587.63,
+      "score": 75,
       "key_events": [
+        {
+          "sec": 1578.8,
+          "type": "blink_in",
+          "role": "setup",
+          "weight": 5,
+          "detail": "item_blink",
+          "desc": "闪烁匕首切入先手"
+        },
+        {
+          "sec": 1579.13,
+          "type": "ultimate",
+          "role": "climax",
+          "weight": 7.5,
+          "detail": "magnataur_reverse_polarity",
+          "desc": "两级反转 团控"
+        },
         {
           "sec": 1582,
           "type": "low_hp",
@@ -111,6 +187,8 @@
         }
       ],
       "tags": [
+        "blink_initiation",
+        "teamfight_setup",
         "clutch",
         "buyback_turnaround",
         "clutch_kill",
@@ -122,7 +200,7 @@
       }
     },
     {
-      "id": "clip-4",
+      "id": "clip-5",
       "type": "solo_outplay",
       "label": "SOLO OUTPLAY",
       "label_cn": "以少打多",

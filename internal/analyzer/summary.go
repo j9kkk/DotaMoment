@@ -92,6 +92,20 @@ func FormatKeyEventDesc(ev KeyEvent) string {
 			return fmt.Sprintf("反制抵挡 %s", abilityCN)
 		}
 		return "关键技能弹反"
+	case "blink_in":
+		if abilityCN != "" {
+			return fmt.Sprintf("%s切入先手", abilityCN)
+		}
+		return "跳刀切入先手"
+	case "escape":
+		if abilityCN != "" {
+			return fmt.Sprintf("%s极限逃生", abilityCN)
+		}
+		return "丝血极限逃生"
+	case "reincarnation":
+		return "触发重生再战"
+	case "smoke_break":
+		return "开雾破雾奇袭"
 	default:
 		if targetCN != "" {
 			return fmt.Sprintf("%s %s", ClipLabelCN(ev.Type), targetCN)
@@ -489,6 +503,87 @@ func BuildClipSummary(clip *Clip, tl *MatchTimeline) string {
 			summary = fmt.Sprintf("关键团战协助击杀%s", formatHeroList(assistVictims, 3))
 		} else {
 			summary = "高能团战关键输出"
+		}
+
+	case TypeFirstBlood:
+		action := buildKillAction(primaryAbility, victimList, "击杀")
+		summary = "一血！" + action
+
+	case TypeShutdown:
+		if victimList != "" {
+			summary = "终结敌方高连杀，击杀" + victimList
+		} else {
+			summary = "关键时刻终结敌方高连杀"
+		}
+
+	case TypeBlinkInitiation:
+		var initAbility string
+		for _, ke := range clip.KeyEvents {
+			if (ke.Type == "ultimate" || ke.Type == "cast") && ke.Detail != "" {
+				initAbility = AbilityCNName(ke.Detail)
+				break
+			}
+		}
+		switch {
+		case initAbility != "" && victimList != "":
+			summary = fmt.Sprintf("跳刀先手接%s开团，斩杀%s", initAbility, victimList)
+		case victimList != "":
+			summary = fmt.Sprintf("跳刀先手果断切入开团，斩杀%s", victimList)
+		case initAbility != "":
+			summary = fmt.Sprintf("跳刀先手接%s控住多名敌人，助力团战收割", initAbility)
+		default:
+			summary = "跳刀先手果断切入开团，助力团战获胜"
+		}
+
+	case TypeGreatEscape:
+		var escAbility string
+		for _, ke := range clip.KeyEvents {
+			if ke.Type == "escape" && ke.Detail != "" {
+				escAbility = AbilityCNName(ke.Detail)
+				break
+			}
+		}
+		if escAbility != "" {
+			summary = fmt.Sprintf("多敌围剿下丝血使用%s极限逃生", escAbility)
+		} else {
+			summary = "多敌围剿下丝血极限逃生"
+		}
+
+	case TypeReincarnationTurn:
+		if victimList != "" {
+			summary = fmt.Sprintf("触发重生反打翻盘，收割%s", victimList)
+		} else {
+			summary = "触发重生反打翻盘，助力团战获胜"
+		}
+
+	case TypeSpellCounter:
+		var reflected string
+		for _, ke := range clip.KeyEvents {
+			if ke.Type == "spell_reflect" && ke.Detail != "" {
+				reflected = AbilityCNName(ke.Detail)
+				break
+			}
+		}
+		switch {
+		case reflected != "" && victimList != "":
+			summary = fmt.Sprintf("极限反制%s，反手击杀%s", reflected, victimList)
+		case reflected != "":
+			summary = fmt.Sprintf("极限反制%s并配合队友反打", reflected)
+		case victimList != "":
+			summary = fmt.Sprintf("关键技能反制并反杀%s", victimList)
+		default:
+			summary = "关键时刻极限反制敌方核心技能"
+		}
+
+	case TypeSmokeGank:
+		assistVictims := collectAssistCNs(clip.KeyEvents)
+		switch {
+		case victimList != "":
+			summary = fmt.Sprintf("开雾奇袭得手，斩杀%s", victimList)
+		case len(assistVictims) > 0:
+			summary = fmt.Sprintf("开雾奇袭配合队友击杀%s", formatHeroList(assistVictims, 3))
+		default:
+			summary = "开雾奇袭成功收割敌方英雄"
 		}
 
 	case TypeSoloKill:

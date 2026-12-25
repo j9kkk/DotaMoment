@@ -414,11 +414,17 @@ func (s *ClipSynthesizer) expandAndMerge(moments []Moment, durationSec float64) 
 			prev.assistOnly = prev.assistOnly && cur.assistOnly
 
 			// Highest priority determines type & label (tie-break by score).
+			// Preserve hero signature Variant across compound merges unless a higher-priority
+			// moment brings its own non-empty Variant.
 			if cur.priority > prev.priority || (cur.priority == prev.priority && cur.maxScore > prev.maxScore) {
 				prev.typ = cur.typ
-				prev.variant = cur.variant
+				if cur.variant != "" {
+					prev.variant = cur.variant
+				}
 				prev.label = cur.label
 				prev.priority = cur.priority
+			} else if prev.variant == "" && cur.variant != "" {
+				prev.variant = cur.variant
 			}
 
 			// Score = max(member scores) + bounded synergy bonus for distinct merged scene types.

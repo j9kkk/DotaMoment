@@ -1,0 +1,121 @@
+{
+  "case_id": "synthetic_hero_tiny",
+  "match_id": 9999000123,
+  "steam32_id": 100123,
+  "hero_npc": "npc_dota_hero_tiny",
+  "hero_cn": "小小",
+  "timeline": {
+    "MatchID": 9999000123,
+    "TickRate": 30,
+    "GameStartTick": 3000,
+    "DurationSec": 2100,
+    "Winner": 2,
+    "Target": {
+      "Index": 0,
+      "Slot": 0,
+      "Steam32": 100123,
+      "Team": 2,
+      "HeroNPC": "npc_dota_hero_tiny",
+      "HasPRStats": true,
+      "PRKills": 5,
+      "PRDeaths": 1,
+      "PRAssists": 5
+    },
+    "Players": {
+      "0": {
+        "Index": 0,
+        "Slot": 0,
+        "Steam32": 100123,
+        "Team": 2,
+        "HeroNPC": "npc_dota_hero_tiny"
+      },
+      "1": {
+        "Index": 1,
+        "Slot": 1,
+        "Steam32": 100124,
+        "Team": 2,
+        "HeroNPC": "npc_dota_hero_crystal_maiden"
+      },
+      "5": {
+        "Index": 5,
+        "Slot": 128,
+        "Steam32": 200101,
+        "Team": 3,
+        "HeroNPC": "npc_dota_hero_lion"
+      },
+      "6": {
+        "Index": 6,
+        "Slot": 129,
+        "Steam32": 200102,
+        "Team": 3,
+        "HeroNPC": "npc_dota_hero_lina"
+      },
+      "7": {
+        "Index": 7,
+        "Slot": 130,
+        "Steam32": 200103,
+        "Team": 3,
+        "HeroNPC": "npc_dota_hero_sven"
+      }
+    },
+    "KillsCount": 5,
+    "DeathsCount": 1,
+    "AssistsCount": 5,
+    "Casts": [
+      {
+        "Sec": 200.0,
+        "Caster": "npc_dota_hero_tiny",
+        "Ability": "tiny_avalanche"
+      },
+      {
+        "Sec": 600.0,
+        "Caster": "npc_dota_hero_tiny",
+        "Ability": "tiny_avalanche"
+      },
+      {
+        "Sec": 600.3,
+        "Caster": "npc_dota_hero_tiny",
+        "Ability": "tiny_toss"
+      }
+    ],
+    "Damages": [
+      {
+        "Sec": 200.5,
+        "Attacker": "npc_dota_hero_tiny",
+        "AttackerIsHero": true,
+        "Target": "npc_dota_hero_lion",
+        "Inflictor": "tiny_avalanche",
+        "Value": 300,
+        "MaxHP": 1200,
+        "RemainingHP": 900
+      },
+      {
+        "Sec": 600.8,
+        "Attacker": "npc_dota_hero_tiny",
+        "AttackerIsHero": true,
+        "Target": "npc_dota_hero_lina",
+        "Inflictor": "tiny_toss",
+        "Value": 1050,
+        "MaxHP": 1100,
+        "RemainingHP": 0
+      }
+    ],
+    "Kills": [
+      {
+        "Sec": 601.0,
+        "Attacker": "npc_dota_hero_tiny",
+        "Target": "npc_dota_hero_lina",
+        "Inflictor": "tiny_toss"
+      }
+    ],
+    "Deaths": [
+      {
+        "Sec": 601.0,
+        "Victim": "npc_dota_hero_lina",
+        "Attacker": "npc_dota_hero_tiny",
+        "TargetParticipated": true,
+        "TargetKilled": true
+      }
+    ]
+  }
+}

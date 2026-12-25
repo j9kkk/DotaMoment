@@ -4,33 +4,49 @@
   "steam32_id": 93535326,
   "hero_npc": "npc_dota_hero_mirana",
   "hero_cn": "米拉娜",
-  "clip_count": 3,
+  "clip_count": 4,
   "clips": [
     {
       "id": "clip-1",
-      "type": "solo_kill",
-      "label": "HERO KILL",
-      "label_cn": "精准单杀",
-      "summary": "高额输出单杀森海飞霞",
-      "start_tick": 31966,
-      "end_tick": 32306,
-      "start_sec": 913.2,
-      "end_sec": 924.53,
-      "score": 40,
+      "type": "smoke_gank",
+      "label": "SMOKE GANK",
+      "label_cn": "开雾奇袭",
+      "summary": "开雾奇袭配合队友击杀狙击手、食人魔魔法师",
+      "start_tick": 25202,
+      "end_tick": 25922,
+      "start_sec": 687.73,
+      "end_sec": 711.73,
+      "score": 48,
       "key_events": [
         {
-          "sec": 920.53,
-          "type": "kill",
-          "target": "npc_dota_hero_hoodwink",
-          "role": "climax",
-          "weight": 5,
-          "desc": "击杀 森海飞霞",
-          "target_slot": 128
+          "sec": 692.17,
+          "type": "smoke_break",
+          "role": "setup",
+          "weight": 4.5,
+          "detail": "item_smoke_of_deceit",
+          "desc": "开雾破雾奇袭"
+        },
+        {
+          "sec": 697.4,
+          "type": "assist",
+          "target": "npc_dota_hero_sniper",
+          "role": "aftermath",
+          "weight": 2,
+          "desc": "助攻 狙击手",
+          "target_slot": 130
+        },
+        {
+          "sec": 708.87,
+          "type": "assist",
+          "target": "npc_dota_hero_ogre_magi",
+          "role": "aftermath",
+          "weight": 2,
+          "desc": "助攻 食人魔魔法师",
+          "target_slot": 132
         }
       ],
       "tags": [
-        "solo_kill",
-        "solo_damage"
+        "smoke_gank"
       ],
       "camera": {
         "mode": "hero_chase",
@@ -80,15 +96,63 @@
     },
     {
       "id": "clip-3",
+      "type": "smoke_gank",
+      "label": "SMOKE GANK",
+      "label_cn": "开雾奇袭",
+      "summary": "开雾奇袭配合队友击杀森海飞霞、末日使者",
+      "start_tick": 41596,
+      "end_tick": 42316,
+      "start_sec": 1234.2,
+      "end_sec": 1258.2,
+      "score": 48,
+      "key_events": [
+        {
+          "sec": 1237.77,
+          "type": "smoke_break",
+          "role": "setup",
+          "weight": 4.5,
+          "detail": "item_smoke_of_deceit",
+          "desc": "开雾破雾奇袭"
+        },
+        {
+          "sec": 1248.33,
+          "type": "assist",
+          "target": "npc_dota_hero_hoodwink",
+          "role": "aftermath",
+          "weight": 2,
+          "desc": "助攻 森海飞霞",
+          "target_slot": 128
+        },
+        {
+          "sec": 1255.93,
+          "type": "assist",
+          "target": "npc_dota_hero_doom_bringer",
+          "role": "aftermath",
+          "weight": 2,
+          "desc": "助攻 末日使者",
+          "target_slot": 129
+        }
+      ],
+      "tags": [
+        "smoke_gank"
+      ],
+      "camera": {
+        "mode": "hero_chase",
+        "reason": "default"
+      }
+    },
+    {
+      "id": "clip-4",
       "type": "skillshot_kill",
+      "variant": "mirana_long_arrow",
       "label": "SKILLSHOT KILL",
       "label_cn": "预判狙杀",
       "summary": "超远狙杀，2152码月神之箭狙杀末日使者，同段击杀斯拉克",
-      "start_tick": 65992,
-      "end_tick": 66832,
-      "start_sec": 2047.4,
-      "end_sec": 2075.4,
-      "score": 78,
+      "start_tick": 66033,
+      "end_tick": 66873,
+      "start_sec": 2048.77,
+      "end_sec": 2076.77,
+      "score": 84,
       "key_events": [
         {
           "sec": 2053.93,
@@ -103,7 +167,7 @@
           "type": "kill",
           "target": "npc_dota_hero_doom_bringer",
           "role": "climax",
-          "weight": 7,
+          "weight": 8,
           "detail": "mirana_arrow",
           "desc": "月神之箭 击杀 末日使者",
           "target_slot": 129
@@ -119,12 +183,38 @@
           "target_slot": 131
         },
         {
+          "sec": 2071.4,
+          "type": "assist",
+          "target": "npc_dota_hero_ogre_magi",
+          "role": "aftermath",
+          "weight": 2,
+          "desc": "助攻 食人魔魔法师",
+          "target_slot": 132
+        },
+        {
           "sec": 2072.13,
           "type": "low_hp",
           "role": "setup",
-          "weight": 3,
+          "weight": 3.5,
           "detail": "hp_0%",
           "desc": "残血 0%"
+        },
+        {
+          "sec": 2073.6,
+          "type": "assist",
+          "target": "npc_dota_hero_hoodwink",
+          "role": "aftermath",
+          "weight": 2,
+          "desc": "助攻 森海飞霞",
+          "target_slot": 128
+        },
+        {
+          "sec": 2074.2,
+          "type": "escape",
+          "role": "climax",
+          "weight": 7,
+          "detail": "mirana_leap",
+          "desc": "Mirana Leap极限逃生"
         }
       ],
       "tags": [
@@ -133,8 +223,11 @@
         "clutch",
         "multikill",
         "double_kill",
+        "skillshot_kill",
+        "hero_signature",
         "skillshot",
-        "skillshot_kill"
+        "great_escape",
+        "clutch_survived"
       ],
       "camera": {
         "mode": "hero_chase",

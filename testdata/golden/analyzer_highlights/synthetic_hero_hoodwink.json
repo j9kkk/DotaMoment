@@ -1,0 +1,84 @@
+{
+  "case_id": "synthetic_hero_hoodwink",
+  "match_id": 9999000104,
+  "steam32_id": 100104,
+  "hero_npc": "npc_dota_hero_hoodwink",
+  "hero_cn": "森海飞霞",
+  "clip_count": 2,
+  "clips": [
+    {
+      "id": "clip-1",
+      "type": "solo_kill",
+      "label": "HERO KILL",
+      "label_cn": "精准单杀",
+      "summary": "一箭穿心击杀莱恩",
+      "start_tick": 8850,
+      "end_tick": 9120,
+      "start_sec": 195,
+      "end_sec": 204,
+      "score": 38,
+      "key_events": [
+        {
+          "sec": 200,
+          "type": "kill",
+          "target": "npc_dota_hero_lion",
+          "role": "climax",
+          "weight": 5,
+          "detail": "hoodwink_sharpshooter",
+          "desc": "一箭穿心 击杀 莱恩",
+          "target_slot": 128
+        }
+      ],
+      "tags": [
+        "solo_kill"
+      ],
+      "camera": {
+        "mode": "hero_chase",
+        "reason": "default"
+      }
+    },
+    {
+      "id": "clip-2",
+      "type": "skillshot_kill",
+      "variant": "hoodwink_sharpshooter_snipe",
+      "label": "SKILLSHOT KILL",
+      "label_cn": "预判狙杀",
+      "summary": "超远狙杀，1900码一箭穿心狙杀莉娜",
+      "start_tick": 20820,
+      "end_tick": 21120,
+      "start_sec": 594,
+      "end_sec": 604,
+      "score": 69,
+      "key_events": [
+        {
+          "sec": 599,
+          "type": "cast",
+          "role": "setup",
+          "weight": 3.5,
+          "detail": "hoodwink_sharpshooter",
+          "desc": "预判释放 一箭穿心"
+        },
+        {
+          "sec": 600,
+          "type": "kill",
+          "target": "npc_dota_hero_lina",
+          "role": "climax",
+          "weight": 8,
+          "detail": "hoodwink_sharpshooter",
+          "desc": "一箭穿心 击杀 莉娜",
+          "target_slot": 129
+        }
+      ],
+      "tags": [
+        "skillshot_kill",
+        "hero_signature",
+        "long_range",
+        "skillshot"
+      ],
+      "camera": {
+        "mode": "hero_chase",
+        "reason": "rule:skillshot_long_range"
+      }
+    }
+  ]
+}

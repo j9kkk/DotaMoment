@@ -1,0 +1,50 @@
+{
+  "case_id": "synthetic_hero_kunkka",
+  "match_id": 9999000124,
+  "steam32_id": 100124,
+  "hero_npc": "npc_dota_hero_kunkka",
+  "hero_cn": "昆卡",
+  "clip_count": 1,
+  "clips": [
+    {
+      "id": "clip-1",
+      "type": "big_ultimate",
+      "variant": "kunkka_x_boat_combo",
+      "label": "BIG ULTIMATE",
+      "label_cn": "完美团控",
+      "summary": "关键大招完美团控开团，收割莱恩",
+      "start_tick": 20850,
+      "end_tick": 21285,
+      "start_sec": 595,
+      "end_sec": 609.5,
+      "score": 66,
+      "key_events": [
+        {
+          "sec": 600,
+          "type": "cast",
+          "role": "climax",
+          "weight": 8,
+          "detail": "kunkka_x_marks_the_spot",
+          "desc": "预判释放 X标记"
+        },
+        {
+          "sec": 603.5,
+          "type": "kill",
+          "target": "npc_dota_hero_lion",
+          "role": "climax",
+          "weight": 5,
+          "detail": "kunkka_ghostship",
+          "desc": "幽灵船 击杀 莱恩",
+          "target_slot": 128
+        }
+      ],
+      "tags": [
+        "hero_signature"
+      ],
+      "camera": {
+        "mode": "hero_chase",
+        "reason": "default"
+      }
+    }
+  ]
+}

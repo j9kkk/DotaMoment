@@ -1,0 +1,60 @@
+{
+  "case_id": "synthetic_hero_tidehunter",
+  "match_id": 9999000113,
+  "steam32_id": 100113,
+  "hero_npc": "npc_dota_hero_tidehunter",
+  "hero_cn": "潮汐猎人",
+  "clip_count": 1,
+  "clips": [
+    {
+      "id": "clip-1",
+      "type": "big_ultimate",
+      "variant": "tidehunter_ravage_slam",
+      "label": "BIG ULTIMATE",
+      "label_cn": "完美团控",
+      "summary": "毁灭完美团控多名敌人，助力团战获胜",
+      "start_tick": 20850,
+      "end_tick": 21291,
+      "start_sec": 595,
+      "end_sec": 609.7,
+      "score": 65,
+      "key_events": [
+        {
+          "sec": 600,
+          "type": "ultimate",
+          "role": "climax",
+          "weight": 9,
+          "detail": "tidehunter_ravage",
+          "desc": "毁灭 团控"
+        },
+        {
+          "sec": 602.5,
+          "type": "assist",
+          "target": "npc_dota_hero_lion",
+          "role": "aftermath",
+          "weight": 2,
+          "desc": "助攻 莱恩",
+          "target_slot": 128
+        },
+        {
+          "sec": 603.7,
+          "type": "assist",
+          "target": "npc_dota_hero_lina",
+          "role": "aftermath",
+          "weight": 2,
+          "desc": "助攻 莉娜",
+          "target_slot": 129
+        }
+      ],
+      "tags": [
+        "big_ultimate",
+        "hero_signature",
+        "teamfight_setup"
+      ],
+      "camera": {
+        "mode": "hero_chase",
+        "reason": "default"
+      }
+    }
+  ]
+}

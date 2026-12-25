@@ -1,0 +1,107 @@
+{
+  "case_id": "synthetic_hero_rubick_ult",
+  "match_id": 9999000120,
+  "steam32_id": 100120,
+  "hero_npc": "npc_dota_hero_rubick",
+  "hero_cn": "拉比克",
+  "timeline": {
+    "MatchID": 9999000120,
+    "TickRate": 30,
+    "GameStartTick": 3000,
+    "DurationSec": 2100,
+    "Winner": 2,
+    "Target": {
+      "Index": 0,
+      "Slot": 0,
+      "Steam32": 100120,
+      "Team": 2,
+      "HeroNPC": "npc_dota_hero_rubick",
+      "HasPRStats": true,
+      "PRKills": 5,
+      "PRDeaths": 1,
+      "PRAssists": 5
+    },
+    "Players": {
+      "0": {
+        "Index": 0,
+        "Slot": 0,
+        "Steam32": 100120,
+        "Team": 2,
+        "HeroNPC": "npc_dota_hero_rubick"
+      },
+      "1": {
+        "Index": 1,
+        "Slot": 1,
+        "Steam32": 100121,
+        "Team": 2,
+        "HeroNPC": "npc_dota_hero_crystal_maiden"
+      },
+      "5": {
+        "Index": 5,
+        "Slot": 128,
+        "Steam32": 200101,
+        "Team": 3,
+        "HeroNPC": "npc_dota_hero_lion"
+      },
+      "6": {
+        "Index": 6,
+        "Slot": 129,
+        "Steam32": 200102,
+        "Team": 3,
+        "HeroNPC": "npc_dota_hero_lina"
+      },
+      "7": {
+        "Index": 7,
+        "Slot": 130,
+        "Steam32": 200103,
+        "Team": 3,
+        "HeroNPC": "npc_dota_hero_sven"
+      }
+    },
+    "KillsCount": 5,
+    "DeathsCount": 1,
+    "AssistsCount": 5,
+    "Casts": [
+      {
+        "Sec": 200.0,
+        "Caster": "npc_dota_hero_rubick",
+        "Ability": "rubick_spell_steal",
+        "IsUltimate": true
+      },
+      {
+        "Sec": 202.0,
+        "Caster": "npc_dota_hero_rubick",
+        "Ability": "lion_impale"
+      },
+      {
+        "Sec": 600.0,
+        "Caster": "npc_dota_hero_rubick",
+        "Ability": "rubick_spell_steal",
+        "IsUltimate": true
+      },
+      {
+        "Sec": 602.0,
+        "Caster": "npc_dota_hero_rubick",
+        "Ability": "enigma_black_hole",
+        "IsUltimate": true
+      }
+    ],
+    "Kills": [
+      {
+        "Sec": 604.0,
+        "Attacker": "npc_dota_hero_rubick",
+        "Target": "npc_dota_hero_lion",
+        "Inflictor": "enigma_black_hole"
+      }
+    ],
+    "Deaths": [
+      {
+        "Sec": 604.0,
+        "Victim": "npc_dota_hero_lion",
+        "Attacker": "npc_dota_hero_rubick",
+        "TargetParticipated": true,
+        "TargetKilled": true
+      }
+    ]
+  }
+}

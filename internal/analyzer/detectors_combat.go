@@ -249,19 +249,15 @@ func (GodlikeDetector) Detect(tl *MatchTimeline) []Moment {
 	meta := GodlikeDetector{}.Meta()
 	targetNPC := tl.TargetNPC()
 
-	var engineStreaks, shutdowns []KillstreakRecord
+	var engineStreaks []KillstreakRecord
 	for _, rec := range tl.Killstreaks {
 		if rec.Attacker == targetNPC {
 			engineStreaks = append(engineStreaks, KillstreakRecord{Sec: rec.Sec, Streak: rec.Streak})
 		}
 	}
-	for _, rec := range tl.EndKillstreaks {
-		if rec.Attacker == targetNPC {
-			shutdowns = append(shutdowns, KillstreakRecord{Sec: rec.Sec, Streak: rec.Streak})
-		}
-	}
 
-	events := GodlikeEvents(tl.TargetKillSecs(), tl.TargetRealDeathSecs(), engineStreaks, shutdowns)
+	// 终结敌方连杀已由独立的 ShutdownDetector 负责，GodlikeDetector 专注识别主角自身 >=9 连杀超神。
+	events := GodlikeEvents(tl.TargetKillSecs(), tl.TargetRealDeathSecs(), engineStreaks, nil)
 	if len(events) == 0 {
 		return nil
 	}

@@ -1,0 +1,60 @@
+{
+  "case_id": "synthetic_hero_storm_spirit",
+  "match_id": 9999000122,
+  "steam32_id": 100122,
+  "hero_npc": "npc_dota_hero_storm_spirit",
+  "hero_cn": "风暴之灵",
+  "clip_count": 1,
+  "clips": [
+    {
+      "id": "clip-1",
+      "type": "burst_delete",
+      "variant": "storm_zip_burst",
+      "label": "BURST DELETE",
+      "label_cn": "瞬间秒杀",
+      "summary": "2秒内球状闪电瞬间秒杀莉娜",
+      "start_tick": 20850,
+      "end_tick": 21150,
+      "start_sec": 595,
+      "end_sec": 605,
+      "score": 61,
+      "key_events": [
+        {
+          "sec": 600,
+          "type": "cast",
+          "role": "climax",
+          "weight": 8,
+          "detail": "storm_spirit_ball_lightning",
+          "desc": "预判释放 球状闪电"
+        },
+        {
+          "sec": 600.8,
+          "type": "burst_start",
+          "target": "npc_dota_hero_lina",
+          "role": "setup",
+          "weight": 3,
+          "desc": "爆发集火 莉娜",
+          "target_slot": 129
+        },
+        {
+          "sec": 601,
+          "type": "kill",
+          "target": "npc_dota_hero_lina",
+          "role": "climax",
+          "weight": 6.5,
+          "detail": "storm_spirit_ball_lightning",
+          "desc": "球状闪电 击杀 莉娜",
+          "target_slot": 129
+        }
+      ],
+      "tags": [
+        "hero_signature",
+        "burst_delete"
+      ],
+      "camera": {
+        "mode": "hero_chase",
+        "reason": "default"
+      }
+    }
+  ]
+}

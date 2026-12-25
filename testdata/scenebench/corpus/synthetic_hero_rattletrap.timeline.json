@@ -1,0 +1,111 @@
+{
+  "case_id": "synthetic_hero_rattletrap",
+  "match_id": 9999000103,
+  "steam32_id": 100103,
+  "hero_npc": "npc_dota_hero_rattletrap",
+  "hero_cn": "发条技师",
+  "timeline": {
+    "MatchID": 9999000103,
+    "TickRate": 30,
+    "GameStartTick": 3000,
+    "DurationSec": 2100,
+    "Winner": 2,
+    "Target": {
+      "Index": 0,
+      "Slot": 0,
+      "Steam32": 100103,
+      "Team": 2,
+      "HeroNPC": "npc_dota_hero_rattletrap",
+      "HasPRStats": true,
+      "PRKills": 5,
+      "PRDeaths": 1,
+      "PRAssists": 5
+    },
+    "Players": {
+      "0": {
+        "Index": 0,
+        "Slot": 0,
+        "Steam32": 100103,
+        "Team": 2,
+        "HeroNPC": "npc_dota_hero_rattletrap"
+      },
+      "1": {
+        "Index": 1,
+        "Slot": 1,
+        "Steam32": 100104,
+        "Team": 2,
+        "HeroNPC": "npc_dota_hero_crystal_maiden"
+      },
+      "5": {
+        "Index": 5,
+        "Slot": 128,
+        "Steam32": 200101,
+        "Team": 3,
+        "HeroNPC": "npc_dota_hero_lion"
+      },
+      "6": {
+        "Index": 6,
+        "Slot": 129,
+        "Steam32": 200102,
+        "Team": 3,
+        "HeroNPC": "npc_dota_hero_lina"
+      },
+      "7": {
+        "Index": 7,
+        "Slot": 130,
+        "Steam32": 200103,
+        "Team": 3,
+        "HeroNPC": "npc_dota_hero_sven"
+      }
+    },
+    "KillsCount": 5,
+    "DeathsCount": 1,
+    "AssistsCount": 5,
+    "Casts": [
+      {
+        "Sec": 199.0,
+        "Caster": "npc_dota_hero_rattletrap",
+        "Ability": "rattletrap_hookshot"
+      },
+      {
+        "Sec": 599.0,
+        "Caster": "npc_dota_hero_rattletrap",
+        "Ability": "rattletrap_hookshot"
+      }
+    ],
+    "Kills": [
+      {
+        "Sec": 200.0,
+        "Attacker": "npc_dota_hero_rattletrap",
+        "Target": "npc_dota_hero_lion",
+        "Inflictor": "rattletrap_hookshot",
+        "Distance": 400,
+        "VisibleToAttackerTeam": true
+      },
+      {
+        "Sec": 600.0,
+        "Attacker": "npc_dota_hero_rattletrap",
+        "Target": "npc_dota_hero_lina",
+        "Inflictor": "rattletrap_hookshot",
+        "Distance": 1800,
+        "VisibleToAttackerTeam": true
+      }
+    ],
+    "Deaths": [
+      {
+        "Sec": 200.0,
+        "Victim": "npc_dota_hero_lion",
+        "Attacker": "npc_dota_hero_rattletrap",
+        "TargetParticipated": true,
+        "TargetKilled": true
+      },
+      {
+        "Sec": 600.0,
+        "Victim": "npc_dota_hero_lina",
+        "Attacker": "npc_dota_hero_rattletrap",
+        "TargetParticipated": true,
+        "TargetKilled": true
+      }
+    ]
+  }
+}

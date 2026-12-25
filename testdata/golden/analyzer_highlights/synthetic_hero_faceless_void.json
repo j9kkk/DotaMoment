@@ -1,0 +1,60 @@
+{
+  "case_id": "synthetic_hero_faceless_void",
+  "match_id": 9999000114,
+  "steam32_id": 100114,
+  "hero_npc": "npc_dota_hero_faceless_void",
+  "hero_cn": "虚空假面",
+  "clip_count": 1,
+  "clips": [
+    {
+      "id": "clip-1",
+      "type": "big_ultimate",
+      "variant": "void_chronosphere_wipe",
+      "label": "BIG ULTIMATE",
+      "label_cn": "完美团控",
+      "summary": "时间结界完美团控多名敌人，助力团战获胜",
+      "start_tick": 20850,
+      "end_tick": 21291,
+      "start_sec": 595,
+      "end_sec": 609.7,
+      "score": 67,
+      "key_events": [
+        {
+          "sec": 600,
+          "type": "ultimate",
+          "role": "climax",
+          "weight": 9,
+          "detail": "faceless_void_chronosphere",
+          "desc": "时间结界 团控"
+        },
+        {
+          "sec": 602.5,
+          "type": "assist",
+          "target": "npc_dota_hero_lion",
+          "role": "aftermath",
+          "weight": 2,
+          "desc": "助攻 莱恩",
+          "target_slot": 128
+        },
+        {
+          "sec": 603.7,
+          "type": "assist",
+          "target": "npc_dota_hero_lina",
+          "role": "aftermath",
+          "weight": 2,
+          "desc": "助攻 莉娜",
+          "target_slot": 129
+        }
+      ],
+      "tags": [
+        "big_ultimate",
+        "hero_signature",
+        "teamfight_setup"
+      ],
+      "camera": {
+        "mode": "hero_chase",
+        "reason": "default"
+      }
+    }
+  ]
+}

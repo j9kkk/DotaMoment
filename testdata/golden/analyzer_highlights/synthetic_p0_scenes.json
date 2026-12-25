@@ -1,0 +1,149 @@
+{
+  "case_id": "synthetic_p0_scenes",
+  "match_id": 9999000003,
+  "steam32_id": 100003,
+  "hero_npc": "npc_dota_hero_skeleton_king",
+  "hero_cn": "冥魂大帝",
+  "clip_count": 4,
+  "clips": [
+    {
+      "id": "clip-1",
+      "type": "first_blood",
+      "label": "FIRST BLOOD",
+      "label_cn": "一血斩获",
+      "summary": "一血！击杀莱恩",
+      "start_tick": 6360,
+      "end_tick": 6720,
+      "start_sec": 112,
+      "end_sec": 124,
+      "score": 55,
+      "key_events": [
+        {
+          "sec": 120,
+          "type": "kill",
+          "target": "npc_dota_hero_lion",
+          "role": "climax",
+          "weight": 7,
+          "desc": "击杀 莱恩",
+          "target_slot": 128
+        }
+      ],
+      "tags": [
+        "solo_kill",
+        "first_blood"
+      ],
+      "camera": {
+        "mode": "hero_chase",
+        "reason": "default"
+      }
+    },
+    {
+      "id": "clip-2",
+      "type": "shutdown",
+      "label": "SHUTDOWN",
+      "label_cn": "终结连杀",
+      "summary": "终结敌方高连杀，击杀莉娜",
+      "start_tick": 19320,
+      "end_tick": 19635,
+      "start_sec": 544,
+      "end_sec": 554.5,
+      "score": 56,
+      "key_events": [
+        {
+          "sec": 550,
+          "type": "kill",
+          "target": "npc_dota_hero_lina",
+          "role": "climax",
+          "weight": 7.5,
+          "desc": "击杀 莉娜",
+          "target_slot": 129
+        }
+      ],
+      "tags": [
+        "shutdown"
+      ],
+      "camera": {
+        "mode": "hero_chase",
+        "reason": "default"
+      }
+    },
+    {
+      "id": "clip-3",
+      "type": "reincarnation_turn",
+      "label": "REINCARNATION TURN",
+      "label_cn": "复活反杀",
+      "summary": "触发重生反打翻盘，收割斯温",
+      "start_tick": 29820,
+      "end_tick": 30420,
+      "start_sec": 894,
+      "end_sec": 914,
+      "score": 66,
+      "key_events": [
+        {
+          "sec": 900,
+          "type": "reincarnation",
+          "role": "setup",
+          "weight": 5.5,
+          "desc": "触发重生再战"
+        },
+        {
+          "sec": 909,
+          "type": "kill",
+          "target": "npc_dota_hero_sven",
+          "role": "climax",
+          "weight": 6,
+          "desc": "击杀 斯温",
+          "target_slot": 130
+        }
+      ],
+      "tags": [
+        "reincarnation_turn"
+      ],
+      "camera": {
+        "mode": "hero_chase",
+        "reason": "default"
+      }
+    },
+    {
+      "id": "clip-4",
+      "type": "spell_counter",
+      "label": "SPELL COUNTER",
+      "label_cn": "法术反制",
+      "summary": "极限反制死亡一指，反手击杀莱恩",
+      "start_tick": 41850,
+      "end_tick": 42255,
+      "start_sec": 1295,
+      "end_sec": 1308.5,
+      "score": 62,
+      "key_events": [
+        {
+          "sec": 1300,
+          "type": "spell_reflect",
+          "target": "npc_dota_hero_lion",
+          "role": "climax",
+          "weight": 7,
+          "detail": "lion_finger_of_death",
+          "desc": "反制抵挡 死亡一指",
+          "target_slot": 128
+        },
+        {
+          "sec": 1304,
+          "type": "kill",
+          "target": "npc_dota_hero_lion",
+          "role": "climax",
+          "weight": 5,
+          "desc": "击杀 莱恩",
+          "target_slot": 128
+        }
+      ],
+      "tags": [
+        "spell_counter",
+        "spell_reflect"
+      ],
+      "camera": {
+        "mode": "hero_chase",
+        "reason": "default"
+      }
+    }
+  ]
+}

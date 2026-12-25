@@ -28,6 +28,7 @@ type CorpusCase struct {
 type Annotation struct {
 	CaseID   string  `json:"case_id"`
 	Scene    string  `json:"scene"`
+	Variant  string  `json:"variant,omitempty"`
 	StartSec float64 `json:"start_sec"`
 	EndSec   float64 `json:"end_sec"`
 	Verdict  string  `json:"verdict"` // "tp" | "fp"
@@ -66,6 +67,7 @@ type BenchReport struct {
 	AnnotatedTotal   int                   `json:"annotated_total,omitempty"`
 	OverallPrecision *float64              `json:"overall_precision,omitempty"`
 	Scenes           map[string]SceneStats `json:"scenes"`
+	Variants         map[string]SceneStats `json:"variants,omitempty"`
 	Cases            []CaseResult          `json:"cases"`
 }
 
@@ -196,6 +198,7 @@ func RunBenchmark(eng *analyzer.Engine, corpus []CorpusCase, anns []Annotation) 
 		fp       int
 	}
 	byScene := make(map[string]*acc)
+	byVariant := make(map[string]*acc)
 	cases := make([]CaseResult, 0, len(corpus))
 	totalClips := 0
 	totalTP, totalFP := 0, 0
@@ -237,13 +240,35 @@ func RunBenchmark(eng *analyzer.Engine, corpus []CorpusCase, anns []Annotation) 
 			if cl.Score > st.maxScore {
 				st.maxScore = cl.Score
 			}
+			var vst *acc
+			if cl.Variant != "" {
+				vst = byVariant[cl.Variant]
+				if vst == nil {
+					vst = &acc{minScore: math.MaxInt}
+					byVariant[cl.Variant] = vst
+				}
+				vst.hits++
+				vst.scoreSum += cl.Score
+				if cl.Score < vst.minScore {
+					vst.minScore = cl.Score
+				}
+				if cl.Score > vst.maxScore {
+					vst.maxScore = cl.Score
+				}
+			}
 			if verdict := matchAnnotation(cl, caseAnns, usedAnns); verdict != "" {
 				switch verdict {
 				case "tp":
 					st.tp++
+					if vst != nil {
+						vst.tp++
+					}
 					totalTP++
 				case "fp":
 					st.fp++
+					if vst != nil {
+						vst.fp++
+					}
 					totalFP++
 				}
 			}
@@ -277,6 +302,35 @@ func RunBenchmark(eng *analyzer.Engine, corpus []CorpusCase, anns []Annotation) 
 		scenes[sc] = ss
 	}
 
+	var variants map[string]SceneStats
+	if len(byVariant) > 0 {
+		variants = make(map[string]SceneStats, len(byVariant))
+		for vid, st := range byVariant {
+			minS := st.minScore
+			if minS == math.MaxInt {
+				minS = 0
+			}
+			avg := 0.0
+			if st.hits > 0 {
+				avg = math.Round((float64(st.scoreSum)/float64(st.hits))*100) / 100
+			}
+			vs := SceneStats{
+				Scene:       vid,
+				Hits:        st.hits,
+				MinScore:    minS,
+				AvgScore:    avg,
+				MaxScore:    st.maxScore,
+				AnnotatedTP: st.tp,
+				AnnotatedFP: st.fp,
+			}
+			if st.tp+st.fp > 0 {
+				p := math.Round((float64(st.tp)/float64(st.tp+st.fp))*10000) / 10000
+				vs.Precision = &p
+			}
+			variants[vid] = vs
+		}
+	}
+
 	avgClips := 0.0
 	if len(corpus) > 0 {
 		avgClips = math.Round((float64(totalClips)/float64(len(corpus)))*100) / 100
@@ -287,6 +341,7 @@ func RunBenchmark(eng *analyzer.Engine, corpus []CorpusCase, anns []Annotation) 
 		TotalClips:      totalClips,
 		AvgClipsPerCase: avgClips,
 		Scenes:          scenes,
+		Variants:        variants,
 		Cases:           cases,
 	}
 	if totalTP+totalFP > 0 {
@@ -303,6 +358,9 @@ func matchAnnotation(cl analyzer.Clip, anns []Annotation, used []bool) string {
 			continue
 		}
 		if a.Scene != "" && a.Scene != cl.Type {
+			continue
+		}
+		if a.Variant != "" && a.Variant != cl.Variant {
 			continue
 		}
 		if cl.StartSec <= a.EndSec+1.0 && a.StartSec <= cl.EndSec+1.0 {
@@ -357,6 +415,37 @@ func CompareBaseline(current, baseline BenchReport, maxDriftPct float64) []strin
 			diffs = append(diffs, fmt.Sprintf("scene %s hits drift %.1f%% exceeds %.1f%% (baseline=%d current=%d)", k, drift, maxDriftPct, bHits, cHits))
 		}
 	}
+
+	allVariants := make(map[string]struct{})
+	for k := range baseline.Variants {
+		allVariants[k] = struct{}{}
+	}
+	for k := range current.Variants {
+		allVariants[k] = struct{}{}
+	}
+	vkeys := make([]string, 0, len(allVariants))
+	for k := range allVariants {
+		vkeys = append(vkeys, k)
+	}
+	sort.Strings(vkeys)
+	for _, k := range vkeys {
+		bHits := baseline.Variants[k].Hits
+		cHits := current.Variants[k].Hits
+		if bHits == cHits {
+			continue
+		}
+		if maxDriftPct <= 0 {
+			diffs = append(diffs, fmt.Sprintf("variant %s hits changed: baseline=%d current=%d", k, bHits, cHits))
+			continue
+		}
+		if bHits == 0 {
+			continue
+		}
+		drift := math.Abs(float64(cHits-bHits)) / float64(bHits) * 100.0
+		if drift > maxDriftPct+1e-9 {
+			diffs = append(diffs, fmt.Sprintf("variant %s hits drift %.1f%% exceeds %.1f%% (baseline=%d current=%d)", k, drift, maxDriftPct, bHits, cHits))
+		}
+	}
 	return diffs
 }
 
@@ -384,6 +473,17 @@ func CheckPrecision(rep BenchReport, minPrecision float64) []string {
 		st := rep.Scenes[k]
 		if st.Precision != nil && *st.Precision < minPrecision {
 			errs = append(errs, fmt.Sprintf("scene %s precision %.2f%% < %.2f%% (tp=%d fp=%d)", k, *st.Precision*100, minPrecision*100, st.AnnotatedTP, st.AnnotatedFP))
+		}
+	}
+	vkeys := make([]string, 0, len(rep.Variants))
+	for k := range rep.Variants {
+		vkeys = append(vkeys, k)
+	}
+	sort.Strings(vkeys)
+	for _, k := range vkeys {
+		st := rep.Variants[k]
+		if st.Precision != nil && *st.Precision < minPrecision {
+			errs = append(errs, fmt.Sprintf("variant %s precision %.2f%% < %.2f%% (tp=%d fp=%d)", k, *st.Precision*100, minPrecision*100, st.AnnotatedTP, st.AnnotatedFP))
 		}
 	}
 	return errs

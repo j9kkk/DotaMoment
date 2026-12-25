@@ -186,6 +186,15 @@ type rawFirstBloodEntry struct {
 	target   string
 }
 
+type rawHPSample struct {
+	tick  uint32
+	hp    int
+	maxHP int
+	hpPct float64
+}
+
+const heroHPSampleMinTicks uint32 = 15 // ~0.5s @ 30Hz 稀疏血量采样节流
+
 type recentDmgVis struct {
 	tick uint32
 	vis  bool
@@ -248,6 +257,9 @@ func ExtractTimeline(path string, opts Options) (*MatchTimeline, error) {
 		lastPos           = map[string]rawPosSample{}
 		rawPositions      = map[string][]rawPosSample{}
 		rawMaxHPs         = map[string][]rawMaxHPSample{}
+		lastHPSample      = map[string]rawHPSample{}
+		rawHPSamples      = map[string][]rawHPSample{}
+		rawUnitOwners     = map[string]map[int]bool{}
 		lastEcoSampleTick = map[int]uint32{}
 		latestEco         = map[int]rawEcoSample{}
 		rawEcoSamples     = map[int][]rawEcoSample{}
@@ -417,11 +429,21 @@ func ExtractTimeline(path string, opts Options) (*MatchTimeline, error) {
 				}
 			}
 
-			// 追踪最大血量变化。
+			// 追踪最大血量与低血量/大幅变动时的稀疏当前血量采样（供丝血逃生/极限救人查询）。
 			if maxHP, ok := asInt(e.Get("m_iMaxHealth")); ok && maxHP > 0 {
 				if int(maxHP) != lastMaxHP[npc] {
 					lastMaxHP[npc] = int(maxHP)
 					rawMaxHPs[npc] = append(rawMaxHPs[npc], rawMaxHPSample{tick: p.Tick, maxHP: int(maxHP)})
+				}
+				if hp, okHP := asInt(e.Get("m_iHealth")); okHP && hp >= 0 {
+					pct := float64(hp) / float64(maxHP)
+					prev, hasPrev := lastHPSample[npc]
+					delta := math.Abs(pct - prev.hpPct)
+					if !hasPrev || (p.Tick >= prev.tick+heroHPSampleMinTicks && (pct <= 0.25 || delta >= 0.15)) {
+						s := rawHPSample{tick: p.Tick, hp: int(hp), maxHP: int(maxHP), hpPct: pct}
+						lastHPSample[npc] = s
+						rawHPSamples[npc] = append(rawHPSamples[npc], s)
+					}
 				}
 			}
 
@@ -443,6 +465,46 @@ func ExtractTimeline(path string, opts Options) (*MatchTimeline, error) {
 						s := rawPosSample{tick: p.Tick, x: x, y: y}
 						lastPos[npc] = s
 						rawPositions[npc] = append(rawPositions[npc], s)
+					}
+				}
+			}
+		case strings.HasPrefix(cn, "CDOTA_") &&
+			!strings.HasPrefix(cn, "CDOTA_Unit_Hero_") &&
+			!strings.HasPrefix(cn, "CDOTA_Ability_") &&
+			!strings.HasPrefix(cn, "CDOTA_Item_") &&
+			!op.Flag(manta.EntityOpDeleted):
+			// 记录非英雄召唤物/守卫/小熊/幻灵等的归属玩家索引（Source 2 EntityNames + m_nPlayerOwnerID / m_hOwnerNPC）。
+			if idx, okIdx := e.GetInt32("m_pEntity.m_nameStringTableIndex"); okIdx && idx >= 0 {
+				if unitName, okName := p.LookupStringByIndex("EntityNames", idx); okName && isTrackableOwnedUnit(unitName) {
+					pIdx := -1
+					if pid, okPID := asInt(e.Get("m_nPlayerOwnerID")); okPID && pid >= 0 && pid%2 == 0 {
+						cand := int(pid) / 2
+						if cand >= 0 && cand <= 9 {
+							pIdx = cand
+						}
+					} else if pid2, okPID2 := asInt(e.Get("m_iPlayerOwnerID")); okPID2 && pid2 >= 0 && pid2%2 == 0 {
+						cand := int(pid2) / 2
+						if cand >= 0 && cand <= 9 {
+							pIdx = cand
+						}
+					}
+					if pIdx < 0 {
+						if hOwner, okH := e.GetUint64("m_hOwnerNPC"); okH && hOwner != 0 && hOwner != 16777215 {
+							if oe := p.FindEntityByHandle(hOwner); oe != nil {
+								if pid, okPID := asInt(oe.Get("m_nPlayerOwnerID")); okPID && pid >= 0 && pid%2 == 0 {
+									cand := int(pid) / 2
+									if cand >= 0 && cand <= 9 {
+										pIdx = cand
+									}
+								}
+							}
+						}
+					}
+					if pIdx >= 0 {
+						if rawUnitOwners[unitName] == nil {
+							rawUnitOwners[unitName] = map[int]bool{}
+						}
+						rawUnitOwners[unitName][pIdx] = true
 					}
 				}
 			}
@@ -921,7 +983,28 @@ func ExtractTimeline(path string, opts Options) (*MatchTimeline, error) {
 		EnemyDeaths:     enemyDeaths,
 		HeroPositions:   make(map[string][]HeroPosSample, len(rawPositions)),
 		HeroMaxHPs:      make(map[string][]HeroMaxHPSample, len(rawMaxHPs)),
+		HeroHPSamples:   make(map[string][]HeroHPSample, len(rawHPSamples)),
 		NetWorthSamples: make(map[int][]PlayerEconomySample, len(rawEcoSamples)),
+		UnitOwners:      make(map[string]string, len(rawUnitOwners)),
+	}
+	// 仅对本局内归属唯一玩家的专属单位写入 UnitOwners，避免多玩家共享通用实体被误归属。
+	for unitName, ownerSet := range rawUnitOwners {
+		if len(ownerSet) != 1 {
+			continue
+		}
+		for pIdx := range ownerSet {
+			if pl := tlPlayers[pIdx]; pl != nil && pl.HeroNPC != "" {
+				tl.UnitOwners[unitName] = pl.HeroNPC
+			}
+		}
+	}
+	for hero, samples := range rawHPSamples {
+		out := make([]HeroHPSample, len(samples))
+		for i, s := range samples {
+			out[i] = HeroHPSample{Sec: toSec(s.tick), HP: s.hp, MaxHP: s.maxHP, HPPct: s.hpPct}
+		}
+		sort.SliceStable(out, func(i, j int) bool { return out[i].Sec < out[j].Sec })
+		tl.HeroHPSamples[hero] = out
 	}
 
 	// 写入 60s 稀疏经济/辅助采样，并补齐对局结束时的最终经济快照。
@@ -1261,6 +1344,26 @@ type critKey struct {
 	tick     uint32
 	attacker string
 	target   string
+}
+
+func isTrackableOwnedUnit(unitName string) bool {
+	if unitName == "" || !strings.HasPrefix(unitName, "npc_dota_") {
+		return false
+	}
+	if strings.HasPrefix(unitName, "npc_dota_hero_") ||
+		strings.HasPrefix(unitName, "npc_dota_creep_") ||
+		strings.HasPrefix(unitName, "npc_dota_goodguys_") ||
+		strings.HasPrefix(unitName, "npc_dota_badguys_") ||
+		strings.HasPrefix(unitName, "npc_dota_neutral_") {
+		return false
+	}
+	switch unitName {
+	case "npc_dota_thinker", "npc_dota_courier", "npc_dota_poogie",
+		"npc_dota_base_additive", "npc_dota_ward_base", "npc_dota_ward_base_truesight",
+		"npc_dota_roshan", "npc_dota_miniboss", "npc_dota_tormentor":
+		return false
+	}
+	return true
 }
 
 func isHeroIllusionEntity(e *manta.Entity) bool {

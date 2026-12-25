@@ -51,6 +51,34 @@ type Variant struct {
 	Status      string `yaml:"status" json:"status"`
 }
 
+// HeroRuleParams holds constructor-specific typed parameters validated strictly from hero_rules.yaml.
+type HeroRuleParams struct {
+	Abilities         []string `yaml:"abilities" json:"abilities"`
+	FollowUpAbilities []string `yaml:"follow_up_abilities,omitempty" json:"follow_up_abilities,omitempty"`
+	WindowSec         float64  `yaml:"window_sec" json:"window_sec"`
+	MinKills          int      `yaml:"min_kills,omitempty" json:"min_kills,omitempty"`
+	MinCasts          int      `yaml:"min_casts,omitempty" json:"min_casts,omitempty"`
+	MinTargets        int      `yaml:"min_targets,omitempty" json:"min_targets,omitempty"`
+	MinDistance       float64  `yaml:"min_distance,omitempty" json:"min_distance,omitempty"`
+	MinDamage         int      `yaml:"min_damage,omitempty" json:"min_damage,omitempty"`
+	RequireFog        bool     `yaml:"require_fog,omitempty" json:"require_fog,omitempty"`
+	RequireKill       bool     `yaml:"require_kill,omitempty" json:"require_kill,omitempty"`
+	RequireTeamKills  int      `yaml:"require_team_kills,omitempty" json:"require_team_kills,omitempty"`
+	RequireStolenUlt  bool     `yaml:"require_stolen_ult,omitempty" json:"require_stolen_ult,omitempty"`
+}
+
+// HeroRule defines one parameterized hero signature detector rule from hero_rules.yaml (D-09).
+type HeroRule struct {
+	ID          string         `yaml:"id" json:"id"`
+	HeroSlug    string         `yaml:"hero_slug" json:"hero_slug"`
+	VariantID   string         `yaml:"variant_id" json:"variant_id"`
+	ParentScene string         `yaml:"parent_scene" json:"parent_scene"`
+	Constructor string         `yaml:"constructor" json:"constructor"` // projectile_snipe | aoe_impact | chain_ability
+	Status      string         `yaml:"status" json:"status"`           // ga | beta | experimental
+	ScoreBonus  int            `yaml:"score_bonus" json:"score_bonus"`
+	Params      HeroRuleParams `yaml:"params" json:"params"`
+}
+
 // Tag is a semantic highlight tag definition from tags.yaml.
 type Tag struct {
 	ID         string `yaml:"id" json:"id"`
@@ -136,4 +164,8 @@ type keyEventTypesFile struct {
 type gameModesFile struct {
 	GameModes  []GameMode  `yaml:"game_modes"`
 	LobbyTypes []LobbyType `yaml:"lobby_types"`
+}
+
+type heroRulesFile struct {
+	HeroRules []HeroRule `yaml:"hero_rules"`
 }

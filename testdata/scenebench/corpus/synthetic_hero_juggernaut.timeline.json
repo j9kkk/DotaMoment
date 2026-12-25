@@ -1,0 +1,127 @@
+{
+  "case_id": "synthetic_hero_juggernaut",
+  "match_id": 9999000125,
+  "steam32_id": 100125,
+  "hero_npc": "npc_dota_hero_juggernaut",
+  "hero_cn": "主宰",
+  "timeline": {
+    "MatchID": 9999000125,
+    "TickRate": 30,
+    "GameStartTick": 3000,
+    "DurationSec": 2100,
+    "Winner": 2,
+    "Target": {
+      "Index": 0,
+      "Slot": 0,
+      "Steam32": 100125,
+      "Team": 2,
+      "HeroNPC": "npc_dota_hero_juggernaut",
+      "HasPRStats": true,
+      "PRKills": 5,
+      "PRDeaths": 1,
+      "PRAssists": 5
+    },
+    "Players": {
+      "0": {
+        "Index": 0,
+        "Slot": 0,
+        "Steam32": 100125,
+        "Team": 2,
+        "HeroNPC": "npc_dota_hero_juggernaut"
+      },
+      "1": {
+        "Index": 1,
+        "Slot": 1,
+        "Steam32": 100126,
+        "Team": 2,
+        "HeroNPC": "npc_dota_hero_crystal_maiden"
+      },
+      "5": {
+        "Index": 5,
+        "Slot": 128,
+        "Steam32": 200101,
+        "Team": 3,
+        "HeroNPC": "npc_dota_hero_lion"
+      },
+      "6": {
+        "Index": 6,
+        "Slot": 129,
+        "Steam32": 200102,
+        "Team": 3,
+        "HeroNPC": "npc_dota_hero_lina"
+      },
+      "7": {
+        "Index": 7,
+        "Slot": 130,
+        "Steam32": 200103,
+        "Team": 3,
+        "HeroNPC": "npc_dota_hero_sven"
+      }
+    },
+    "KillsCount": 5,
+    "DeathsCount": 1,
+    "AssistsCount": 5,
+    "Casts": [
+      {
+        "Sec": 200.0,
+        "Caster": "npc_dota_hero_juggernaut",
+        "Ability": "juggernaut_omni_slash",
+        "IsUltimate": true
+      },
+      {
+        "Sec": 600.0,
+        "Caster": "npc_dota_hero_juggernaut",
+        "Ability": "juggernaut_omni_slash",
+        "IsUltimate": true
+      }
+    ],
+    "Kills": [
+      {
+        "Sec": 201.0,
+        "Attacker": "npc_dota_hero_juggernaut",
+        "Target": "npc_dota_hero_lion",
+        "Inflictor": "juggernaut_omni_slash"
+      },
+      {
+        "Sec": 202.0,
+        "Attacker": "npc_dota_hero_juggernaut",
+        "Target": "npc_dota_hero_juggernaut"
+      },
+      {
+        "Sec": 601.5,
+        "Attacker": "npc_dota_hero_juggernaut",
+        "Target": "npc_dota_hero_lina",
+        "Inflictor": "juggernaut_omni_slash"
+      },
+      {
+        "Sec": 603.0,
+        "Attacker": "npc_dota_hero_juggernaut",
+        "Target": "npc_dota_hero_sven",
+        "Inflictor": "juggernaut_omni_slash"
+      }
+    ],
+    "Deaths": [
+      {
+        "Sec": 201.0,
+        "Victim": "npc_dota_hero_lion",
+        "Attacker": "npc_dota_hero_juggernaut",
+        "TargetParticipated": true,
+        "TargetKilled": true
+      },
+      {
+        "Sec": 601.5,
+        "Victim": "npc_dota_hero_lina",
+        "Attacker": "npc_dota_hero_juggernaut",
+        "TargetParticipated": true,
+        "TargetKilled": true
+      },
+      {
+        "Sec": 603.0,
+        "Victim": "npc_dota_hero_sven",
+        "Attacker": "npc_dota_hero_juggernaut",
+        "TargetParticipated": true,
+        "TargetKilled": true
+      }
+    ]
+  }
+}

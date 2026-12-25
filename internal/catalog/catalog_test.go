@@ -112,17 +112,17 @@ func TestAbilityTraitsAndD3Corrections(t *testing.T) {
 func TestScenesGameModesAndExport(t *testing.T) {
 	c := Default()
 
-	// All 7 frozen P0 planned scenes exist
+	// All 7 P0 scenes exist and are promoted to GA in M4-B.
 	for _, sc := range []string{
 		"first_blood", "shutdown", "blink_initiation", "great_escape",
 		"reincarnation_turn", "spell_counter", "smoke_gank",
 	} {
 		meta, ok := c.Scene(sc)
 		if !ok {
-			t.Fatalf("missing frozen P0 scene %q", sc)
+			t.Fatalf("missing P0 scene %q", sc)
 		}
-		if meta.Status != "planned" {
-			t.Fatalf("expected P0 scene %q to have status=planned, got %q", sc, meta.Status)
+		if meta.Status != "ga" {
+			t.Fatalf("expected P0 scene %q to have status=ga, got %q", sc, meta.Status)
 		}
 	}
 

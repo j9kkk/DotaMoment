@@ -1,14 +1,15 @@
 # Hero signature variants (single optional variant per clip, incremental over generic scenes).
-# Frozen schema in M1; hero detectors activate these in M4-B with experimental/beta/ga gating.
+# Activated in M4-B with experimental/beta/ga gating and paired with hero_rules.yaml.
 
 variants:
+  # ---- Projectile / Long-Range Snipe Signatures (8) ----
   - id: invoker_sunstrike_snipe
     hero_slug: invoker
     parent_scene: skillshot_kill
     label: "SUNSTRIKE SNIPE"
     label_cn: "天火盲狙"
     badge_color: "#f97316"
-    status: planned
+    status: ga
 
   - id: pudge_blind_hook
     hero_slug: pudge
@@ -16,7 +17,7 @@ variants:
     label: "BLIND HOOK"
     label_cn: "盲视野神钩"
     badge_color: "#22c55e"
-    status: planned
+    status: ga
 
   - id: mirana_long_arrow
     hero_slug: mirana
@@ -24,23 +25,64 @@ variants:
     label: "MAX ARROW"
     label_cn: "五秒神箭"
     badge_color: "#38bdf8"
-    status: planned
+    status: ga
 
+  - id: aa_ice_blast_snipe
+    hero_slug: ancient_apparition
+    parent_scene: skillshot_kill
+    label: "ICE BLAST"
+    label_cn: "千里冰晶爆轰"
+    badge_color: "#06b6d4"
+    status: ga
+
+  - id: clockwerk_long_hookshot
+    hero_slug: rattletrap
+    parent_scene: skillshot_kill
+    label: "HOOKSHOT SNIPE"
+    label_cn: "超远发射钩爪"
+    badge_color: "#f59e0b"
+    status: ga
+
+  - id: hoodwink_sharpshooter_snipe
+    hero_slug: hoodwink
+    parent_scene: skillshot_kill
+    label: "SHARPSHOOTER"
+    label_cn: "一箭穿心"
+    badge_color: "#84cc16"
+    status: ga
+
+  - id: snapfire_mortimer_barrage
+    hero_slug: snapfire
+    parent_scene: skillshot_kill
+    label: "MORTIMER KISSES"
+    label_cn: "蜥蜴绝吻轰炸"
+    badge_color: "#fb923c"
+    status: beta
+
+  - id: zeus_thundergod_snipe
+    hero_slug: zuus
+    parent_scene: skillshot_kill
+    label: "THUNDERGOD WRATH"
+    label_cn: "雷神全图斩杀"
+    badge_color: "#60a5fa"
+    status: ga
+
+  # ---- AoE Teamfight Impact Signatures (8) ----
   - id: enigma_black_hole_wipe
     hero_slug: enigma
     parent_scene: big_ultimate
     label: "BLACK HOLE"
     label_cn: "拉满黑洞"
     badge_color: "#a855f7"
-    status: planned
+    status: ga
 
   - id: magnataur_rp_skewer
     hero_slug: magnataur
     parent_scene: big_ultimate
     label: "RP SKEWER"
-    label_cn: "颠勺两级反转"
+    label_cn: "颠勺两极反转"
     badge_color: "#c084fc"
-    status: planned
+    status: ga
 
   - id: earthshaker_echo_slam
     hero_slug: earthshaker
@@ -48,7 +90,56 @@ variants:
     label: "ECHO SLAM"
     label_cn: "百万回音击"
     badge_color: "#f59e0b"
-    status: planned
+    status: ga
+
+  - id: tidehunter_ravage_slam
+    hero_slug: tidehunter
+    parent_scene: big_ultimate
+    label: "RAVAGE"
+    label_cn: "毁灭团控"
+    badge_color: "#14b8a6"
+    status: ga
+
+  - id: void_chronosphere_wipe
+    hero_slug: faceless_void
+    parent_scene: big_ultimate
+    label: "CHRONOSPHERE"
+    label_cn: "完美时间结界"
+    badge_color: "#8b5cf6"
+    status: ga
+
+  - id: mars_arena_spear
+    hero_slug: mars
+    parent_scene: big_ultimate
+    label: "ARENA SPEAR"
+    label_cn: "热血竞技场钉墙"
+    badge_color: "#dc2626"
+    status: ga
+
+  - id: puck_dream_coil_lock
+    hero_slug: puck
+    parent_scene: big_ultimate
+    label: "DREAM COIL"
+    label_cn: "梦境缠绕团控"
+    badge_color: "#e879f9"
+    status: ga
+
+  - id: dark_seer_vacuum_wall
+    hero_slug: dark_seer
+    parent_scene: big_ultimate
+    label: "VACUUM WALL"
+    label_cn: "真空拉墙"
+    badge_color: "#9333ea"
+    status: beta
+
+  # ---- Chain / Combo Ability Signatures (8) ----
+  - id: axe_dunk_chain
+    hero_slug: axe
+    parent_scene: skirmish
+    label: "DUNK CHAIN"
+    label_cn: "连环淘汰"
+    badge_color: "#ef4444"
+    status: ga
 
   - id: rubick_stolen_ult
     hero_slug: rubick
@@ -56,12 +147,52 @@ variants:
     label: "STOLEN ULT"
     label_cn: "以彼之道"
     badge_color: "#10b981"
-    status: planned
+    status: ga
 
-  - id: axe_dunk_chain
-    hero_slug: axe
+  - id: ember_sleight_chains
+    hero_slug: ember_spirit
     parent_scene: skirmish
-    label: "DUNK CHAIN"
-    label_cn: "连环淘汰"
-    badge_color: "#ef4444"
-    status: planned
+    label: "SLEIGHT CHAINS"
+    label_cn: "无影拳锁链收割"
+    badge_color: "#f97316"
+    status: ga
+
+  - id: storm_zip_burst
+    hero_slug: storm_spirit
+    parent_scene: burst_delete
+    label: "BALL LIGHTNING"
+    label_cn: "超远球状闪电秒杀"
+    badge_color: "#38bdf8"
+    status: ga
+
+  - id: tiny_ava_toss_delete
+    hero_slug: tiny
+    parent_scene: burst_delete
+    label: "AVA TOSS"
+    label_cn: "山崩投掷瞬秒"
+    badge_color: "#94a3b8"
+    status: ga
+
+  - id: kunkka_x_boat_combo
+    hero_slug: kunkka
+    parent_scene: big_ultimate
+    label: "GHOSTSHIP COMBO"
+    label_cn: "标记水船三连"
+    badge_color: "#0ea5e9"
+    status: ga
+
+  - id: juggernaut_omnislash_wipe
+    hero_slug: juggernaut
+    parent_scene: skirmish
+    label: "OMNISLASH WIPE"
+    label_cn: "无敌斩连环收割"
+    badge_color: "#f43f5e"
+    status: ga
+
+  - id: lion_finger_delete
+    hero_slug: lion
+    parent_scene: burst_delete
+    label: "FINGER DELETE"
+    label_cn: "死亡一指瞬秒"
+    badge_color: "#a855f7"
+    status: experimental

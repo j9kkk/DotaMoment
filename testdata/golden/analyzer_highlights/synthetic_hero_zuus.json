@@ -1,0 +1,84 @@
+{
+  "case_id": "synthetic_hero_zuus",
+  "match_id": 9999000105,
+  "steam32_id": 100105,
+  "hero_npc": "npc_dota_hero_zuus",
+  "hero_cn": "宙斯",
+  "clip_count": 2,
+  "clips": [
+    {
+      "id": "clip-1",
+      "type": "solo_kill",
+      "label": "HERO KILL",
+      "label_cn": "精准单杀",
+      "summary": "雷神之怒击杀莱恩",
+      "start_tick": 8850,
+      "end_tick": 9120,
+      "start_sec": 195,
+      "end_sec": 204,
+      "score": 38,
+      "key_events": [
+        {
+          "sec": 200,
+          "type": "kill",
+          "target": "npc_dota_hero_lion",
+          "role": "climax",
+          "weight": 5,
+          "detail": "zuus_thundergods_wrath",
+          "desc": "雷神之怒 击杀 莱恩",
+          "target_slot": 128
+        }
+      ],
+      "tags": [
+        "solo_kill"
+      ],
+      "camera": {
+        "mode": "hero_chase",
+        "reason": "default"
+      }
+    },
+    {
+      "id": "clip-2",
+      "type": "skillshot_kill",
+      "variant": "zeus_thundergod_snipe",
+      "label": "SKILLSHOT KILL",
+      "label_cn": "预判狙杀",
+      "summary": "超远狙杀，3200码雷神之怒狙杀莉娜",
+      "start_tick": 20820,
+      "end_tick": 21120,
+      "start_sec": 594,
+      "end_sec": 604,
+      "score": 72,
+      "key_events": [
+        {
+          "sec": 599,
+          "type": "cast",
+          "role": "setup",
+          "weight": 3.5,
+          "detail": "zuus_thundergods_wrath",
+          "desc": "预判释放 雷神之怒"
+        },
+        {
+          "sec": 600,
+          "type": "kill",
+          "target": "npc_dota_hero_lina",
+          "role": "climax",
+          "weight": 8,
+          "detail": "zuus_thundergods_wrath",
+          "desc": "雷神之怒 击杀 莉娜",
+          "target_slot": 129
+        }
+      ],
+      "tags": [
+        "skillshot",
+        "skillshot_kill",
+        "long_range",
+        "hero_signature"
+      ],
+      "camera": {
+        "mode": "hero_chase",
+        "reason": "rule:skillshot_long_range"
+      }
+    }
+  ]
+}

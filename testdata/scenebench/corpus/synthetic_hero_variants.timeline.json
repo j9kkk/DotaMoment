@@ -1,0 +1,57 @@
+{
+  "case_id": "synthetic_hero_variants",
+  "match_id": 9999000004,
+  "steam32_id": 100004,
+  "hero_npc": "npc_dota_hero_axe",
+  "hero_cn": "斧王",
+  "timeline": {
+    "MatchID": 9999000004,
+    "TickRate": 30,
+    "GameStartTick": 3000,
+    "DurationSec": 2100,
+    "Winner": 2,
+    "Target": {
+      "Index": 0,
+      "Slot": 0,
+      "Steam32": 100004,
+      "Team": 2,
+      "HeroNPC": "npc_dota_hero_axe",
+      "HasPRStats": true,
+      "PRKills": 4,
+      "PRDeaths": 0,
+      "PRAssists": 2
+    },
+    "Players": {
+      "0": {"Index": 0, "Slot": 0, "Steam32": 100004, "Team": 2, "HeroNPC": "npc_dota_hero_axe"},
+      "5": {"Index": 5, "Slot": 128, "Steam32": 200031, "Team": 3, "HeroNPC": "npc_dota_hero_lion"},
+      "6": {"Index": 6, "Slot": 129, "Steam32": 200032, "Team": 3, "HeroNPC": "npc_dota_hero_lina"},
+      "7": {"Index": 7, "Slot": 130, "Steam32": 200033, "Team": 3, "HeroNPC": "npc_dota_hero_sven"}
+    },
+    "KillsCount": 4,
+    "DeathsCount": 0,
+    "AssistsCount": 2,
+    "Casts": [
+      {"Sec": 800, "Caster": "npc_dota_hero_axe", "Ability": "axe_culling_blade", "IsUltimate": true},
+      {"Sec": 802.2, "Caster": "npc_dota_hero_axe", "Ability": "axe_culling_blade", "IsUltimate": true},
+      {"Sec": 1400, "Caster": "npc_dota_hero_axe", "Ability": "item_blink", "IsItem": true, "IsMobility": true},
+      {"Sec": 1400.3, "Caster": "npc_dota_hero_axe", "Ability": "axe_berserkers_call"}
+    ],
+    "Modifiers": [
+      {"Sec": 1400.4, "Caster": "npc_dota_hero_axe", "Target": "npc_dota_hero_lion", "Ability": "axe_berserkers_call", "IsStun": true},
+      {"Sec": 1400.4, "Caster": "npc_dota_hero_axe", "Target": "npc_dota_hero_lina", "Ability": "axe_berserkers_call", "IsStun": true},
+      {"Sec": 1400.4, "Caster": "npc_dota_hero_axe", "Target": "npc_dota_hero_sven", "Ability": "axe_berserkers_call", "IsStun": true}
+    ],
+    "Kills": [
+      {"Sec": 800.1, "Attacker": "npc_dota_hero_axe", "Target": "npc_dota_hero_lion", "Inflictor": "axe_culling_blade"},
+      {"Sec": 802.3, "Attacker": "npc_dota_hero_axe", "Target": "npc_dota_hero_lina", "Inflictor": "axe_culling_blade"},
+      {"Sec": 1403.5, "Attacker": "npc_dota_hero_axe", "Target": "npc_dota_hero_lion", "Inflictor": "axe_counter_helix"},
+      {"Sec": 1405.0, "Attacker": "npc_dota_hero_axe", "Target": "npc_dota_hero_lina", "Inflictor": "axe_counter_helix"}
+    ],
+    "Deaths": [
+      {"Sec": 800.1, "Victim": "npc_dota_hero_lion", "Attacker": "npc_dota_hero_axe", "TargetParticipated": true, "TargetKilled": true},
+      {"Sec": 802.3, "Victim": "npc_dota_hero_lina", "Attacker": "npc_dota_hero_axe", "TargetParticipated": true, "TargetKilled": true},
+      {"Sec": 1403.5, "Victim": "npc_dota_hero_lion", "Attacker": "npc_dota_hero_axe", "TargetParticipated": true, "TargetKilled": true},
+      {"Sec": 1405.0, "Victim": "npc_dota_hero_lina", "Attacker": "npc_dota_hero_axe", "TargetParticipated": true, "TargetKilled": true}
+    ]
+  }
+}

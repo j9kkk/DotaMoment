@@ -58,6 +58,16 @@ var (
 		"experimental": true,
 		"planned":      true,
 	}
+	allowedHeroRuleConstructors = map[string]bool{
+		"projectile_snipe": true,
+		"aoe_impact":       true,
+		"chain_ability":    true,
+	}
+	allowedHeroRuleStatuses = map[string]bool{
+		"ga":           true,
+		"beta":         true,
+		"experimental": true,
+	}
 	allowedKeyEventRoles = map[string]bool{
 		"setup":     true,
 		"climax":    true,
@@ -111,6 +121,10 @@ type Catalog struct {
 	gameModeByID  map[int]GameMode
 	lobbyTypes    []LobbyType
 	lobbyTypeByID map[int]LobbyType
+
+	heroRules       []HeroRule
+	heroRuleByID    map[string]HeroRule
+	heroRulesBySlug map[string][]HeroRule
 }
 
 // Default returns the validated embedded catalog singleton.
@@ -183,6 +197,16 @@ func LoadFromFS(fsys fs.FS) (*Catalog, error) {
 	if err := decodeStrictYAML(rawFiles["game_modes.yaml"], &gf); err != nil {
 		return nil, fmt.Errorf("game_modes.yaml: %w", err)
 	}
+	var hrf heroRulesFile
+	if rawHR, err := fs.ReadFile(fsys, "hero_rules.yaml"); err == nil {
+		hasher.Write([]byte("hero_rules.yaml"))
+		hasher.Write([]byte{0})
+		hasher.Write(rawHR)
+		hasher.Write([]byte{0})
+		if err := decodeStrictYAML(rawHR, &hrf); err != nil {
+			return nil, fmt.Errorf("hero_rules.yaml: %w", err)
+		}
+	}
 
 	c := &Catalog{
 		contentHash:        hex.EncodeToString(hasher.Sum(nil)),
@@ -215,6 +239,9 @@ func LoadFromFS(fsys fs.FS) (*Catalog, error) {
 		gameModeByID:       make(map[int]GameMode, len(gf.GameModes)),
 		lobbyTypes:         gf.LobbyTypes,
 		lobbyTypeByID:      make(map[int]LobbyType, len(gf.LobbyTypes)),
+		heroRules:          hrf.HeroRules,
+		heroRuleByID:       make(map[string]HeroRule, len(hrf.HeroRules)),
+		heroRulesBySlug:    make(map[string][]HeroRule),
 	}
 
 	for k, v := range sf.LabelAliases {
@@ -468,7 +495,141 @@ func (c *Catalog) indexAndValidate() error {
 		c.lobbyTypeByID[lt.ID] = lt
 	}
 
+	// 8. HeroRules (D-09 parameterized Go constructors schema validation)
+	seenVariantRule := make(map[string]string, len(c.heroRules))
+	for i := range c.heroRules {
+		hr := c.heroRules[i]
+		if !reSnakeID.MatchString(hr.ID) {
+			return fmt.Errorf("hero_rules.yaml[%d]: invalid id %q", i, hr.ID)
+		}
+		if _, exists := c.heroRuleByID[hr.ID]; exists {
+			return fmt.Errorf("hero_rules.yaml: duplicate id %q", hr.ID)
+		}
+		if prevID, exists := seenVariantRule[hr.VariantID]; exists {
+			return fmt.Errorf("hero_rules.yaml[%d]: duplicate variant_id %q (already bound to rule %q)", i, hr.VariantID, prevID)
+		}
+		if _, ok := c.heroBySlug[hr.HeroSlug]; !ok {
+			return fmt.Errorf("hero_rules.yaml[%d]: unknown hero_slug %q for %q", i, hr.HeroSlug, hr.ID)
+		}
+		v, ok := c.variantByID[hr.VariantID]
+		if !ok {
+			return fmt.Errorf("hero_rules.yaml[%d]: unknown variant_id %q for %q", i, hr.VariantID, hr.ID)
+		}
+		if v.HeroSlug != hr.HeroSlug {
+			return fmt.Errorf("hero_rules.yaml[%d]: variant %q hero_slug %q != rule hero_slug %q", i, hr.VariantID, v.HeroSlug, hr.HeroSlug)
+		}
+		if v.ParentScene != hr.ParentScene {
+			return fmt.Errorf("hero_rules.yaml[%d]: variant %q parent_scene %q != rule parent_scene %q", i, hr.VariantID, v.ParentScene, hr.ParentScene)
+		}
+		if v.Status != hr.Status {
+			return fmt.Errorf("hero_rules.yaml[%d]: variant %q status %q != rule status %q", i, hr.VariantID, v.Status, hr.Status)
+		}
+		if _, ok := c.sceneByType[hr.ParentScene]; !ok {
+			return fmt.Errorf("hero_rules.yaml[%d]: unknown parent_scene %q for %q", i, hr.ParentScene, hr.ID)
+		}
+		if !allowedHeroRuleConstructors[hr.Constructor] {
+			return fmt.Errorf("hero_rules.yaml[%d]: invalid constructor %q for %q", i, hr.Constructor, hr.ID)
+		}
+		if !allowedHeroRuleStatuses[hr.Status] {
+			return fmt.Errorf("hero_rules.yaml[%d]: invalid status %q for %q", i, hr.Status, hr.ID)
+		}
+		if hr.ScoreBonus < 0 || hr.ScoreBonus > 25 {
+			return fmt.Errorf("hero_rules.yaml[%d]: score_bonus %d out of [0,25] for %q", i, hr.ScoreBonus, hr.ID)
+		}
+		if err := c.validateHeroRuleParams(hr); err != nil {
+			return fmt.Errorf("hero_rules.yaml[%d] (%s): %w", i, hr.ID, err)
+		}
+		seenVariantRule[hr.VariantID] = hr.ID
+		c.heroRuleByID[hr.ID] = hr
+		c.heroRulesBySlug[hr.HeroSlug] = append(c.heroRulesBySlug[hr.HeroSlug], hr)
+	}
+
 	return nil
+}
+
+func (c *Catalog) validateHeroRuleParams(hr HeroRule) error {
+	p := hr.Params
+	if len(p.Abilities) == 0 {
+		return fmt.Errorf("params.abilities must be non-empty")
+	}
+	if p.WindowSec <= 0 || p.WindowSec > 30 {
+		return fmt.Errorf("params.window_sec %.2f out of (0,30]", p.WindowSec)
+	}
+	seenPrimary := make(map[string]bool, len(p.Abilities))
+	for _, ab := range p.Abilities {
+		if _, ok := c.abilityByName[ab]; !ok {
+			return fmt.Errorf("unknown ability %q (not registered in abilities.yaml)", ab)
+		}
+		if seenPrimary[ab] {
+			return fmt.Errorf("duplicate ability %q in params.abilities", ab)
+		}
+		seenPrimary[ab] = true
+	}
+	seenFollow := make(map[string]bool, len(p.FollowUpAbilities))
+	for _, ab := range p.FollowUpAbilities {
+		if _, ok := c.abilityByName[ab]; !ok {
+			return fmt.Errorf("unknown follow_up ability %q (not registered in abilities.yaml)", ab)
+		}
+		if seenFollow[ab] {
+			return fmt.Errorf("duplicate ability %q in params.follow_up_abilities", ab)
+		}
+		seenFollow[ab] = true
+	}
+	switch hr.Constructor {
+	case "projectile_snipe":
+		if p.MinTargets != 0 || p.RequireTeamKills != 0 || p.MinCasts != 0 || p.MinKills != 0 || p.MinDamage != 0 || p.RequireStolenUlt {
+			return fmt.Errorf("projectile_snipe disallows aoe_impact/chain_ability params")
+		}
+		if p.MinDistance < 0 || p.MinDistance > 15000 {
+			return fmt.Errorf("projectile_snipe params.min_distance %.1f out of [0,15000]", p.MinDistance)
+		}
+		if p.MinDistance == 0 && !p.RequireFog {
+			return fmt.Errorf("projectile_snipe requires min_distance > 0 or require_fog=true")
+		}
+	case "aoe_impact":
+		if p.MinDistance != 0 || p.RequireFog || p.RequireKill || p.MinCasts != 0 || p.MinKills != 0 || p.MinDamage != 0 || p.RequireStolenUlt {
+			return fmt.Errorf("aoe_impact disallows projectile_snipe/chain_ability params")
+		}
+		if p.MinTargets < 2 || p.MinTargets > 5 {
+			return fmt.Errorf("aoe_impact params.min_targets %d out of [2,5]", p.MinTargets)
+		}
+		if p.RequireTeamKills < 0 || p.RequireTeamKills > 5 {
+			return fmt.Errorf("aoe_impact params.require_team_kills %d out of [0,5]", p.RequireTeamKills)
+		}
+	case "chain_ability":
+		if p.MinDistance != 0 || p.RequireFog || p.RequireKill || p.MinTargets != 0 || p.RequireTeamKills != 0 {
+			return fmt.Errorf("chain_ability disallows projectile_snipe/aoe_impact params")
+		}
+		if p.MinCasts < 1 || p.MinCasts > 10 {
+			return fmt.Errorf("chain_ability params.min_casts %d out of [1,10]", p.MinCasts)
+		}
+		if p.MinKills < 0 || p.MinKills > 5 {
+			return fmt.Errorf("chain_ability params.min_kills %d out of [0,5]", p.MinKills)
+		}
+		if p.MinDamage < 0 {
+			return fmt.Errorf("chain_ability params.min_damage %d must be >= 0", p.MinDamage)
+		}
+	}
+	return nil
+}
+
+// HeroRules returns a copy of all validated hero signature rules from hero_rules.yaml.
+func (c *Catalog) HeroRules() []HeroRule {
+	out := make([]HeroRule, len(c.heroRules))
+	copy(out, c.heroRules)
+	return out
+}
+
+// HeroRulesForHero returns all validated signature rules registered for heroSlug (O(1) lookup).
+func (c *Catalog) HeroRulesForHero(heroSlug string) []HeroRule {
+	slug := c.NormalizeHeroSlug(heroSlug)
+	rules := c.heroRulesBySlug[slug]
+	if len(rules) == 0 {
+		return nil
+	}
+	out := make([]HeroRule, len(rules))
+	copy(out, rules)
+	return out
 }
 
 // ContentHash returns the deterministic SHA-256 hex digest of all catalog YAML files.

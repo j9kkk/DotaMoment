@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/j9kkk/dotamoment/internal/analyzer"
+	"github.com/j9kkk/dotamoment/internal/catalog"
 )
 
 func TestCompareBaselineAndPrecisionGate(t *testing.T) {
@@ -138,5 +139,48 @@ func TestCommittedCorpusMatchesBaseline(t *testing.T) {
 	}
 	if cur.TotalClips != base.TotalClips {
 		t.Fatalf("total_clips mismatch: baseline=%d current=%d", base.TotalClips, cur.TotalClips)
+	}
+}
+
+func TestCommittedCorpusPrecisionGate(t *testing.T) {
+	root := filepath.Join("..", "..")
+	corpusDir := filepath.Join(root, "testdata", "scenebench", "corpus")
+	annPath := filepath.Join(root, "testdata", "scenebench", "annotations.json")
+
+	corpus, err := LoadCorpus(corpusDir)
+	if err != nil {
+		t.Fatalf("LoadCorpus(%s): %v", corpusDir, err)
+	}
+	anns, err := LoadAnnotations(annPath)
+	if err != nil {
+		t.Fatalf("LoadAnnotations(%s): %v", annPath, err)
+	}
+	rep := RunBenchmark(analyzer.DefaultEngine(), corpus, anns)
+	if rep.OverallPrecision == nil {
+		t.Fatalf("expected non-nil overall precision with %d annotations", len(anns))
+	}
+	if rep.AnnotatedTotal != rep.TotalClips {
+		t.Fatalf("expected all %d corpus clips to be annotated, matched %d", rep.TotalClips, rep.AnnotatedTotal)
+	}
+	const minPrecision = 0.85
+	if *rep.OverallPrecision < minPrecision {
+		t.Fatalf("precision %.4f below M4-B gate %.2f", *rep.OverallPrecision, minPrecision)
+	}
+	// Verify all 26 GA scenes (19 original + 7 M4-B P0) are covered in the corpus.
+	if len(rep.Scenes) < 26 {
+		t.Fatalf("expected at least 26 GA scenes covered by corpus, got %d", len(rep.Scenes))
+	}
+	// Verify every GA hero rule variant in catalog is covered by corpus & passes precision gate.
+	for _, rule := range catalog.Default().HeroRules() {
+		if rule.Status != "ga" {
+			continue
+		}
+		vst, ok := rep.Variants[rule.VariantID]
+		if !ok || vst.Hits < 1 {
+			t.Fatalf("GA hero variant %q (%s) has 0 hits in scenebench corpus", rule.VariantID, rule.HeroSlug)
+		}
+		if vst.Precision == nil || *vst.Precision < minPrecision {
+			t.Fatalf("GA hero variant %q precision %v below gate %.2f", rule.VariantID, vst.Precision, minPrecision)
+		}
 	}
 }

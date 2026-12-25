@@ -1,0 +1,50 @@
+{
+  "case_id": "synthetic_hero_magnataur",
+  "match_id": 9999000111,
+  "steam32_id": 100111,
+  "hero_npc": "npc_dota_hero_magnataur",
+  "hero_cn": "马格纳斯",
+  "clip_count": 1,
+  "clips": [
+    {
+      "id": "clip-1",
+      "type": "big_ultimate",
+      "variant": "magnataur_rp_skewer",
+      "label": "BIG ULTIMATE",
+      "label_cn": "完美团控",
+      "summary": "两级反转完美团控多名敌人，助力团战获胜",
+      "start_tick": 20850,
+      "end_tick": 21255,
+      "start_sec": 595,
+      "end_sec": 608.5,
+      "score": 67,
+      "key_events": [
+        {
+          "sec": 600,
+          "type": "ultimate",
+          "role": "climax",
+          "weight": 9,
+          "detail": "magnataur_reverse_polarity",
+          "desc": "两级反转 团控"
+        },
+        {
+          "sec": 602.5,
+          "type": "assist",
+          "target": "npc_dota_hero_lion",
+          "role": "aftermath",
+          "weight": 2,
+          "desc": "助攻 莱恩",
+          "target_slot": 128
+        }
+      ],
+      "tags": [
+        "big_ultimate",
+        "hero_signature"
+      ],
+      "camera": {
+        "mode": "hero_chase",
+        "reason": "default"
+      }
+    }
+  ]
+}

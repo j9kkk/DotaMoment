@@ -1,0 +1,568 @@
+[
+  {
+    "case_id": "9046220000_112912748",
+    "scene": "solo_kill",
+    "start_sec": 891.07,
+    "end_sec": 903.07,
+    "verdict": "tp",
+    "note": "2022码Bounty Hunter Shuriken Toss击杀巫医"
+  },
+  {
+    "case_id": "9046220000_112912748",
+    "scene": "burst_delete",
+    "start_sec": 2210,
+    "end_sec": 2219.53,
+    "verdict": "tp",
+    "note": "2秒内高额爆发瞬间秒杀莱恩"
+  },
+  {
+    "case_id": "9046220000_125998237",
+    "scene": "big_ultimate",
+    "start_sec": 1028.47,
+    "end_sec": 1044.87,
+    "verdict": "tp",
+    "note": "缚魂完美团控开团，收割潮汐猎人"
+  },
+  {
+    "case_id": "9046220000_125998237",
+    "scene": "clutch_save",
+    "start_sec": 1473.53,
+    "end_sec": 1485.2,
+    "verdict": "tp",
+    "note": "微光披风极限救下濒危队友斯拉克"
+  },
+  {
+    "case_id": "9046220000_125998237",
+    "scene": "clutch_save",
+    "start_sec": 1692.53,
+    "end_sec": 1704.47,
+    "verdict": "tp",
+    "note": "微光披风极限救下濒危队友半人马战行者（高地决战）"
+  },
+  {
+    "case_id": "9046220000_125998237",
+    "scene": "teamfight",
+    "start_sec": 1991.33,
+    "end_sec": 2008.33,
+    "verdict": "tp",
+    "note": "高能团战收割巫医（高地决战）"
+  },
+  {
+    "case_id": "9096739298_125165334",
+    "scene": "clutch_kill",
+    "start_sec": 88.33,
+    "end_sec": 102.4,
+    "verdict": "tp",
+    "note": "残血 4%极限换掉熊战士"
+  },
+  {
+    "case_id": "9096739298_125165334",
+    "scene": "skillshot_kill",
+    "start_sec": 372.73,
+    "end_sec": 384.2,
+    "verdict": "tp",
+    "note": "超远狙杀，2492码蜥蜴绝吻狙杀暗影恶魔"
+  },
+  {
+    "case_id": "9096739298_125165334",
+    "scene": "clutch_save",
+    "start_sec": 559.4,
+    "end_sec": 571.87,
+    "verdict": "tp",
+    "note": "卫士胫甲极限救下濒危队友马格纳斯"
+  },
+  {
+    "case_id": "9096739298_140599753",
+    "scene": "great_escape",
+    "start_sec": 558.13,
+    "end_sec": 570.33,
+    "verdict": "tp",
+    "note": "多敌围剿下丝血使用巨角冲撞极限逃生"
+  },
+  {
+    "case_id": "9096739298_140599753",
+    "scene": "blink_initiation",
+    "start_sec": 1174.07,
+    "end_sec": 1188.63,
+    "verdict": "tp",
+    "note": "跳刀先手接两级反转开团，斩杀熊战士"
+  },
+  {
+    "case_id": "9096739298_140599753",
+    "scene": "blink_initiation",
+    "start_sec": 1413.27,
+    "end_sec": 1427.3,
+    "verdict": "tp",
+    "note": "跳刀先手接两级反转控住多名敌人，助力团战收割"
+  },
+  {
+    "case_id": "9096739298_140599753",
+    "scene": "buyback_turnaround",
+    "start_sec": 1573.8,
+    "end_sec": 1587.63,
+    "verdict": "tp",
+    "note": "买活重返战场完成翻盘反杀，击杀巫妖"
+  },
+  {
+    "case_id": "9096739298_140599753",
+    "scene": "solo_outplay",
+    "start_sec": 1864.87,
+    "end_sec": 1876.83,
+    "verdict": "tp",
+    "note": "1v2以少打多反杀巫妖，震荡波终结（高地决战）"
+  },
+  {
+    "case_id": "9109212944_93535326",
+    "scene": "smoke_gank",
+    "start_sec": 687.73,
+    "end_sec": 711.73,
+    "verdict": "tp",
+    "note": "开雾奇袭配合队友击杀狙击手、食人魔魔法师"
+  },
+  {
+    "case_id": "9109212944_93535326",
+    "scene": "double_kill",
+    "start_sec": 1038.33,
+    "end_sec": 1059,
+    "verdict": "tp",
+    "note": "5.7秒内双杀斩获 食人魔魔法师、森海飞霞"
+  },
+  {
+    "case_id": "9109212944_93535326",
+    "scene": "smoke_gank",
+    "start_sec": 1234.2,
+    "end_sec": 1258.2,
+    "verdict": "tp",
+    "note": "开雾奇袭配合队友击杀森海飞霞、末日使者"
+  },
+  {
+    "case_id": "9109212944_93535326",
+    "scene": "skillshot_kill",
+    "start_sec": 2048.77,
+    "end_sec": 2076.77,
+    "verdict": "tp",
+    "note": "超远狙杀，2152码月神之箭狙杀末日使者，同段击杀斯拉克",
+    "variant": "mirana_long_arrow"
+  },
+  {
+    "case_id": "9111984664_172287252",
+    "scene": "skillshot_kill",
+    "start_sec": 581.9,
+    "end_sec": 593.13,
+    "verdict": "tp",
+    "note": "超远狙杀，1902码阳炎冲击(天火)狙杀獸",
+    "variant": "invoker_sunstrike_snipe"
+  },
+  {
+    "case_id": "9111984664_172287252",
+    "scene": "smoke_gank",
+    "start_sec": 717.93,
+    "end_sec": 734.03,
+    "verdict": "tp",
+    "note": "开雾奇袭得手，斩杀杰奇洛"
+  },
+  {
+    "case_id": "9111984664_172287252",
+    "scene": "skillshot_kill",
+    "start_sec": 1061.83,
+    "end_sec": 1089.83,
+    "verdict": "tp",
+    "note": "超远狙杀，1670码阳炎冲击(天火)狙杀杰奇洛，同段击杀獸（高地决战）",
+    "variant": "invoker_sunstrike_snipe"
+  },
+  {
+    "case_id": "9111984664_172287252",
+    "scene": "godlike",
+    "start_sec": 1337.73,
+    "end_sec": 1352.73,
+    "verdict": "tp",
+    "note": "击杀杰奇洛达成超越神杀"
+  },
+  {
+    "case_id": "9111984664_172287252",
+    "scene": "big_ultimate",
+    "start_sec": 1841.97,
+    "end_sec": 1865.97,
+    "verdict": "tp",
+    "note": "超震声波完美团控多名敌人，助力团战获胜（高地决战）"
+  },
+  {
+    "case_id": "9113320559_118044600",
+    "scene": "double_kill",
+    "start_sec": 658.47,
+    "end_sec": 675.27,
+    "verdict": "tp",
+    "note": "2.8秒内双杀斩获 祈求者、米拉娜"
+  },
+  {
+    "case_id": "9113320559_118044600",
+    "scene": "solo_kill",
+    "start_sec": 789.13,
+    "end_sec": 801.13,
+    "verdict": "tp",
+    "note": "高额单杀死神镰刀击杀米拉娜"
+  },
+  {
+    "case_id": "9113320559_118044600",
+    "scene": "triple_kill",
+    "start_sec": 1182.43,
+    "end_sec": 1218.43,
+    "verdict": "tp",
+    "note": "22秒内三杀收割 黑暗贤者、祈求者、米拉娜"
+  },
+  {
+    "case_id": "9113320559_118044600",
+    "scene": "double_kill",
+    "start_sec": 1646.8,
+    "end_sec": 1668.07,
+    "verdict": "tp",
+    "note": "6.3秒内双杀斩获 沉默术士、黑暗贤者"
+  },
+  {
+    "case_id": "9118867283_138826046",
+    "scene": "skirmish",
+    "start_sec": 597.97,
+    "end_sec": 625.97,
+    "verdict": "tp",
+    "note": "24秒内连续收割2人：击杀孽主、祈求者（漩涡）"
+  },
+  {
+    "case_id": "9118867283_138826046",
+    "scene": "solo_kill",
+    "start_sec": 1037,
+    "end_sec": 1049,
+    "verdict": "tp",
+    "note": "22级越级击杀噬魂鬼"
+  },
+  {
+    "case_id": "9118867283_138826046",
+    "scene": "skillshot_kill",
+    "start_sec": 1273.63,
+    "end_sec": 1283.13,
+    "verdict": "tp",
+    "note": "超远狙杀，1651码狙杀帕吉"
+  },
+  {
+    "case_id": "9135204570_106418825",
+    "scene": "solo_kill",
+    "start_sec": 342.67,
+    "end_sec": 354.67,
+    "verdict": "tp",
+    "note": "Bex Howling Mass击杀米拉娜"
+  },
+  {
+    "case_id": "9135204570_106418825",
+    "scene": "solo_kill",
+    "start_sec": 453.47,
+    "end_sec": 463,
+    "verdict": "tp",
+    "note": "Bex Shriek击杀斯拉达"
+  },
+  {
+    "case_id": "synthetic_hero_ancient_apparition",
+    "scene": "solo_kill",
+    "start_sec": 195,
+    "end_sec": 204,
+    "verdict": "tp",
+    "note": "冰晶爆轰击杀莱恩"
+  },
+  {
+    "case_id": "synthetic_hero_ancient_apparition",
+    "scene": "skillshot_kill",
+    "start_sec": 594,
+    "end_sec": 604,
+    "verdict": "tp",
+    "note": "超远狙杀，2600码冰晶爆轰狙杀莉娜",
+    "variant": "aa_ice_blast_snipe"
+  },
+  {
+    "case_id": "synthetic_hero_earthshaker",
+    "scene": "big_ultimate",
+    "start_sec": 595,
+    "end_sec": 609.7,
+    "verdict": "tp",
+    "note": "回音击完美团控多名敌人，助力团战获胜",
+    "variant": "earthshaker_echo_slam"
+  },
+  {
+    "case_id": "synthetic_hero_ember_spirit",
+    "scene": "double_kill",
+    "start_sec": 595,
+    "end_sec": 609,
+    "verdict": "tp",
+    "note": "2.0秒内双杀斩获 莱恩、莉娜",
+    "variant": "ember_sleight_chains"
+  },
+  {
+    "case_id": "synthetic_hero_enigma",
+    "scene": "big_ultimate",
+    "start_sec": 595,
+    "end_sec": 609.7,
+    "verdict": "tp",
+    "note": "黑洞完美团控多名敌人，助力团战获胜",
+    "variant": "enigma_black_hole_wipe"
+  },
+  {
+    "case_id": "synthetic_hero_faceless_void",
+    "scene": "big_ultimate",
+    "start_sec": 595,
+    "end_sec": 609.7,
+    "verdict": "tp",
+    "note": "时间结界完美团控多名敌人，助力团战获胜",
+    "variant": "void_chronosphere_wipe"
+  },
+  {
+    "case_id": "synthetic_hero_hoodwink",
+    "scene": "solo_kill",
+    "start_sec": 195,
+    "end_sec": 204,
+    "verdict": "tp",
+    "note": "一箭穿心击杀莱恩"
+  },
+  {
+    "case_id": "synthetic_hero_hoodwink",
+    "scene": "skillshot_kill",
+    "start_sec": 594,
+    "end_sec": 604,
+    "verdict": "tp",
+    "note": "超远狙杀，1900码一箭穿心狙杀莉娜",
+    "variant": "hoodwink_sharpshooter_snipe"
+  },
+  {
+    "case_id": "synthetic_hero_juggernaut",
+    "scene": "solo_kill",
+    "start_sec": 197,
+    "end_sec": 205,
+    "verdict": "tp",
+    "note": "无敌斩击杀莱恩、主宰"
+  },
+  {
+    "case_id": "synthetic_hero_juggernaut",
+    "scene": "double_kill",
+    "start_sec": 595,
+    "end_sec": 608,
+    "verdict": "tp",
+    "note": "1.5秒内双杀斩获 莉娜、斯温",
+    "variant": "juggernaut_omnislash_wipe"
+  },
+  {
+    "case_id": "synthetic_hero_kunkka",
+    "scene": "big_ultimate",
+    "start_sec": 595,
+    "end_sec": 609.5,
+    "verdict": "tp",
+    "note": "关键大招完美团控开团，收割莱恩",
+    "variant": "kunkka_x_boat_combo"
+  },
+  {
+    "case_id": "synthetic_hero_magnataur",
+    "scene": "big_ultimate",
+    "start_sec": 595,
+    "end_sec": 608.5,
+    "verdict": "tp",
+    "note": "两级反转完美团控多名敌人，助力团战获胜",
+    "variant": "magnataur_rp_skewer"
+  },
+  {
+    "case_id": "synthetic_hero_mars",
+    "scene": "big_ultimate",
+    "start_sec": 595,
+    "end_sec": 609.7,
+    "verdict": "tp",
+    "note": "热血竞技场完美团控多名敌人，助力团战获胜",
+    "variant": "mars_arena_spear"
+  },
+  {
+    "case_id": "synthetic_hero_puck",
+    "scene": "big_ultimate",
+    "start_sec": 595,
+    "end_sec": 609.7,
+    "verdict": "tp",
+    "note": "梦境缠绕完美团控多名敌人，助力团战获胜",
+    "variant": "puck_dream_coil_lock"
+  },
+  {
+    "case_id": "synthetic_hero_pudge",
+    "scene": "solo_kill",
+    "start_sec": 195,
+    "end_sec": 204,
+    "verdict": "tp",
+    "note": "1100码肉钩击杀莱恩"
+  },
+  {
+    "case_id": "synthetic_hero_pudge",
+    "scene": "skillshot_kill",
+    "start_sec": 594,
+    "end_sec": 604,
+    "verdict": "tp",
+    "note": "迷雾盲狙，1150码肉钩狙杀莉娜",
+    "variant": "pudge_blind_hook"
+  },
+  {
+    "case_id": "synthetic_hero_rattletrap",
+    "scene": "solo_kill",
+    "start_sec": 195,
+    "end_sec": 204,
+    "verdict": "tp",
+    "note": "发射钩爪击杀莱恩"
+  },
+  {
+    "case_id": "synthetic_hero_rattletrap",
+    "scene": "skillshot_kill",
+    "start_sec": 594,
+    "end_sec": 604,
+    "verdict": "tp",
+    "note": "超远狙杀，1800码发射钩爪狙杀莉娜",
+    "variant": "clockwerk_long_hookshot"
+  },
+  {
+    "case_id": "synthetic_hero_rubick_ult",
+    "scene": "big_ultimate",
+    "start_sec": 595,
+    "end_sec": 610,
+    "verdict": "tp",
+    "note": "关键大招完美团控开团，收割莱恩",
+    "variant": "rubick_stolen_ult"
+  },
+  {
+    "case_id": "synthetic_hero_storm_spirit",
+    "scene": "burst_delete",
+    "start_sec": 595,
+    "end_sec": 605,
+    "verdict": "tp",
+    "note": "2秒内球状闪电瞬间秒杀莉娜",
+    "variant": "storm_zip_burst"
+  },
+  {
+    "case_id": "synthetic_hero_tidehunter",
+    "scene": "big_ultimate",
+    "start_sec": 595,
+    "end_sec": 609.7,
+    "verdict": "tp",
+    "note": "毁灭完美团控多名敌人，助力团战获胜",
+    "variant": "tidehunter_ravage_slam"
+  },
+  {
+    "case_id": "synthetic_hero_tiny",
+    "scene": "burst_delete",
+    "start_sec": 595,
+    "end_sec": 605,
+    "verdict": "tp",
+    "note": "2秒内投掷瞬间秒杀莉娜",
+    "variant": "tiny_ava_toss_delete"
+  },
+  {
+    "case_id": "synthetic_hero_variants",
+    "scene": "double_kill",
+    "start_sec": 795,
+    "end_sec": 807.3,
+    "verdict": "tp",
+    "note": "2.2秒内双杀斩获 莱恩、莉娜",
+    "variant": "axe_dunk_chain"
+  },
+  {
+    "case_id": "synthetic_hero_variants",
+    "scene": "big_ultimate",
+    "start_sec": 1394.4,
+    "end_sec": 1411,
+    "verdict": "tp",
+    "note": "狂战士之吼完美团控开团，收割莱恩、莉娜"
+  },
+  {
+    "case_id": "synthetic_hero_zuus",
+    "scene": "solo_kill",
+    "start_sec": 195,
+    "end_sec": 204,
+    "verdict": "tp",
+    "note": "雷神之怒击杀莱恩"
+  },
+  {
+    "case_id": "synthetic_hero_zuus",
+    "scene": "skillshot_kill",
+    "start_sec": 594,
+    "end_sec": 604,
+    "verdict": "tp",
+    "note": "超远狙杀，3200码雷神之怒狙杀莉娜",
+    "variant": "zeus_thundergod_snipe"
+  },
+  {
+    "case_id": "synthetic_multikills",
+    "scene": "ultra_kill",
+    "start_sec": 590,
+    "end_sec": 617,
+    "verdict": "tp",
+    "note": "12秒内四杀狂飙 水晶室女、莱恩、莉娜等4人"
+  },
+  {
+    "case_id": "synthetic_multikills",
+    "scene": "rampage",
+    "start_sec": 1190,
+    "end_sec": 1217,
+    "verdict": "tp",
+    "note": "12秒内五杀暴走 水晶室女、莱恩、莉娜等5人"
+  },
+  {
+    "case_id": "synthetic_objectives_interrupt",
+    "scene": "tp_countergank",
+    "start_sec": 395,
+    "end_sec": 410,
+    "verdict": "tp",
+    "note": "千里传送支援落地反打，击杀莱恩"
+  },
+  {
+    "case_id": "synthetic_objectives_interrupt",
+    "scene": "clutch_interrupt",
+    "start_sec": 795,
+    "end_sec": 804.5,
+    "verdict": "tp",
+    "note": "极限打断谜团黑洞"
+  },
+  {
+    "case_id": "synthetic_objectives_interrupt",
+    "scene": "aegis_snatch",
+    "start_sec": 1092,
+    "end_sec": 1110,
+    "verdict": "tp",
+    "note": "敌方击杀肉山瞬间极限抢下不朽之守护"
+  },
+  {
+    "case_id": "synthetic_objectives_interrupt",
+    "scene": "roshan_wipe",
+    "start_sec": 1497,
+    "end_sec": 1516,
+    "verdict": "tp",
+    "note": "肉山团战配合队友团灭对手"
+  },
+  {
+    "case_id": "synthetic_p0_scenes",
+    "scene": "first_blood",
+    "start_sec": 112,
+    "end_sec": 124,
+    "verdict": "tp",
+    "note": "一血！击杀莱恩"
+  },
+  {
+    "case_id": "synthetic_p0_scenes",
+    "scene": "shutdown",
+    "start_sec": 544,
+    "end_sec": 554.5,
+    "verdict": "tp",
+    "note": "终结敌方高连杀，击杀莉娜"
+  },
+  {
+    "case_id": "synthetic_p0_scenes",
+    "scene": "reincarnation_turn",
+    "start_sec": 894,
+    "end_sec": 914,
+    "verdict": "tp",
+    "note": "触发重生反打翻盘，收割斯温"
+  },
+  {
+    "case_id": "synthetic_p0_scenes",
+    "scene": "spell_counter",
+    "start_sec": 1295,
+    "end_sec": 1308.5,
+    "verdict": "tp",
+    "note": "极限反制死亡一指，反手击杀莱恩"
+  }
+]

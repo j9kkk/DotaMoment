@@ -1,0 +1,62 @@
+{
+  "case_id": "synthetic_hero_ember_spirit",
+  "match_id": 9999000121,
+  "steam32_id": 100121,
+  "hero_npc": "npc_dota_hero_ember_spirit",
+  "hero_cn": "灰烬之灵",
+  "clip_count": 1,
+  "clips": [
+    {
+      "id": "clip-1",
+      "type": "double_kill",
+      "variant": "ember_sleight_chains",
+      "label": "DOUBLE KILL",
+      "label_cn": "双杀斩获",
+      "summary": "2.0秒内双杀斩获 莱恩、莉娜",
+      "start_tick": 20850,
+      "end_tick": 21270,
+      "start_sec": 595,
+      "end_sec": 609,
+      "score": 57,
+      "key_events": [
+        {
+          "sec": 600,
+          "type": "cast",
+          "role": "climax",
+          "weight": 8,
+          "detail": "ember_spirit_sleight_of_fist",
+          "desc": "预判释放 无影拳"
+        },
+        {
+          "sec": 602,
+          "type": "kill",
+          "target": "npc_dota_hero_lion",
+          "role": "climax",
+          "weight": 5,
+          "detail": "ember_spirit_sleight_of_fist",
+          "desc": "无影拳 击杀 莱恩",
+          "target_slot": 128
+        },
+        {
+          "sec": 604,
+          "type": "kill",
+          "target": "npc_dota_hero_lina",
+          "role": "climax",
+          "weight": 5,
+          "detail": "ember_spirit_searing_chains",
+          "desc": "炎阳索 击杀 莉娜",
+          "target_slot": 129
+        }
+      ],
+      "tags": [
+        "hero_signature",
+        "multikill",
+        "double_kill"
+      ],
+      "camera": {
+        "mode": "hero_chase",
+        "reason": "default"
+      }
+    }
+  ]
+}

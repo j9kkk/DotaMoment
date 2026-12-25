@@ -25,7 +25,7 @@ type skillshotEval struct {
 //  3. long_range: KillRecord.LongRange == true 或 Distance >= 1800（排除纯 DoT 逃跑跳死）。
 func evaluateSkillshotKill(tl *MatchTimeline, k KillRecord) skillshotEval {
 	var res skillshotEval
-	if tl == nil || k.Attacker == "" || k.Target == "" {
+	if tl == nil || k.Attacker == "" || k.Target == "" || k.Attacker == k.Target {
 		return res
 	}
 
@@ -233,7 +233,7 @@ type burstEval struct {
 // 或致死暴击单发打出 >=55% MaxHP。
 func evaluateBurstDelete(tl *MatchTimeline, k KillRecord) burstEval {
 	var res burstEval
-	if tl == nil || k.Attacker == "" || k.Target == "" {
+	if tl == nil || k.Attacker == "" || k.Target == "" || k.Attacker == k.Target {
 		return res
 	}
 	dmgs := tl.DamagesBy(k.Attacker, k.Sec-2.0, k.Sec+0.05)

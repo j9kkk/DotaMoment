@@ -4,11 +4,12 @@
   "steam32_id": 172287252,
   "hero_npc": "npc_dota_hero_invoker",
   "hero_cn": "祈求者",
-  "clip_count": 4,
+  "clip_count": 5,
   "clips": [
     {
       "id": "clip-1",
       "type": "skillshot_kill",
+      "variant": "invoker_sunstrike_snipe",
       "label": "SKILLSHOT KILL",
       "label_cn": "预判狙杀",
       "summary": "超远狙杀，1902码阳炎冲击(天火)狙杀獸",
@@ -16,7 +17,7 @@
       "end_tick": 22472,
       "start_sec": 581.9,
       "end_sec": 593.13,
-      "score": 68,
+      "score": 70,
       "key_events": [
         {
           "sec": 587.4,
@@ -31,16 +32,17 @@
           "type": "kill",
           "target": "npc_dota_hero_primal_beast",
           "role": "climax",
-          "weight": 7,
+          "weight": 8,
           "detail": "invoker_sun_strike",
           "desc": "阳炎冲击(天火) 击杀 獸",
           "target_slot": 131
         }
       ],
       "tags": [
-        "skillshot",
         "skillshot_kill",
-        "long_range"
+        "hero_signature",
+        "long_range",
+        "skillshot"
       ],
       "camera": {
         "mode": "hero_chase",
@@ -49,7 +51,47 @@
     },
     {
       "id": "clip-2",
+      "type": "smoke_gank",
+      "label": "SMOKE GANK",
+      "label_cn": "开雾奇袭",
+      "summary": "开雾奇袭得手，斩杀杰奇洛",
+      "start_tick": 26216,
+      "end_tick": 26699,
+      "start_sec": 717.93,
+      "end_sec": 734.03,
+      "score": 50,
+      "key_events": [
+        {
+          "sec": 726.43,
+          "type": "smoke_break",
+          "role": "setup",
+          "weight": 4.5,
+          "detail": "item_smoke_of_deceit",
+          "desc": "开雾破雾奇袭"
+        },
+        {
+          "sec": 727.47,
+          "type": "kill",
+          "target": "npc_dota_hero_jakiro",
+          "role": "climax",
+          "weight": 5,
+          "detail": "invoker_chaos_meteor",
+          "desc": "混沌陨石 击杀 杰奇洛",
+          "target_slot": 132
+        }
+      ],
+      "tags": [
+        "smoke_gank"
+      ],
+      "camera": {
+        "mode": "hero_chase",
+        "reason": "default"
+      }
+    },
+    {
+      "id": "clip-3",
       "type": "skillshot_kill",
+      "variant": "invoker_sunstrike_snipe",
       "label": "SKILLSHOT KILL",
       "label_cn": "预判狙杀",
       "summary": "超远狙杀，1670码阳炎冲击(天火)狙杀杰奇洛，同段击杀獸（高地决战）",
@@ -57,7 +99,7 @@
       "end_tick": 37373,
       "start_sec": 1061.83,
       "end_sec": 1089.83,
-      "score": 79,
+      "score": 81,
       "key_events": [
         {
           "sec": 1065.73,
@@ -72,7 +114,7 @@
           "type": "kill",
           "target": "npc_dota_hero_jakiro",
           "role": "climax",
-          "weight": 7,
+          "weight": 8,
           "detail": "invoker_sun_strike",
           "desc": "阳炎冲击(天火) 击杀 杰奇洛",
           "target_slot": 132
@@ -89,10 +131,11 @@
         }
       ],
       "tags": [
-        "skillshot",
         "skillshot_kill",
+        "hero_signature",
         "long_range",
         "highground_fight",
+        "skillshot",
         "skirmish"
       ],
       "camera": {
@@ -101,7 +144,7 @@
       }
     },
     {
-      "id": "clip-3",
+      "id": "clip-4",
       "type": "godlike",
       "label": "GODLIKE",
       "label_cn": "超越神杀",
@@ -140,17 +183,25 @@
       }
     },
     {
-      "id": "clip-4",
+      "id": "clip-5",
       "type": "big_ultimate",
       "label": "BIG ULTIMATE",
       "label_cn": "完美团控",
       "summary": "超震声波完美团控多名敌人，助力团战获胜（高地决战）",
-      "start_tick": 60192,
-      "end_tick": 60708,
-      "start_sec": 1850.47,
-      "end_sec": 1867.67,
-      "score": 64,
+      "start_tick": 59937,
+      "end_tick": 60657,
+      "start_sec": 1841.97,
+      "end_sec": 1865.97,
+      "score": 69,
       "key_events": [
+        {
+          "sec": 1846.97,
+          "type": "smoke_break",
+          "role": "setup",
+          "weight": 4.5,
+          "detail": "item_smoke_of_deceit",
+          "desc": "开雾破雾奇袭"
+        },
         {
           "sec": 1856.47,
           "type": "ultimate",
@@ -179,9 +230,10 @@
         }
       ],
       "tags": [
+        "smoke_gank",
+        "highground_fight",
         "big_ultimate",
-        "teamfight_setup",
-        "highground_fight"
+        "teamfight_setup"
       ],
       "camera": {
         "mode": "hero_chase",

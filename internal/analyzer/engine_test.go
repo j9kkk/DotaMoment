@@ -91,15 +91,15 @@ func TestEngineAllElevenMigratedDetectors(t *testing.T) {
 		}
 	})
 
-	t.Run("godlike_shutdown_and_solo_kill_fallback", func(t *testing.T) {
+	t.Run("godlike_and_solo_kill_fallback", func(t *testing.T) {
 		tl := baseTestTimeline()
 		tl.Kills = []KillRecord{
 			{Sec: 300, Attacker: tl.Target.HeroNPC, Target: "npc_dota_hero_axe"},
 			{Sec: 800, Attacker: tl.Target.HeroNPC, Target: "npc_dota_hero_lina"},
 			{Sec: 1400, Attacker: tl.Target.HeroNPC, Target: "npc_dota_hero_pudge"},
 		}
-		tl.EndKillstreaks = []StreakEvent{
-			{Sec: 800, Attacker: tl.Target.HeroNPC, Streak: 10},
+		tl.Killstreaks = []StreakEvent{
+			{Sec: 800, Attacker: tl.Target.HeroNPC, Streak: 9},
 		}
 		clips := eng.Analyze(tl)
 		// godlike(42 < HighScoreThreshold=45) -> 0 high-score clips -> 补 2 段不重叠 solo_kill (300, 1400)

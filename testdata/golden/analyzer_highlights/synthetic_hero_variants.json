@@ -1,0 +1,131 @@
+{
+  "case_id": "synthetic_hero_variants",
+  "match_id": 9999000004,
+  "steam32_id": 100004,
+  "hero_npc": "npc_dota_hero_axe",
+  "hero_cn": "斧王",
+  "clip_count": 2,
+  "clips": [
+    {
+      "id": "clip-1",
+      "type": "double_kill",
+      "variant": "axe_dunk_chain",
+      "label": "DOUBLE KILL",
+      "label_cn": "双杀斩获",
+      "summary": "2.2秒内双杀斩获 莱恩、莉娜",
+      "start_tick": 26850,
+      "end_tick": 27219,
+      "start_sec": 795,
+      "end_sec": 807.3,
+      "score": 61,
+      "key_events": [
+        {
+          "sec": 800,
+          "type": "cast",
+          "role": "climax",
+          "weight": 8,
+          "detail": "axe_culling_blade",
+          "desc": "预判释放 淘汰之刃"
+        },
+        {
+          "sec": 800.1,
+          "type": "kill",
+          "target": "npc_dota_hero_lion",
+          "role": "climax",
+          "weight": 5,
+          "detail": "axe_culling_blade",
+          "desc": "淘汰之刃 击杀 莱恩",
+          "target_slot": 128
+        },
+        {
+          "sec": 802.3,
+          "type": "kill",
+          "target": "npc_dota_hero_lina",
+          "role": "climax",
+          "weight": 5,
+          "detail": "axe_culling_blade",
+          "desc": "淘汰之刃 击杀 莉娜",
+          "target_slot": 129
+        }
+      ],
+      "tags": [
+        "hero_signature",
+        "multikill",
+        "double_kill"
+      ],
+      "camera": {
+        "mode": "hero_chase",
+        "reason": "default"
+      }
+    },
+    {
+      "id": "clip-2",
+      "type": "big_ultimate",
+      "label": "BIG ULTIMATE",
+      "label_cn": "完美团控",
+      "summary": "狂战士之吼完美团控开团，收割莱恩、莉娜",
+      "start_tick": 44832,
+      "end_tick": 45330,
+      "start_sec": 1394.4,
+      "end_sec": 1411,
+      "score": 71,
+      "key_events": [
+        {
+          "sec": 1400,
+          "type": "blink_in",
+          "role": "setup",
+          "weight": 5,
+          "detail": "item_blink",
+          "desc": "闪烁匕首切入先手"
+        },
+        {
+          "sec": 1400.4,
+          "type": "cast",
+          "role": "climax",
+          "weight": 7.5,
+          "detail": "axe_berserkers_call",
+          "desc": "预判释放 狂战士之吼"
+        },
+        {
+          "sec": 1400.4,
+          "type": "ultimate",
+          "role": "climax",
+          "weight": 8,
+          "detail": "axe_berserkers_call",
+          "desc": "狂战士之吼 团控"
+        },
+        {
+          "sec": 1403.5,
+          "type": "kill",
+          "target": "npc_dota_hero_lion",
+          "role": "climax",
+          "weight": 5,
+          "detail": "axe_counter_helix",
+          "desc": "Axe Counter Helix 击杀 莱恩",
+          "target_slot": 128
+        },
+        {
+          "sec": 1405,
+          "type": "kill",
+          "target": "npc_dota_hero_lina",
+          "role": "climax",
+          "weight": 5,
+          "detail": "axe_counter_helix",
+          "desc": "Axe Counter Helix 击杀 莉娜",
+          "target_slot": 129
+        }
+      ],
+      "tags": [
+        "big_ultimate",
+        "teamfight_setup",
+        "blink_initiation",
+        "multikill",
+        "double_kill"
+      ],
+      "camera": {
+        "mode": "hero_chase",
+        "reason": "default"
+      }
+    }
+  ]
+}

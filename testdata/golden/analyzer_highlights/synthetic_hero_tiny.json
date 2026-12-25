@@ -1,0 +1,60 @@
+{
+  "case_id": "synthetic_hero_tiny",
+  "match_id": 9999000123,
+  "steam32_id": 100123,
+  "hero_npc": "npc_dota_hero_tiny",
+  "hero_cn": "小小",
+  "clip_count": 1,
+  "clips": [
+    {
+      "id": "clip-1",
+      "type": "burst_delete",
+      "variant": "tiny_ava_toss_delete",
+      "label": "BURST DELETE",
+      "label_cn": "瞬间秒杀",
+      "summary": "2秒内投掷瞬间秒杀莉娜",
+      "start_tick": 20850,
+      "end_tick": 21150,
+      "start_sec": 595,
+      "end_sec": 605,
+      "score": 61,
+      "key_events": [
+        {
+          "sec": 600,
+          "type": "cast",
+          "role": "climax",
+          "weight": 8,
+          "detail": "tiny_avalanche",
+          "desc": "预判释放 山崩"
+        },
+        {
+          "sec": 600.8,
+          "type": "burst_start",
+          "target": "npc_dota_hero_lina",
+          "role": "setup",
+          "weight": 3,
+          "desc": "爆发集火 莉娜",
+          "target_slot": 129
+        },
+        {
+          "sec": 601,
+          "type": "kill",
+          "target": "npc_dota_hero_lina",
+          "role": "climax",
+          "weight": 6.5,
+          "detail": "tiny_toss",
+          "desc": "投掷 击杀 莉娜",
+          "target_slot": 129
+        }
+      ],
+      "tags": [
+        "hero_signature",
+        "burst_delete"
+      ],
+      "camera": {
+        "mode": "hero_chase",
+        "reason": "default"
+      }
+    }
+  ]
+}

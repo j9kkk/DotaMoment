@@ -1,0 +1,118 @@
+{
+  "case_id": "synthetic_hero_storm_spirit",
+  "match_id": 9999000122,
+  "steam32_id": 100122,
+  "hero_npc": "npc_dota_hero_storm_spirit",
+  "hero_cn": "风暴之灵",
+  "timeline": {
+    "MatchID": 9999000122,
+    "TickRate": 30,
+    "GameStartTick": 3000,
+    "DurationSec": 2100,
+    "Winner": 2,
+    "Target": {
+      "Index": 0,
+      "Slot": 0,
+      "Steam32": 100122,
+      "Team": 2,
+      "HeroNPC": "npc_dota_hero_storm_spirit",
+      "HasPRStats": true,
+      "PRKills": 5,
+      "PRDeaths": 1,
+      "PRAssists": 5
+    },
+    "Players": {
+      "0": {
+        "Index": 0,
+        "Slot": 0,
+        "Steam32": 100122,
+        "Team": 2,
+        "HeroNPC": "npc_dota_hero_storm_spirit"
+      },
+      "1": {
+        "Index": 1,
+        "Slot": 1,
+        "Steam32": 100123,
+        "Team": 2,
+        "HeroNPC": "npc_dota_hero_crystal_maiden"
+      },
+      "5": {
+        "Index": 5,
+        "Slot": 128,
+        "Steam32": 200101,
+        "Team": 3,
+        "HeroNPC": "npc_dota_hero_lion"
+      },
+      "6": {
+        "Index": 6,
+        "Slot": 129,
+        "Steam32": 200102,
+        "Team": 3,
+        "HeroNPC": "npc_dota_hero_lina"
+      },
+      "7": {
+        "Index": 7,
+        "Slot": 130,
+        "Steam32": 200103,
+        "Team": 3,
+        "HeroNPC": "npc_dota_hero_sven"
+      }
+    },
+    "KillsCount": 5,
+    "DeathsCount": 1,
+    "AssistsCount": 5,
+    "Casts": [
+      {
+        "Sec": 200.0,
+        "Caster": "npc_dota_hero_storm_spirit",
+        "Ability": "storm_spirit_ball_lightning",
+        "IsUltimate": true
+      },
+      {
+        "Sec": 600.0,
+        "Caster": "npc_dota_hero_storm_spirit",
+        "Ability": "storm_spirit_ball_lightning",
+        "IsUltimate": true
+      }
+    ],
+    "Damages": [
+      {
+        "Sec": 201.0,
+        "Attacker": "npc_dota_hero_storm_spirit",
+        "AttackerIsHero": true,
+        "Target": "npc_dota_hero_lion",
+        "Inflictor": "storm_spirit_ball_lightning",
+        "Value": 350,
+        "MaxHP": 1200,
+        "RemainingHP": 850
+      },
+      {
+        "Sec": 600.8,
+        "Attacker": "npc_dota_hero_storm_spirit",
+        "AttackerIsHero": true,
+        "Target": "npc_dota_hero_lina",
+        "Inflictor": "storm_spirit_ball_lightning",
+        "Value": 1350,
+        "MaxHP": 1400,
+        "RemainingHP": 0
+      }
+    ],
+    "Kills": [
+      {
+        "Sec": 601.0,
+        "Attacker": "npc_dota_hero_storm_spirit",
+        "Target": "npc_dota_hero_lina",
+        "Inflictor": "storm_spirit_ball_lightning"
+      }
+    ],
+    "Deaths": [
+      {
+        "Sec": 601.0,
+        "Victim": "npc_dota_hero_lina",
+        "Attacker": "npc_dota_hero_storm_spirit",
+        "TargetParticipated": true,
+        "TargetKilled": true
+      }
+    ]
+  }
+}

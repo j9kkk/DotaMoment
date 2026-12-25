@@ -1,0 +1,93 @@
+{
+  "case_id": "synthetic_hero_juggernaut",
+  "match_id": 9999000125,
+  "steam32_id": 100125,
+  "hero_npc": "npc_dota_hero_juggernaut",
+  "hero_cn": "主宰",
+  "clip_count": 2,
+  "clips": [
+    {
+      "id": "clip-1",
+      "type": "solo_kill",
+      "label": "HERO KILL",
+      "label_cn": "精准单杀",
+      "summary": "无敌斩击杀莱恩、主宰",
+      "start_tick": 8910,
+      "end_tick": 9150,
+      "start_sec": 197,
+      "end_sec": 205,
+      "score": 38,
+      "key_events": [
+        {
+          "sec": 201,
+          "type": "kill",
+          "target": "npc_dota_hero_lion",
+          "role": "climax",
+          "weight": 5,
+          "detail": "juggernaut_omni_slash",
+          "desc": "无敌斩 击杀 莱恩",
+          "target_slot": 128
+        }
+      ],
+      "tags": [
+        "solo_kill"
+      ],
+      "camera": {
+        "mode": "hero_chase",
+        "reason": "default"
+      }
+    },
+    {
+      "id": "clip-2",
+      "type": "double_kill",
+      "variant": "juggernaut_omnislash_wipe",
+      "label": "DOUBLE KILL",
+      "label_cn": "双杀斩获",
+      "summary": "1.5秒内双杀斩获 莉娜、斯温",
+      "start_tick": 20850,
+      "end_tick": 21240,
+      "start_sec": 595,
+      "end_sec": 608,
+      "score": 59,
+      "key_events": [
+        {
+          "sec": 600,
+          "type": "cast",
+          "role": "climax",
+          "weight": 8,
+          "detail": "juggernaut_omni_slash",
+          "desc": "预判释放 无敌斩"
+        },
+        {
+          "sec": 601.5,
+          "type": "kill",
+          "target": "npc_dota_hero_lina",
+          "role": "climax",
+          "weight": 5,
+          "detail": "juggernaut_omni_slash",
+          "desc": "无敌斩 击杀 莉娜",
+          "target_slot": 129
+        },
+        {
+          "sec": 603,
+          "type": "kill",
+          "target": "npc_dota_hero_sven",
+          "role": "climax",
+          "weight": 5,
+          "detail": "juggernaut_omni_slash",
+          "desc": "无敌斩 击杀 斯温",
+          "target_slot": 130
+        }
+      ],
+      "tags": [
+        "hero_signature",
+        "multikill",
+        "double_kill"
+      ],
+      "camera": {
+        "mode": "hero_chase",
+        "reason": "default"
+      }
+    }
+  ]
+}

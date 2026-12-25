@@ -146,6 +146,26 @@ tags:
     noisy: false
     color_class: "pill tag-tp_countergank"
 
+  - id: blink_initiation
+    label_cn: "跳刀先手"
+    noisy: false
+    color_class: "pill purple"
+
+  - id: great_escape
+    label_cn: "丝血逃生"
+    noisy: false
+    color_class: "pill purple"
+
+  - id: spell_counter
+    label_cn: "法术反制"
+    noisy: false
+    color_class: "pill tag-spell_reflect"
+
+  - id: hero_signature
+    label_cn: "英雄名场面"
+    noisy: false
+    color_class: "pill purple"
+
   # Internal/noisy tags kept for camera director or scoring, hidden in UI tag pills.
   - id: assist_only
     label_cn: "纯助攻参与"

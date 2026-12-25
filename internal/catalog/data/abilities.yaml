@@ -1009,6 +1009,8 @@ abilities:
   cn: 雷击
   traits:
   - skillshot
+- name: item_smoke_of_deceit
+  cn: 诡计之雾
 - name: zuus_thundergods_wrath
   cn: 雷神之怒
   traits:

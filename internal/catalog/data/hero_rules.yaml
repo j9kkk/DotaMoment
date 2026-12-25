@@ -1,0 +1,334 @@
+# Parameterized Hero Signature Rules (D-09: YAML params + 3 parameterized Go constructors).
+# Validated strictly against heroes.yaml, variants.yaml, scenes.yaml, and abilities.yaml.
+# Constructors:
+#   - projectile_snipe: long-distance / fog skillshot hits & kills
+#   - aoe_impact:       high-impact multi-hero AoE control / ultimate combos
+#   - chain_ability:    sequenced ability combos or multi-cast kill chains
+
+hero_rules:
+  # ---- 8 Projectile Snipe Rules ----
+  - id: invoker_sunstrike_snipe_rule
+    hero_slug: invoker
+    variant_id: invoker_sunstrike_snipe
+    parent_scene: skillshot_kill
+    constructor: projectile_snipe
+    status: ga
+    score_bonus: 8
+    params:
+      abilities: [invoker_sun_strike]
+      window_sec: 4.5
+      min_distance: 1500
+      require_kill: true
+
+  - id: pudge_blind_hook_rule
+    hero_slug: pudge
+    variant_id: pudge_blind_hook
+    parent_scene: skillshot_kill
+    constructor: projectile_snipe
+    status: ga
+    score_bonus: 7
+    params:
+      abilities: [pudge_meat_hook]
+      follow_up_abilities: [pudge_dismember]
+      window_sec: 6.0
+      min_distance: 900
+      require_fog: true
+      require_kill: true
+
+  - id: mirana_long_arrow_rule
+    hero_slug: mirana
+    variant_id: mirana_long_arrow
+    parent_scene: skillshot_kill
+    constructor: projectile_snipe
+    status: ga
+    score_bonus: 7
+    params:
+      abilities: [mirana_arrow]
+      window_sec: 6.0
+      min_distance: 1200
+      require_kill: true
+
+  - id: aa_ice_blast_snipe_rule
+    hero_slug: ancient_apparition
+    variant_id: aa_ice_blast_snipe
+    parent_scene: skillshot_kill
+    constructor: projectile_snipe
+    status: ga
+    score_bonus: 8
+    params:
+      abilities: [ancient_apparition_ice_blast]
+      window_sec: 7.0
+      min_distance: 2000
+      require_kill: true
+
+  - id: clockwerk_long_hookshot_rule
+    hero_slug: rattletrap
+    variant_id: clockwerk_long_hookshot
+    parent_scene: skillshot_kill
+    constructor: projectile_snipe
+    status: ga
+    score_bonus: 6
+    params:
+      abilities: [rattletrap_hookshot]
+      window_sec: 6.0
+      min_distance: 1400
+      require_kill: true
+
+  - id: hoodwink_sharpshooter_snipe_rule
+    hero_slug: hoodwink
+    variant_id: hoodwink_sharpshooter_snipe
+    parent_scene: skillshot_kill
+    constructor: projectile_snipe
+    status: ga
+    score_bonus: 7
+    params:
+      abilities: [hoodwink_sharpshooter]
+      window_sec: 5.0
+      min_distance: 1400
+      require_kill: true
+
+  - id: snapfire_mortimer_barrage_rule
+    hero_slug: snapfire
+    variant_id: snapfire_mortimer_barrage
+    parent_scene: skillshot_kill
+    constructor: projectile_snipe
+    status: beta
+    score_bonus: 6
+    params:
+      abilities: [snapfire_mortimer_kisses]
+      window_sec: 7.0
+      min_distance: 1200
+      require_kill: true
+
+  - id: zeus_thundergod_snipe_rule
+    hero_slug: zuus
+    variant_id: zeus_thundergod_snipe
+    parent_scene: skillshot_kill
+    constructor: projectile_snipe
+    status: ga
+    score_bonus: 6
+    params:
+      abilities: [zuus_thundergods_wrath]
+      window_sec: 4.0
+      min_distance: 2200
+      require_kill: true
+
+  # ---- 8 AoE Impact Rules ----
+  - id: enigma_black_hole_wipe_rule
+    hero_slug: enigma
+    variant_id: enigma_black_hole_wipe
+    parent_scene: big_ultimate
+    constructor: aoe_impact
+    status: ga
+    score_bonus: 10
+    params:
+      abilities: [enigma_black_hole]
+      window_sec: 6.0
+      min_targets: 3
+      require_team_kills: 2
+
+  - id: magnataur_rp_skewer_rule
+    hero_slug: magnataur
+    variant_id: magnataur_rp_skewer
+    parent_scene: big_ultimate
+    constructor: aoe_impact
+    status: ga
+    score_bonus: 9
+    params:
+      abilities: [magnataur_reverse_polarity]
+      follow_up_abilities: [magnataur_skewer]
+      window_sec: 6.0
+      min_targets: 3
+      require_team_kills: 1
+
+  - id: earthshaker_echo_slam_rule
+    hero_slug: earthshaker
+    variant_id: earthshaker_echo_slam
+    parent_scene: big_ultimate
+    constructor: aoe_impact
+    status: ga
+    score_bonus: 9
+    params:
+      abilities: [earthshaker_echo_slam]
+      window_sec: 5.5
+      min_targets: 3
+      require_team_kills: 2
+
+  - id: tidehunter_ravage_slam_rule
+    hero_slug: tidehunter
+    variant_id: tidehunter_ravage_slam
+    parent_scene: big_ultimate
+    constructor: aoe_impact
+    status: ga
+    score_bonus: 7
+    params:
+      abilities: [tidehunter_ravage]
+      window_sec: 6.5
+      min_targets: 3
+      require_team_kills: 2
+
+  - id: void_chronosphere_wipe_rule
+    hero_slug: faceless_void
+    variant_id: void_chronosphere_wipe
+    parent_scene: big_ultimate
+    constructor: aoe_impact
+    status: ga
+    score_bonus: 9
+    params:
+      abilities: [faceless_void_chronosphere]
+      window_sec: 6.5
+      min_targets: 3
+      require_team_kills: 2
+
+  - id: mars_arena_spear_rule
+    hero_slug: mars
+    variant_id: mars_arena_spear
+    parent_scene: big_ultimate
+    constructor: aoe_impact
+    status: ga
+    score_bonus: 7
+    params:
+      abilities: [mars_arena_of_blood]
+      follow_up_abilities: [mars_spear]
+      window_sec: 6.0
+      min_targets: 2
+      require_team_kills: 2
+
+  - id: puck_dream_coil_lock_rule
+    hero_slug: puck
+    variant_id: puck_dream_coil_lock
+    parent_scene: big_ultimate
+    constructor: aoe_impact
+    status: ga
+    score_bonus: 7
+    params:
+      abilities: [puck_dream_coil]
+      window_sec: 6.5
+      min_targets: 3
+      require_team_kills: 2
+
+  - id: dark_seer_vacuum_wall_rule
+    hero_slug: dark_seer
+    variant_id: dark_seer_vacuum_wall
+    parent_scene: big_ultimate
+    constructor: aoe_impact
+    status: beta
+    score_bonus: 8
+    params:
+      abilities: [dark_seer_vacuum]
+      follow_up_abilities: [dark_seer_wall_of_replica]
+      window_sec: 5.5
+      min_targets: 3
+      require_team_kills: 2
+
+  # ---- 8 Chain Ability Rules ----
+  - id: axe_dunk_chain_rule
+    hero_slug: axe
+    variant_id: axe_dunk_chain
+    parent_scene: skirmish
+    constructor: chain_ability
+    status: ga
+    score_bonus: 10
+    params:
+      abilities: [axe_culling_blade]
+      window_sec: 12.0
+      min_casts: 2
+      min_kills: 2
+
+  - id: rubick_stolen_ult_rule
+    hero_slug: rubick
+    variant_id: rubick_stolen_ult
+    parent_scene: big_ultimate
+    constructor: chain_ability
+    status: ga
+    score_bonus: 9
+    params:
+      abilities: [rubick_spell_steal]
+      window_sec: 14.0
+      min_casts: 1
+      min_kills: 1
+      require_stolen_ult: true
+
+  - id: ember_sleight_chains_rule
+    hero_slug: ember_spirit
+    variant_id: ember_sleight_chains
+    parent_scene: skirmish
+    constructor: chain_ability
+    status: ga
+    score_bonus: 6
+    params:
+      abilities: [ember_spirit_sleight_of_fist]
+      follow_up_abilities: [ember_spirit_searing_chains]
+      window_sec: 8.0
+      min_casts: 1
+      min_kills: 2
+
+  - id: storm_zip_burst_rule
+    hero_slug: storm_spirit
+    variant_id: storm_zip_burst
+    parent_scene: burst_delete
+    constructor: chain_ability
+    status: ga
+    score_bonus: 7
+    params:
+      abilities: [storm_spirit_ball_lightning]
+      window_sec: 5.0
+      min_casts: 1
+      min_kills: 1
+      min_damage: 1100
+
+  - id: tiny_ava_toss_delete_rule
+    hero_slug: tiny
+    variant_id: tiny_ava_toss_delete
+    parent_scene: burst_delete
+    constructor: chain_ability
+    status: ga
+    score_bonus: 7
+    params:
+      abilities: [tiny_avalanche]
+      follow_up_abilities: [tiny_toss]
+      window_sec: 4.5
+      min_casts: 1
+      min_kills: 1
+      min_damage: 900
+
+  - id: kunkka_x_boat_combo_rule
+    hero_slug: kunkka
+    variant_id: kunkka_x_boat_combo
+    parent_scene: big_ultimate
+    constructor: chain_ability
+    status: ga
+    score_bonus: 8
+    params:
+      abilities: [kunkka_x_marks_the_spot]
+      follow_up_abilities: [kunkka_torrent, kunkka_ghostship]
+      window_sec: 7.0
+      min_casts: 1
+      min_kills: 1
+
+  - id: juggernaut_omnislash_wipe_rule
+    hero_slug: juggernaut
+    variant_id: juggernaut_omnislash_wipe
+    parent_scene: skirmish
+    constructor: chain_ability
+    status: ga
+    score_bonus: 8
+    params:
+      abilities: [juggernaut_omni_slash]
+      window_sec: 8.0
+      min_casts: 1
+      min_kills: 2
+
+  - id: lion_finger_delete_rule
+    hero_slug: lion
+    variant_id: lion_finger_delete
+    parent_scene: burst_delete
+    constructor: chain_ability
+    status: experimental
+    score_bonus: 5
+    params:
+      abilities: [lion_finger_of_death]
+      window_sec: 3.5
+      min_casts: 1
+      min_kills: 1
+      min_damage: 900

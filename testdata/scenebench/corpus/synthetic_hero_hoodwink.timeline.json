@@ -1,0 +1,111 @@
+{
+  "case_id": "synthetic_hero_hoodwink",
+  "match_id": 9999000104,
+  "steam32_id": 100104,
+  "hero_npc": "npc_dota_hero_hoodwink",
+  "hero_cn": "森海飞霞",
+  "timeline": {
+    "MatchID": 9999000104,
+    "TickRate": 30,
+    "GameStartTick": 3000,
+    "DurationSec": 2100,
+    "Winner": 2,
+    "Target": {
+      "Index": 0,
+      "Slot": 0,
+      "Steam32": 100104,
+      "Team": 2,
+      "HeroNPC": "npc_dota_hero_hoodwink",
+      "HasPRStats": true,
+      "PRKills": 5,
+      "PRDeaths": 1,
+      "PRAssists": 5
+    },
+    "Players": {
+      "0": {
+        "Index": 0,
+        "Slot": 0,
+        "Steam32": 100104,
+        "Team": 2,
+        "HeroNPC": "npc_dota_hero_hoodwink"
+      },
+      "1": {
+        "Index": 1,
+        "Slot": 1,
+        "Steam32": 100105,
+        "Team": 2,
+        "HeroNPC": "npc_dota_hero_crystal_maiden"
+      },
+      "5": {
+        "Index": 5,
+        "Slot": 128,
+        "Steam32": 200101,
+        "Team": 3,
+        "HeroNPC": "npc_dota_hero_lion"
+      },
+      "6": {
+        "Index": 6,
+        "Slot": 129,
+        "Steam32": 200102,
+        "Team": 3,
+        "HeroNPC": "npc_dota_hero_lina"
+      },
+      "7": {
+        "Index": 7,
+        "Slot": 130,
+        "Steam32": 200103,
+        "Team": 3,
+        "HeroNPC": "npc_dota_hero_sven"
+      }
+    },
+    "KillsCount": 5,
+    "DeathsCount": 1,
+    "AssistsCount": 5,
+    "Casts": [
+      {
+        "Sec": 199.0,
+        "Caster": "npc_dota_hero_hoodwink",
+        "Ability": "hoodwink_sharpshooter"
+      },
+      {
+        "Sec": 599.0,
+        "Caster": "npc_dota_hero_hoodwink",
+        "Ability": "hoodwink_sharpshooter"
+      }
+    ],
+    "Kills": [
+      {
+        "Sec": 200.0,
+        "Attacker": "npc_dota_hero_hoodwink",
+        "Target": "npc_dota_hero_lion",
+        "Inflictor": "hoodwink_sharpshooter",
+        "Distance": 500,
+        "VisibleToAttackerTeam": true
+      },
+      {
+        "Sec": 600.0,
+        "Attacker": "npc_dota_hero_hoodwink",
+        "Target": "npc_dota_hero_lina",
+        "Inflictor": "hoodwink_sharpshooter",
+        "Distance": 1900,
+        "VisibleToAttackerTeam": true
+      }
+    ],
+    "Deaths": [
+      {
+        "Sec": 200.0,
+        "Victim": "npc_dota_hero_lion",
+        "Attacker": "npc_dota_hero_hoodwink",
+        "TargetParticipated": true,
+        "TargetKilled": true
+      },
+      {
+        "Sec": 600.0,
+        "Victim": "npc_dota_hero_lina",
+        "Attacker": "npc_dota_hero_hoodwink",
+        "TargetParticipated": true,
+        "TargetKilled": true
+      }
+    ]
+  }
+}

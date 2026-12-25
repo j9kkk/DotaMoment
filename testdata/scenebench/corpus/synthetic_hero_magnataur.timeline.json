@@ -1,0 +1,130 @@
+{
+  "case_id": "synthetic_hero_magnataur",
+  "match_id": 9999000111,
+  "steam32_id": 100111,
+  "hero_npc": "npc_dota_hero_magnataur",
+  "hero_cn": "马格纳斯",
+  "timeline": {
+    "MatchID": 9999000111,
+    "TickRate": 30,
+    "GameStartTick": 3000,
+    "DurationSec": 2100,
+    "Winner": 2,
+    "Target": {
+      "Index": 0,
+      "Slot": 0,
+      "Steam32": 100111,
+      "Team": 2,
+      "HeroNPC": "npc_dota_hero_magnataur",
+      "HasPRStats": true,
+      "PRKills": 5,
+      "PRDeaths": 1,
+      "PRAssists": 5
+    },
+    "Players": {
+      "0": {
+        "Index": 0,
+        "Slot": 0,
+        "Steam32": 100111,
+        "Team": 2,
+        "HeroNPC": "npc_dota_hero_magnataur"
+      },
+      "1": {
+        "Index": 1,
+        "Slot": 1,
+        "Steam32": 100112,
+        "Team": 2,
+        "HeroNPC": "npc_dota_hero_crystal_maiden"
+      },
+      "5": {
+        "Index": 5,
+        "Slot": 128,
+        "Steam32": 200101,
+        "Team": 3,
+        "HeroNPC": "npc_dota_hero_lion"
+      },
+      "6": {
+        "Index": 6,
+        "Slot": 129,
+        "Steam32": 200102,
+        "Team": 3,
+        "HeroNPC": "npc_dota_hero_lina"
+      },
+      "7": {
+        "Index": 7,
+        "Slot": 130,
+        "Steam32": 200103,
+        "Team": 3,
+        "HeroNPC": "npc_dota_hero_sven"
+      }
+    },
+    "KillsCount": 5,
+    "DeathsCount": 1,
+    "AssistsCount": 5,
+    "Casts": [
+      {
+        "Sec": 200.0,
+        "Caster": "npc_dota_hero_magnataur",
+        "Ability": "magnataur_reverse_polarity",
+        "IsUltimate": true
+      },
+      {
+        "Sec": 600.0,
+        "Caster": "npc_dota_hero_magnataur",
+        "Ability": "magnataur_reverse_polarity",
+        "IsUltimate": true
+      },
+      {
+        "Sec": 601.2,
+        "Caster": "npc_dota_hero_magnataur",
+        "Ability": "magnataur_skewer"
+      }
+    ],
+    "Modifiers": [
+      {
+        "Sec": 200.2,
+        "Caster": "npc_dota_hero_magnataur",
+        "Target": "npc_dota_hero_lion",
+        "Ability": "magnataur_reverse_polarity",
+        "IsStun": true,
+        "IsUltimate": true
+      },
+      {
+        "Sec": 600.2,
+        "Caster": "npc_dota_hero_magnataur",
+        "Target": "npc_dota_hero_lion",
+        "Ability": "magnataur_reverse_polarity",
+        "IsStun": true,
+        "IsUltimate": true
+      },
+      {
+        "Sec": 600.2,
+        "Caster": "npc_dota_hero_magnataur",
+        "Target": "npc_dota_hero_lina",
+        "Ability": "magnataur_reverse_polarity",
+        "IsStun": true,
+        "IsUltimate": true
+      },
+      {
+        "Sec": 600.2,
+        "Caster": "npc_dota_hero_magnataur",
+        "Target": "npc_dota_hero_sven",
+        "Ability": "magnataur_reverse_polarity",
+        "IsStun": true,
+        "IsUltimate": true
+      }
+    ],
+    "Deaths": [
+      {
+        "Sec": 602.5,
+        "Victim": "npc_dota_hero_lion",
+        "Attacker": "npc_dota_hero_crystal_maiden",
+        "AssistPlayers": [
+          0
+        ],
+        "TargetParticipated": true,
+        "TargetKilled": false
+      }
+    ]
+  }
+}

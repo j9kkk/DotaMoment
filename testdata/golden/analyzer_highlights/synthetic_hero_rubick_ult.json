@@ -1,0 +1,50 @@
+{
+  "case_id": "synthetic_hero_rubick_ult",
+  "match_id": 9999000120,
+  "steam32_id": 100120,
+  "hero_npc": "npc_dota_hero_rubick",
+  "hero_cn": "拉比克",
+  "clip_count": 1,
+  "clips": [
+    {
+      "id": "clip-1",
+      "type": "big_ultimate",
+      "variant": "rubick_stolen_ult",
+      "label": "BIG ULTIMATE",
+      "label_cn": "完美团控",
+      "summary": "关键大招完美团控开团，收割莱恩",
+      "start_tick": 20850,
+      "end_tick": 21300,
+      "start_sec": 595,
+      "end_sec": 610,
+      "score": 67,
+      "key_events": [
+        {
+          "sec": 600,
+          "type": "cast",
+          "role": "climax",
+          "weight": 8,
+          "detail": "enigma_black_hole",
+          "desc": "预判释放 黑洞"
+        },
+        {
+          "sec": 604,
+          "type": "kill",
+          "target": "npc_dota_hero_lion",
+          "role": "climax",
+          "weight": 5,
+          "detail": "enigma_black_hole",
+          "desc": "黑洞 击杀 莱恩",
+          "target_slot": 128
+        }
+      ],
+      "tags": [
+        "hero_signature"
+      ],
+      "camera": {
+        "mode": "hero_chase",
+        "reason": "default"
+      }
+    }
+  ]
+}

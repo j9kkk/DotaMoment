@@ -1,5 +1,11 @@
 package analyzer
 
+import (
+	"strings"
+
+	"github.com/j9kkk/dotamoment/internal/catalog"
+)
+
 // Detector 是单个高光场景识别器的统一接口。
 // 新增任何高光类型只需实现本接口并注册到 Registry，即可自动参与评分、融合、裁切与镜头规划。
 type Detector interface {
@@ -15,22 +21,80 @@ type Enricher interface {
 	Enrich(tl *MatchTimeline, m *Moment)
 }
 
-// Registry 管理已注册的 Detector、Enricher 以及对应场景元信息。
+// Registry 管理已注册的 Detector、按英雄 O(1) 路由的 HeroDetector、Enricher 以及对应场景元信息。
 type Registry struct {
-	detectors []Detector
-	byID      map[string]Detector
-	enrichers []Enricher
-	enrichIDs map[string]Enricher
-	scenes    map[string]SceneMeta
+	detectors     []Detector
+	byID          map[string]Detector
+	heroDetectors map[string][]HeroDetector
+	heroByID      map[string]HeroDetector
+	enrichers     []Enricher
+	enrichIDs     map[string]Enricher
+	scenes        map[string]SceneMeta
 }
 
 // NewRegistry 创建空注册表。
 func NewRegistry() *Registry {
 	return &Registry{
-		byID:      make(map[string]Detector),
-		enrichIDs: make(map[string]Enricher),
-		scenes:    make(map[string]SceneMeta),
+		byID:          make(map[string]Detector),
+		heroDetectors: make(map[string][]HeroDetector),
+		heroByID:      make(map[string]HeroDetector),
+		enrichIDs:     make(map[string]Enricher),
+		scenes:        make(map[string]SceneMeta),
 	}
+}
+
+// RegisterHeroDetector 按英雄 slug 注册 O(1) 路由的专属检测器（支持覆盖同 ID）。
+func (r *Registry) RegisterHeroDetector(d HeroDetector) {
+	if d == nil || d.ID() == "" || d.HeroSlug() == "" {
+		return
+	}
+	id := d.ID()
+	slug := catalog.Default().NormalizeHeroSlug(d.HeroSlug())
+	if slug == "" {
+		slug = strings.ToLower(strings.TrimSpace(d.HeroSlug()))
+	}
+	meta := d.Meta()
+	if meta.Type != "" {
+		if _, exists := r.scenes[meta.Type]; !exists {
+			r.scenes[meta.Type] = meta
+		}
+	}
+	if _, exists := r.heroByID[id]; exists {
+		list := r.heroDetectors[slug]
+		for i, existing := range list {
+			if existing.ID() == id {
+				list[i] = d
+				break
+			}
+		}
+	} else {
+		r.heroDetectors[slug] = append(r.heroDetectors[slug], d)
+	}
+	r.heroByID[id] = d
+}
+
+// HeroDetectorsFor 按目标英雄 slug O(1) 返回对应的专属检测器列表。
+func (r *Registry) HeroDetectorsFor(heroSlug string) []HeroDetector {
+	slug := catalog.Default().NormalizeHeroSlug(heroSlug)
+	if slug == "" {
+		slug = strings.ToLower(strings.TrimSpace(heroSlug))
+	}
+	list := r.heroDetectors[slug]
+	if len(list) == 0 {
+		return nil
+	}
+	out := make([]HeroDetector, len(list))
+	copy(out, list)
+	return out
+}
+
+// AllHeroDetectors 返回全部已注册的英雄专属检测器数量与切片。
+func (r *Registry) AllHeroDetectors() []HeroDetector {
+	out := make([]HeroDetector, 0, len(r.heroByID))
+	for _, list := range r.heroDetectors {
+		out = append(out, list...)
+	}
+	return out
 }
 
 // RegisterDetector 注册或覆盖同 ID 的检测器，同时同步其 SceneMeta。
@@ -118,6 +182,7 @@ type EngineConfig struct {
 	DisabledDetectors map[string]bool
 	EnabledOnly       map[string]bool
 	SceneOverrides    map[string]SceneOverride
+	MinHeroRuleStatus string // 英雄专属规则门禁：ga（默认）| beta | experimental
 	Synthesis         SynthesizerConfig
 	Director          DirectorConfig
 }
@@ -125,8 +190,9 @@ type EngineConfig struct {
 // DefaultEngineConfig 返回默认引擎配置。
 func DefaultEngineConfig() EngineConfig {
 	return EngineConfig{
-		Synthesis: DefaultSynthesizerConfig(),
-		Director:  DefaultDirectorConfig(),
+		MinHeroRuleStatus: "ga",
+		Synthesis:         DefaultSynthesizerConfig(),
+		Director:          DefaultDirectorConfig(),
 	}
 }
 
@@ -183,6 +249,36 @@ func (e *Engine) Analyze(tl *MatchTimeline) []Clip {
 		}
 		meta := e.effectiveMeta(det.Meta())
 		detected := det.Detect(tl)
+		for _, m := range detected {
+			if m.Type != "" {
+				if ov, ok := e.config.SceneOverrides[m.Type]; ok && ov.Enabled != nil && !*ov.Enabled {
+					continue
+				}
+			}
+			m = e.normalizeMoment(m, meta)
+			for _, en := range e.registry.Enrichers() {
+				en.Enrich(tl, &m)
+			}
+			moments = append(moments, m)
+		}
+	}
+
+	// O(1) HeroDetector routing: only evaluate signature rules for target's hero
+	// honoring experimental/beta/ga status gate (D-09).
+	targetSlug := strings.TrimPrefix(tl.Target.HeroNPC, "npc_dota_hero_")
+	minRank := heroRuleStatusRank(e.config.MinHeroRuleStatus)
+	if minRank == 0 {
+		minRank = heroRuleStatusRank("ga")
+	}
+	for _, hd := range e.registry.HeroDetectorsFor(targetSlug) {
+		if heroRuleStatusRank(hd.Status()) < minRank {
+			continue
+		}
+		if !e.isDetectorEnabled(hd) {
+			continue
+		}
+		meta := e.effectiveMeta(hd.Meta())
+		detected := hd.Detect(tl)
 		for _, m := range detected {
 			if m.Type != "" {
 				if ov, ok := e.config.SceneOverrides[m.Type]; ok && ov.Enabled != nil && !*ov.Enabled {
@@ -380,6 +476,18 @@ func DefaultRegistry() *Registry {
 	reg.RegisterDetector(BurstDeleteDetector{})
 	reg.RegisterDetector(BigUltimateDetector{})
 	reg.RegisterDetector(SoloOutplayDetector{})
+
+	// M4-B P0 generic scene detectors (7 scene types: first_blood, shutdown, blink_initiation, great_escape, reincarnation_turn, spell_counter, smoke_gank)
+	reg.RegisterDetector(FirstBloodDetector{})
+	reg.RegisterDetector(ShutdownDetector{})
+	reg.RegisterDetector(BlinkInitiationDetector{})
+	reg.RegisterDetector(GreatEscapeDetector{})
+	reg.RegisterDetector(ReincarnationTurnDetector{})
+	reg.RegisterDetector(SpellCounterDetector{})
+	reg.RegisterDetector(SmokeGankDetector{})
+
+	// M4-B O(1) hero signature detectors (24 catalog-parameterized rules across 3 Go constructors)
+	RegisterCatalogHeroDetectors(reg)
 
 	// Composable enrichers
 	reg.RegisterEnricher(KeyEventEnricher{})

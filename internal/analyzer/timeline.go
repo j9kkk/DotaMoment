@@ -3,6 +3,7 @@ package analyzer
 import (
 	"math"
 	"sort"
+	"strings"
 
 	"github.com/j9kkk/dotamoment/internal/catalog"
 )
@@ -31,6 +32,14 @@ type HeroPosSample struct {
 type HeroMaxHPSample struct {
 	Sec   float64
 	MaxHP int
+}
+
+// HeroHPSample 是某英雄在战斗/低血量窗口的稀疏当前生命值采样（M4-B）。
+type HeroHPSample struct {
+	Sec   float64
+	HP    int
+	MaxHP int
+	HPPct float64
 }
 
 // KillRecord 是一条真实英雄击杀事件（已排除幻象、非英雄、复生）。
@@ -245,9 +254,12 @@ type MatchTimeline struct {
 	BuildingKills  []BuildingKillRecord
 	FirstBlood     *FirstBloodRecord
 
-	HeroPositions   map[string][]HeroPosSample
-	HeroMaxHPs      map[string][]HeroMaxHPSample
-	NetWorthSamples map[int][]PlayerEconomySample
+	HeroPositions    map[string][]HeroPosSample
+	HeroMaxHPs       map[string][]HeroMaxHPSample
+	HeroHPSamples    map[string][]HeroHPSample
+	NetWorthSamples  map[int][]PlayerEconomySample
+	UnitOwners       map[string]string
+	UnknownAbilities map[string]int
 
 	sorted            bool
 	cachedRoleProfile *RoleProfile
@@ -303,6 +315,53 @@ func (tl *MatchTimeline) Finalize() {
 		sort.SliceStable(samples, func(i, j int) bool { return samples[i].Sec < samples[j].Sec })
 		tl.NetWorthSamples[pIdx] = samples
 	}
+	for hero, samples := range tl.HeroHPSamples {
+		sort.SliceStable(samples, func(i, j int) bool { return samples[i].Sec < samples[j].Sec })
+		tl.HeroHPSamples[hero] = samples
+	}
+	if len(tl.HeroHPSamples) == 0 && len(tl.Damages) > 0 {
+		tl.HeroHPSamples = make(map[string][]HeroHPSample)
+		for _, d := range tl.Damages {
+			if d.Target == "" || d.MaxHP <= 0 {
+				continue
+			}
+			pct := d.HPPct
+			if pct <= 0 && d.RemainingHP > 0 {
+				pct = float64(d.RemainingHP) / float64(d.MaxHP)
+			}
+			tl.HeroHPSamples[d.Target] = append(tl.HeroHPSamples[d.Target], HeroHPSample{
+				Sec:   d.Sec,
+				HP:    d.RemainingHP,
+				MaxHP: d.MaxHP,
+				HPPct: pct,
+			})
+		}
+	}
+
+	// Unknown-ability telemetry: record non-empty cast/kill abilities missing from catalog SSOT.
+	cat := catalog.Default()
+	unknown := make(map[string]int)
+	for _, c := range tl.Casts {
+		ab := strings.TrimSpace(c.Ability)
+		if ab == "" || ab == "dota_unknown" {
+			continue
+		}
+		if _, ok := cat.Ability(ab); !ok {
+			unknown[ab]++
+		}
+	}
+	for _, k := range tl.Kills {
+		ab := strings.TrimSpace(k.Inflictor)
+		if ab == "" || ab == "dota_unknown" {
+			continue
+		}
+		if _, ok := cat.Ability(ab); !ok {
+			unknown[ab]++
+		}
+	}
+	if len(unknown) > 0 {
+		tl.UnknownAbilities = unknown
+	}
 
 	// 若尚未填充 EnemyDeaths 但存在 Deaths 与 Target，自动推导便于纯内存测试。
 	if len(tl.EnemyDeaths) == 0 && len(tl.Deaths) > 0 && tl.Target != nil {
@@ -338,6 +397,100 @@ func (tl *MatchTimeline) TargetIdx() int {
 		return -1
 	}
 	return tl.Target.Index
+}
+
+// CanonicalOwner 将召唤物/分身/守卫/小熊/地雷等非英雄单位 NPC 映射回其归属英雄 NPC。
+// 优先查回放提取的 UnitOwners 表，其次动态按对局在场英雄前缀匹配（零英雄名硬编码）。
+func (tl *MatchTimeline) CanonicalOwner(npc string) string {
+	if tl == nil || npc == "" {
+		return npc
+	}
+	if _, isHero := tl.PlayerOfNPC[npc]; isHero {
+		return npc
+	}
+	if tl.UnitOwners != nil {
+		if owner, ok := tl.UnitOwners[npc]; ok && owner != "" {
+			return owner
+		}
+	}
+	if strings.HasPrefix(npc, "npc_dota_") && !strings.HasPrefix(npc, "npc_dota_hero_") {
+		rest := strings.TrimPrefix(npc, "npc_dota_")
+		for heroNPC := range tl.PlayerOfNPC {
+			slug := strings.TrimPrefix(heroNPC, "npc_dota_hero_")
+			if slug != "" && strings.HasPrefix(rest, slug+"_") {
+				return heroNPC
+			}
+		}
+	}
+	return npc
+}
+
+// HeroHPAt 返回某英雄在 sec 时刻最近一次（4 秒内）的稀疏生命值采样。
+func (tl *MatchTimeline) HeroHPAt(npc string, sec float64) (HeroHPSample, bool) {
+	if tl == nil || npc == "" || len(tl.HeroHPSamples) == 0 {
+		return HeroHPSample{}, false
+	}
+	samples := tl.HeroHPSamples[npc]
+	if len(samples) == 0 {
+		return HeroHPSample{}, false
+	}
+	idx := sort.Search(len(samples), func(i int) bool { return samples[i].Sec > sec }) - 1
+	if idx < 0 {
+		return HeroHPSample{}, false
+	}
+	s := samples[idx]
+	if sec-s.Sec > 4.0 {
+		return HeroHPSample{}, false
+	}
+	return s, true
+}
+
+// IsBlinkAbility 判断技能或物品名是否为跳刀（含三把升级跳刀）。
+func IsBlinkAbility(name string) bool {
+	switch name {
+	case "item_blink", "item_overwhelming_blink", "item_swift_blink", "item_arcane_blink":
+		return true
+	default:
+		return false
+	}
+}
+
+// HasItemCast 检查指定英雄在 [lo, hi] 窗口内是否施放过目标物品。
+func (tl *MatchTimeline) HasItemCast(caster, itemName string, lo, hi float64) bool {
+	if tl == nil || caster == "" || itemName == "" {
+		return false
+	}
+	for _, c := range tl.Casts {
+		if c.Sec < lo {
+			continue
+		}
+		if c.Sec > hi {
+			break
+		}
+		if tl.CanonicalOwner(c.Caster) == caster && c.Ability == itemName {
+			return true
+		}
+	}
+	return false
+}
+
+// HasModifierInWindow 检查指定目标在 [lo, hi] 窗口内是否获得过包含 substr 的 Modifier。
+func (tl *MatchTimeline) HasModifierInWindow(target, substr string, lo, hi float64) bool {
+	if tl == nil || target == "" || substr == "" {
+		return false
+	}
+	for _, m := range tl.Modifiers {
+		if m.Sec < lo {
+			continue
+		}
+		if m.Sec > hi {
+			break
+		}
+		if m.Target == target && strings.Contains(m.Modifier, substr) {
+			return true
+		}
+	}
+	return false
 }
 
 // TargetTeam 返回目标玩家所属阵营（TeamRadiant / TeamDire）。
@@ -403,7 +556,7 @@ func (tl *MatchTimeline) TargetKillSecs() []float64 {
 	}
 	var out []float64
 	for _, k := range tl.Kills {
-		if k.Attacker == targetNPC {
+		if k.Attacker == targetNPC && k.Target != targetNPC && (k.Target == "" || tl.IsEnemy(k.Target)) {
 			out = append(out, k.Sec)
 		}
 	}

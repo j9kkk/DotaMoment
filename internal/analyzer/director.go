@@ -1,6 +1,7 @@
 package analyzer
 
 import (
+	"math"
 	"os"
 	"sort"
 	"strings"
@@ -10,10 +11,103 @@ const (
 	maxCameraCues             = 2
 	minCameraCueSpacingSec    = 1.8
 	minSkillshotCueClipDurSec = 4.5
+	playerViewSummaryTag      = "（第一视角）"
 )
 
 func cameraCuesEnabled() bool {
 	return strings.TrimSpace(os.Getenv("ENABLE_CAMERA_CUES")) != "0"
+}
+
+// AllowPlayerViewEnabled 控制是否允许镜头导演与规范化迁移保留 player_view（第一视角）。
+// 仅当环境变量 ALLOW_PLAYER_VIEW 显式设为 1 / true / yes / on（大小写不敏感）时返回 true，默认 false。
+func AllowPlayerViewEnabled() bool {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv("ALLOW_PLAYER_VIEW"))) {
+	case "1", "true", "yes", "on":
+		return true
+	default:
+		return false
+	}
+}
+
+func cloneCameraPlan(plan *CameraPlan) *CameraPlan {
+	if plan == nil {
+		return nil
+	}
+	cp := &CameraPlan{
+		Mode:   plan.Mode,
+		Reason: plan.Reason,
+	}
+	if len(plan.Cues) > 0 {
+		cp.Cues = make([]CameraCue, len(plan.Cues))
+		for i, c := range plan.Cues {
+			if c.SubjectSlot != nil {
+				slot := *c.SubjectSlot
+				c.SubjectSlot = &slot
+			}
+			cp.Cues[i] = c
+		}
+	}
+	return cp
+}
+
+// NormalizeCameraPlan 对单段 CameraPlan 执行幂等迁移，返回深拷贝后的新指针（plan == nil 时返回 nil）。
+// 当 AllowPlayerViewEnabled() 为 false 且 plan.Reason != "force_mode" 时：
+//   - 将 player_view 迁移为 hero_chase；
+//   - 将 cues 中的 player_view 迁移为 hero_chase；
+//   - 若最终 plan.Mode == hero_chase，过滤掉无意义的纯切回兜底 cue（Mode==hero_chase && SubjectSlot==nil && !ShoulderView）。
+func NormalizeCameraPlan(plan *CameraPlan) *CameraPlan {
+	if plan == nil {
+		return nil
+	}
+	out := cloneCameraPlan(plan)
+	if AllowPlayerViewEnabled() || out.Reason == "force_mode" {
+		return out
+	}
+	if out.Mode == ViewModePlayerView {
+		out.Mode = ViewModeHeroChase
+	}
+	if len(out.Cues) > 0 {
+		filtered := make([]CameraCue, 0, len(out.Cues))
+		for _, cue := range out.Cues {
+			if cue.Mode == ViewModePlayerView {
+				cue.Mode = ViewModeHeroChase
+			}
+			if out.Mode == ViewModeHeroChase &&
+				cue.Mode == ViewModeHeroChase &&
+				cue.SubjectSlot == nil &&
+				!cue.ShoulderView {
+				continue
+			}
+			filtered = append(filtered, cue)
+		}
+		if len(filtered) == 0 {
+			out.Cues = nil
+		} else {
+			out.Cues = filtered
+		}
+	}
+	return out
+}
+
+func stripPlayerViewSummaryTag(summary string) string {
+	if !strings.Contains(summary, playerViewSummaryTag) {
+		return summary
+	}
+	return strings.TrimSpace(strings.ReplaceAll(summary, playerViewSummaryTag, ""))
+}
+
+// NormalizeHighlightsCameras 对整份 Highlights 幂等执行 CameraPlan 迁移，
+// 并在迁移后不再是 player_view 时清理 Summary 中残留的“（第一视角）”后缀。
+func NormalizeHighlightsCameras(h *Highlights) {
+	if h == nil {
+		return
+	}
+	for i := range h.Clips {
+		h.Clips[i].Camera = NormalizeCameraPlan(h.Clips[i].Camera)
+		if h.Clips[i].Camera == nil || h.Clips[i].Camera.Mode != ViewModePlayerView {
+			h.Clips[i].Summary = stripPlayerViewSummaryTag(h.Clips[i].Summary)
+		}
+	}
 }
 
 // CameraRule 描述一条基于 Clip 标签/类型的镜头模式规则（L2 优先级）。
@@ -36,14 +130,19 @@ type DirectorConfig struct {
 }
 
 // DefaultDirectorConfig 返回默认镜头导演配置：
-// 远距离/屏外盲杀/跳刀预判等依赖玩家视角拉屏的高光自动切换为 player_view，其余默认 hero_chase。
+// 默认统一使用 hero_chase（远距/盲杀保留 rule:skillshot_long_range 原因标记）；
+// 当 ALLOW_PLAYER_VIEW 启用时，远距离/屏外盲杀/跳刀预判等高光自动切换为 player_view。
 func DefaultDirectorConfig() DirectorConfig {
+	skillshotMode := ViewModeHeroChase
+	if AllowPlayerViewEnabled() {
+		skillshotMode = ViewModePlayerView
+	}
 	return DirectorConfig{
 		Rules: []CameraRule{
 			{
 				Name:        "skillshot_long_range",
 				RequireTags: []string{"long_range", "blink_read", "fog_blind", "offscreen_kill", "global_snipe", "fog_prediction", "camera_pan"},
-				Mode:        ViewModePlayerView,
+				Mode:        skillshotMode,
 				Reason:      "rule:skillshot_long_range",
 			},
 		},
@@ -75,6 +174,8 @@ func (d *CameraDirector) Plan(clip Clip, tl *MatchTimeline) *CameraPlan {
 		}
 	}
 
+	allowPV := AllowPlayerViewEnabled()
+
 	// L2: 标签/类型规则（按声明顺序首次命中生效）
 	for _, rule := range d.cfg.Rules {
 		if rule.Mode == "" {
@@ -85,8 +186,12 @@ func (d *CameraDirector) Plan(clip Clip, tl *MatchTimeline) *CameraPlan {
 			if reason == "" {
 				reason = "rule:" + rule.Name
 			}
+			mode := rule.Mode
+			if !allowPV && mode == ViewModePlayerView {
+				mode = ViewModeHeroChase
+			}
 			plan := &CameraPlan{
-				Mode:   rule.Mode,
+				Mode:   mode,
 				Reason: reason,
 			}
 			d.attachCues(plan, clip, tl)
@@ -94,7 +199,8 @@ func (d *CameraDirector) Plan(clip Clip, tl *MatchTimeline) *CameraPlan {
 		}
 	}
 
-	// L2b: skillshot_kill 若无显式远距/盲杀标签但时间线实测击杀距离 >= 1600，同样切换为 player_view。
+	// L2b: skillshot_kill 若无显式远距/盲杀标签但时间线实测击杀距离 >= 1600，标记 rule:skillshot_long_range
+	// （默认 hero_chase，仅在 ALLOW_PLAYER_VIEW 启用时切换为 player_view）。
 	if clip.Type == TypeSkillshotKill && tl != nil && tl.Target != nil {
 		targetNPC := tl.TargetNPC()
 		for _, k := range tl.Kills {
@@ -108,8 +214,12 @@ func (d *CameraDirector) Plan(clip Clip, tl *MatchTimeline) *CameraPlan {
 				}
 			}
 			if dist >= 1600.0 {
+				mode := ViewModeHeroChase
+				if allowPV {
+					mode = ViewModePlayerView
+				}
 				plan := &CameraPlan{
-					Mode:   ViewModePlayerView,
+					Mode:   mode,
 					Reason: "rule:skillshot_long_range",
 				}
 				d.attachCues(plan, clip, tl)
@@ -121,6 +231,9 @@ func (d *CameraDirector) Plan(clip Clip, tl *MatchTimeline) *CameraPlan {
 	// L3: 场景级默认模式
 	if len(d.cfg.SceneDefaults) > 0 {
 		if mode, ok := d.cfg.SceneDefaults[clip.Type]; ok && mode != "" {
+			if !allowPV && mode == ViewModePlayerView {
+				mode = ViewModeHeroChase
+			}
 			plan := &CameraPlan{
 				Mode:   mode,
 				Reason: "scene_default:" + clip.Type,
@@ -132,7 +245,7 @@ func (d *CameraDirector) Plan(clip Clip, tl *MatchTimeline) *CameraPlan {
 
 	// L4: 全局兜底模式
 	mode := d.cfg.DefaultMode
-	if mode == "" {
+	if mode == "" || (!allowPV && mode == ViewModePlayerView) {
 		mode = ViewModeHeroChase
 	}
 	plan := &CameraPlan{
@@ -145,17 +258,19 @@ func (d *CameraDirector) Plan(clip Clip, tl *MatchTimeline) *CameraPlan {
 
 // attachCues 在 ENABLE_CAMERA_CUES != "0" 时为特定高光场景生成确定性镜头切换 Cues
 // （单段最多 2 条，相邻间距 >= 1.8s，且首条不早于 1.8s）。
+// player_view -> hero_chase 的切换 cue 仅在 ALLOW_PLAYER_VIEW 启用且主视角为 player_view 时生成。
 func (d *CameraDirector) attachCues(plan *CameraPlan, clip Clip, tl *MatchTimeline) {
 	if plan == nil || !cameraCuesEnabled() {
 		return
 	}
+	allowPV := AllowPlayerViewEnabled()
 	clipDur := clip.EndSec - clip.StartSec
 
 	var rawCues []CameraCue
 	switch clip.Type {
 	case TypeSkillshotKill:
 		// 远距/盲狙 skillshot_kill 以 player_view 起手，在命中前 0.3s（或命中点）切回 hero_chase 展示后续收割。
-		if plan.Mode == ViewModePlayerView && clipDur >= minSkillshotCueClipDurSec {
+		if allowPV && plan.Mode == ViewModePlayerView && clipDur >= minSkillshotCueClipDurSec {
 			if impactSec, ok := findSkillshotImpactSec(clip, tl); ok {
 				impactOffset := impactSec - clip.StartSec
 				atSec := round2(impactOffset - 0.3)
@@ -173,17 +288,21 @@ func (d *CameraDirector) attachCues(plan *CameraPlan, clip Clip, tl *MatchTimeli
 
 	case TypeTPCountergank:
 		// 千里支援以 player_view 观察战场切屏起手，TP 落地瞬间切换为 hero_chase 贴身跟拍反打。
-		if tpSec, ok := findTPArrivalSec(clip, tl); ok {
-			tpOffset := round2(tpSec - clip.StartSec)
-			if tpOffset >= minCameraCueSpacingSec && (clipDur <= 0 || tpOffset <= clipDur-0.5) {
-				if plan.Reason == "default" {
-					plan.Mode = ViewModePlayerView
-					plan.Reason = "rule:tp_countergank"
+		if allowPV {
+			if tpSec, ok := findTPArrivalSec(clip, tl); ok {
+				tpOffset := round2(tpSec - clip.StartSec)
+				if tpOffset >= minCameraCueSpacingSec && (clipDur <= 0 || tpOffset <= clipDur-0.5) {
+					if plan.Reason == "default" {
+						plan.Mode = ViewModePlayerView
+						plan.Reason = "rule:tp_countergank"
+					}
+					if plan.Mode == ViewModePlayerView {
+						rawCues = append(rawCues, CameraCue{
+							AtSec: tpOffset,
+							Mode:  ViewModeHeroChase,
+						})
+					}
 				}
-				rawCues = append(rawCues, CameraCue{
-					AtSec: tpOffset,
-					Mode:  ViewModeHeroChase,
-				})
 			}
 		}
 	}
@@ -194,18 +313,63 @@ func (d *CameraDirector) attachCues(plan *CameraPlan, clip Clip, tl *MatchTimeli
 }
 
 func findSkillshotImpactSec(clip Clip, tl *MatchTimeline) (float64, bool) {
-	for _, ke := range clip.KeyEvents {
-		if ke.Type == "kill" && ke.Sec >= clip.StartSec-0.05 && ke.Sec <= clip.EndSec+0.05 {
-			return ke.Sec, true
-		}
-	}
+	var (
+		hasTLKill    bool
+		bestTLIsLong bool
+		bestTLDist   float64
+		bestTLSec    float64
+	)
 	if tl != nil && tl.Target != nil {
 		targetNPC := tl.TargetNPC()
 		for _, k := range tl.Kills {
-			if k.Attacker == targetNPC && k.Sec >= clip.StartSec-0.05 && k.Sec <= clip.EndSec+0.05 {
-				return k.Sec, true
+			if k.Attacker != targetNPC || k.Sec < clip.StartSec-0.05 || k.Sec > clip.EndSec+0.05 {
+				continue
+			}
+			dist := k.Distance
+			if dist <= 0 {
+				if distVal, ok := tl.DistanceBetween(k.Attacker, k.Target, k.Sec); ok {
+					dist = distVal
+				}
+			}
+			isLong := k.LongRange || dist >= 1600.0
+			if !hasTLKill ||
+				(isLong != bestTLIsLong && isLong) ||
+				(isLong == bestTLIsLong && dist > bestTLDist+1e-6) ||
+				(isLong == bestTLIsLong && math.Abs(dist-bestTLDist) <= 1e-6 && k.Sec > bestTLSec) {
+				hasTLKill = true
+				bestTLIsLong = isLong
+				bestTLDist = dist
+				bestTLSec = k.Sec
 			}
 		}
+		if hasTLKill && (bestTLIsLong || bestTLDist > 0) {
+			return bestTLSec, true
+		}
+	}
+
+	var (
+		hasKE  bool
+		bestKE KeyEvent
+	)
+	for _, ke := range clip.KeyEvents {
+		if ke.Type != "kill" || ke.Sec < clip.StartSec-0.05 || ke.Sec > clip.EndSec+0.05 {
+			continue
+		}
+		keIsClimax := ke.Role == KeyEventRoleClimax
+		bestIsClimax := bestKE.Role == KeyEventRoleClimax
+		if !hasKE ||
+			(keIsClimax != bestIsClimax && keIsClimax) ||
+			(keIsClimax == bestIsClimax && ke.Weight > bestKE.Weight+1e-6) ||
+			(keIsClimax == bestIsClimax && math.Abs(ke.Weight-bestKE.Weight) <= 1e-6 && ke.Sec > bestKE.Sec) {
+			hasKE = true
+			bestKE = ke
+		}
+	}
+	if hasKE {
+		return bestKE.Sec, true
+	}
+	if hasTLKill {
+		return bestTLSec, true
 	}
 	return 0, false
 }

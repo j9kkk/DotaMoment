@@ -2,45 +2,351 @@ package analyzer
 
 import (
 	"encoding/json"
+	"reflect"
 	"testing"
 )
 
-func TestCameraDirectorPrecedence(t *testing.T) {
-	// L4 DefaultMode: 无规则命中时默认 hero_chase。
-	dDefault := NewCameraDirector(DefaultDirectorConfig())
-	p := dDefault.Plan(Clip{Type: TypeDoubleKill, Tags: []string{"multikill"}}, nil)
-	if p == nil || p.Mode != ViewModeHeroChase || p.Reason != "default" {
-		t.Fatalf("L4 默认应为 hero_chase，实际 %+v", p)
+func TestAllowPlayerViewEnabled(t *testing.T) {
+	cases := []struct {
+		val  string
+		want bool
+	}{
+		{"", false},
+		{"0", false},
+		{"false", false},
+		{"no", false},
+		{"off", false},
+		{"random", false},
+		{"1", true},
+		{"true", true},
+		{"TRUE", true},
+		{" Yes ", true},
+		{"on", true},
+		{" ON ", true},
 	}
-
-	// L2 Rules: long_range / offscreen_kill / blink_read 自动切 player_view。
-	for _, tag := range []string{"long_range", "offscreen_kill", "blink_read"} {
-		plan := dDefault.Plan(Clip{Type: TypeSoloKill, Tags: []string{tag}}, nil)
-		if plan == nil || plan.Mode != ViewModePlayerView {
-			t.Fatalf("标签 %q 应触发 player_view，实际 %+v", tag, plan)
+	for _, tc := range cases {
+		t.Setenv("ALLOW_PLAYER_VIEW", tc.val)
+		if got := AllowPlayerViewEnabled(); got != tc.want {
+			t.Fatalf("ALLOW_PLAYER_VIEW=%q: got %v, want %v", tc.val, got, tc.want)
 		}
 	}
+}
 
-	// L3 SceneDefaults: 无 L2 规则命中时按场景类型默认切换；命中 L2 规则时 L2 优先于 L3。
-	cfgL3 := DefaultDirectorConfig()
-	cfgL3.SceneDefaults = map[string]ViewMode{
-		TypeTeamfight: ViewModeDirected,
-	}
-	dL3 := NewCameraDirector(cfgL3)
-	if plan := dL3.Plan(Clip{Type: TypeTeamfight, Tags: []string{"teamfight"}}, nil); plan.Mode != ViewModeDirected {
-		t.Fatalf("L3 SceneDefaults 应返回 directed，实际 %+v", plan)
-	}
-	if plan := dL3.Plan(Clip{Type: TypeTeamfight, Tags: []string{"teamfight", "long_range"}}, nil); plan.Mode != ViewModePlayerView {
-		t.Fatalf("L2 Rules 应优先于 L3 SceneDefaults，实际 %+v", plan)
+func TestCameraDirectorPrecedence(t *testing.T) {
+	t.Run("default_disables_player_view", func(t *testing.T) {
+		t.Setenv("ALLOW_PLAYER_VIEW", "")
+		// L4 DefaultMode: 无规则命中时默认 hero_chase。
+		dDefault := NewCameraDirector(DefaultDirectorConfig())
+		p := dDefault.Plan(Clip{Type: TypeDoubleKill, Tags: []string{"multikill"}}, nil)
+		if p == nil || p.Mode != ViewModeHeroChase || p.Reason != "default" {
+			t.Fatalf("L4 默认应为 hero_chase，实际 %+v", p)
+		}
+
+		// L2 Rules: long_range / offscreen_kill / blink_read 默认使用 hero_chase，保留 rule:skillshot_long_range。
+		for _, tag := range []string{"long_range", "offscreen_kill", "blink_read"} {
+			plan := dDefault.Plan(Clip{Type: TypeSoloKill, Tags: []string{tag}}, nil)
+			if plan == nil || plan.Mode != ViewModeHeroChase || plan.Reason != "rule:skillshot_long_range" || len(plan.Cues) != 0 {
+				t.Fatalf("标签 %q 默认应返回 hero_chase + rule:skillshot_long_range 且无 cue，实际 %+v", tag, plan)
+			}
+		}
+
+		// L3 SceneDefaults: 无 L2 规则命中时按场景类型默认切换；命中 L2 规则时 L2 优先于 L3。
+		cfgL3 := DefaultDirectorConfig()
+		cfgL3.SceneDefaults = map[string]ViewMode{
+			TypeTeamfight: ViewModeDirected,
+		}
+		dL3 := NewCameraDirector(cfgL3)
+		if plan := dL3.Plan(Clip{Type: TypeTeamfight, Tags: []string{"teamfight"}}, nil); plan.Mode != ViewModeDirected {
+			t.Fatalf("L3 SceneDefaults 应返回 directed，实际 %+v", plan)
+		}
+		if plan := dL3.Plan(Clip{Type: TypeTeamfight, Tags: []string{"teamfight", "long_range"}}, nil); plan.Mode != ViewModeHeroChase || plan.Reason != "rule:skillshot_long_range" {
+			t.Fatalf("L2 Rules 应优先于 L3 SceneDefaults 并返回 hero_chase (rule:skillshot_long_range)，实际 %+v", plan)
+		}
+
+		// L1 ForceMode: 强制覆盖全部下层策略（即使强制 player_view 也保留）。
+		cfgL1 := cfgL3
+		cfgL1.ForceMode = ViewModeFree
+		dL1 := NewCameraDirector(cfgL1)
+		if plan := dL1.Plan(Clip{Type: TypeTeamfight, Tags: []string{"long_range"}}, nil); plan.Mode != ViewModeFree || plan.Reason != "force_mode" {
+			t.Fatalf("L1 ForceMode 应压制全部规则，实际 %+v", plan)
+		}
+		cfgL1PV := cfgL3
+		cfgL1PV.ForceMode = ViewModePlayerView
+		dL1PV := NewCameraDirector(cfgL1PV)
+		if plan := dL1PV.Plan(Clip{Type: TypeTeamfight, Tags: []string{"long_range"}}, nil); plan.Mode != ViewModePlayerView || plan.Reason != "force_mode" {
+			t.Fatalf("L1 ForceMode=player_view 应保持最高优先级，实际 %+v", plan)
+		}
+	})
+
+	t.Run("allow_player_view_env_restores_legacy_mode", func(t *testing.T) {
+		t.Setenv("ALLOW_PLAYER_VIEW", "1")
+		dDefault := NewCameraDirector(DefaultDirectorConfig())
+		for _, tag := range []string{"long_range", "offscreen_kill", "blink_read"} {
+			plan := dDefault.Plan(Clip{Type: TypeSoloKill, Tags: []string{tag}}, nil)
+			if plan == nil || plan.Mode != ViewModePlayerView || plan.Reason != "rule:skillshot_long_range" {
+				t.Fatalf("ALLOW_PLAYER_VIEW=1 时标签 %q 应触发 player_view，实际 %+v", tag, plan)
+			}
+		}
+
+		cfgL3 := DefaultDirectorConfig()
+		cfgL3.SceneDefaults = map[string]ViewMode{TypeTeamfight: ViewModeDirected}
+		dL3 := NewCameraDirector(cfgL3)
+		if plan := dL3.Plan(Clip{Type: TypeTeamfight, Tags: []string{"teamfight", "long_range"}}, nil); plan.Mode != ViewModePlayerView {
+			t.Fatalf("ALLOW_PLAYER_VIEW=1 时 L2 Rules 应优先于 L3 并返回 player_view，实际 %+v", plan)
+		}
+	})
+}
+
+func TestNormalizeCameraPlanAndIdempotency(t *testing.T) {
+	t.Run("nil_returns_nil", func(t *testing.T) {
+		if got := NormalizeCameraPlan(nil); got != nil {
+			t.Fatalf("nil 应返回 nil，实际 %+v", got)
+		}
+	})
+
+	t.Run("migrates_player_view_and_filters_redundant_hero_chase_cues", func(t *testing.T) {
+		t.Setenv("ALLOW_PLAYER_VIEW", "")
+		slot := 128
+		orig := &CameraPlan{
+			Mode:   ViewModePlayerView,
+			Reason: "rule:skillshot_long_range",
+			Cues: []CameraCue{
+				{AtSec: 2.5, Mode: ViewModeHeroChase},                         // redundant -> drop
+				{AtSec: 3.5, Mode: ViewModePlayerView},                        // becomes redundant hero_chase -> drop
+				{AtSec: 4.5, Mode: ViewModePlayerView, SubjectSlot: &slot},    // becomes hero_chase with slot -> keep
+				{AtSec: 6.5, Mode: ViewModeHeroChase, ShoulderView: true},     // shoulder view -> keep
+				{AtSec: 8.5, Mode: ViewModeDirected},                          // other mode -> keep
+			},
+		}
+		once := NormalizeCameraPlan(orig)
+		twice := NormalizeCameraPlan(once)
+		if !reflect.DeepEqual(once, twice) {
+			t.Fatalf("NormalizeCameraPlan 不满足幂等性: once=%+v twice=%+v", once, twice)
+		}
+		if once.Mode != ViewModeHeroChase || once.Reason != "rule:skillshot_long_range" {
+			t.Fatalf("Mode/Reason 迁移不符: %+v", once)
+		}
+		if len(once.Cues) != 3 {
+			t.Fatalf("期望保留 3 条有效 cue，实际 %+v", once.Cues)
+		}
+		if once.Cues[0].Mode != ViewModeHeroChase || once.Cues[0].SubjectSlot == nil || *once.Cues[0].SubjectSlot != 128 {
+			t.Fatalf("带 SubjectSlot 的 cue 迁移不符: %+v", once.Cues[0])
+		}
+		if !once.Cues[1].ShoulderView || once.Cues[2].Mode != ViewModeDirected {
+			t.Fatalf("ShoulderView / Directed cue 保留不符: %+v", once.Cues)
+		}
+
+		// 验证深拷贝无别名副作用。
+		orig.Mode = ViewModeFree
+		slot = 999
+		if once.Mode != ViewModeHeroChase || *once.Cues[0].SubjectSlot != 128 {
+			t.Fatalf("NormalizeCameraPlan 应深拷贝避免别名副作用: mode=%s slot=%d", once.Mode, *once.Cues[0].SubjectSlot)
+		}
+	})
+
+	t.Run("all_redundant_cues_become_nil", func(t *testing.T) {
+		t.Setenv("ALLOW_PLAYER_VIEW", "")
+		orig := &CameraPlan{
+			Mode:   ViewModePlayerView,
+			Reason: "rule:tp_countergank",
+			Cues:   []CameraCue{{AtSec: 5.0, Mode: ViewModeHeroChase}},
+		}
+		got := NormalizeCameraPlan(orig)
+		if got.Mode != ViewModeHeroChase || got.Cues != nil {
+			t.Fatalf("纯切回 cue 过滤后应置 Cues=nil，实际 %+v", got)
+		}
+		if !reflect.DeepEqual(got, NormalizeCameraPlan(got)) {
+			t.Fatalf("过滤后二次调用应完全一致")
+		}
+	})
+
+	t.Run("force_mode_preserved_when_player_view_disabled", func(t *testing.T) {
+		t.Setenv("ALLOW_PLAYER_VIEW", "")
+		orig := &CameraPlan{
+			Mode:   ViewModePlayerView,
+			Reason: "force_mode",
+			Cues:   []CameraCue{{AtSec: 5.0, Mode: ViewModeHeroChase}},
+		}
+		got := NormalizeCameraPlan(orig)
+		if got == orig || !reflect.DeepEqual(got, orig) {
+			t.Fatalf("force_mode 应原样深拷贝保留: orig=%+v got=%+v", orig, got)
+		}
+	})
+
+	t.Run("allow_player_view_1_preserves_plan", func(t *testing.T) {
+		t.Setenv("ALLOW_PLAYER_VIEW", "1")
+		orig := &CameraPlan{
+			Mode:   ViewModePlayerView,
+			Reason: "rule:skillshot_long_range",
+			Cues:   []CameraCue{{AtSec: 5.2, Mode: ViewModeHeroChase}},
+		}
+		got := NormalizeCameraPlan(orig)
+		if got == orig || !reflect.DeepEqual(got, orig) {
+			t.Fatalf("ALLOW_PLAYER_VIEW=1 时应原样深拷贝保留: orig=%+v got=%+v", orig, got)
+		}
+	})
+
+	t.Run("directed_mode_keeps_migrated_hero_chase_cue", func(t *testing.T) {
+		t.Setenv("ALLOW_PLAYER_VIEW", "")
+		orig := &CameraPlan{
+			Mode:   ViewModeDirected,
+			Reason: "scene_default:teamfight",
+			Cues:   []CameraCue{{AtSec: 4.0, Mode: ViewModePlayerView}},
+		}
+		got := NormalizeCameraPlan(orig)
+		if got.Mode != ViewModeDirected || len(got.Cues) != 1 || got.Cues[0].Mode != ViewModeHeroChase {
+			t.Fatalf("主视角非 hero_chase 时，迁为 hero_chase 的 cue 应保留，实际 %+v", got)
+		}
+	})
+}
+
+func TestNormalizeHighlightsCameras(t *testing.T) {
+	// nil 安全
+	NormalizeHighlightsCameras(nil)
+
+	t.Setenv("ALLOW_PLAYER_VIEW", "")
+	h := &Highlights{
+		MatchID: 1001,
+		Clips: []Clip{
+			{
+				ID:      "clip-1",
+				Summary: "超远6212码阳炎冲击(天火)狙杀狙击手（高地决战）（第一视角）",
+				Camera: &CameraPlan{
+					Mode:   ViewModePlayerView,
+					Reason: "rule:skillshot_long_range",
+					Cues:   []CameraCue{{AtSec: 5.2, Mode: ViewModeHeroChase}},
+				},
+			},
+			{
+				ID:      "clip-2",
+				Summary: "强制视角测试（第一视角）",
+				Camera: &CameraPlan{
+					Mode:   ViewModePlayerView,
+					Reason: "force_mode",
+				},
+			},
+			{
+				ID:      "clip-3",
+				Summary: "旧片段无镜头字段（第一视角）",
+				Camera:  nil,
+			},
+		},
 	}
 
-	// L1 ForceMode: 强制覆盖全部下层策略。
-	cfgL1 := cfgL3
-	cfgL1.ForceMode = ViewModeFree
-	dL1 := NewCameraDirector(cfgL1)
-	if plan := dL1.Plan(Clip{Type: TypeTeamfight, Tags: []string{"long_range"}}, nil); plan.Mode != ViewModeFree || plan.Reason != "force_mode" {
-		t.Fatalf("L1 ForceMode 应压制全部规则，实际 %+v", plan)
+	NormalizeHighlightsCameras(h)
+	snapOnce := &Highlights{
+		MatchID: h.MatchID,
+		Clips:   append([]Clip(nil), h.Clips...),
 	}
+	NormalizeHighlightsCameras(h)
+
+	if h.Clips[0].Camera.Mode != ViewModeHeroChase || h.Clips[0].Camera.Cues != nil {
+		t.Fatalf("clip-1 应迁移为 hero_chase 且清理冗余 cue: %+v", h.Clips[0].Camera)
+	}
+	if h.Clips[0].Summary != "超远6212码阳炎冲击(天火)狙杀狙击手（高地决战）" {
+		t.Fatalf("clip-1 应仅清理（第一视角）后缀，实际 %q", h.Clips[0].Summary)
+	}
+	if h.Clips[1].Camera.Mode != ViewModePlayerView || h.Clips[1].Summary != "强制视角测试（第一视角）" {
+		t.Fatalf("clip-2 force_mode 应保留 player_view 与后缀: %+v", h.Clips[1])
+	}
+	if h.Clips[2].Summary != "旧片段无镜头字段" {
+		t.Fatalf("clip-3 Camera==nil 应清理（第一视角）后缀，实际 %q", h.Clips[2].Summary)
+	}
+	if !reflect.DeepEqual(snapOnce.Clips, h.Clips) {
+		t.Fatalf("NormalizeHighlightsCameras 应幂等: once=%+v twice=%+v", snapOnce.Clips, h.Clips)
+	}
+}
+
+func TestFindSkillshotImpactSecMultiKill(t *testing.T) {
+	t.Run("timeline_prefers_farthest_long_range_kill", func(t *testing.T) {
+		tl := baseTestTimeline()
+		tl.Kills = []KillRecord{
+			{Sec: 102.0, Attacker: tl.Target.HeroNPC, Target: "npc_dota_hero_axe", Distance: 450},
+			{Sec: 105.0, Attacker: tl.Target.HeroNPC, Target: "npc_dota_hero_lina", Distance: 1900},
+			{Sec: 107.5, Attacker: tl.Target.HeroNPC, Target: "npc_dota_hero_sniper", Distance: 3400},
+			{Sec: 109.0, Attacker: tl.Target.HeroNPC, Target: "npc_dota_hero_pudge", Distance: 300},
+		}
+		tl.Finalize()
+
+		clip := Clip{
+			Type:     TypeSkillshotKill,
+			StartSec: 100.0,
+			EndSec:   112.0,
+			KeyEvents: []KeyEvent{
+				{Sec: 102.0, Type: "kill", Role: KeyEventRoleClimax, Weight: 5.0},
+				{Sec: 107.5, Type: "kill", Role: KeyEventRoleClimax, Weight: 5.0},
+			},
+		}
+		sec, ok := findSkillshotImpactSec(clip, tl)
+		if !ok || sec != 107.5 {
+			t.Fatalf("多击杀片段应选中最远击杀 107.5s，实际 ok=%v sec=%.2f", ok, sec)
+		}
+	})
+
+	t.Run("timeline_uses_distance_between_when_record_distance_zero", func(t *testing.T) {
+		tl := baseTestTimeline()
+		tl.HeroPositions = map[string][]HeroPosSample{
+			tl.Target.HeroNPC:      {{Sec: 202.0, X: 0, Y: 0}, {Sec: 206.0, X: 0, Y: 0}},
+			"npc_dota_hero_axe":    {{Sec: 202.0, X: 300, Y: 0}},
+			"npc_dota_hero_sniper": {{Sec: 206.0, X: 2600, Y: 0}},
+		}
+		tl.Kills = []KillRecord{
+			{Sec: 202.0, Attacker: tl.Target.HeroNPC, Target: "npc_dota_hero_axe"},
+			{Sec: 206.0, Attacker: tl.Target.HeroNPC, Target: "npc_dota_hero_sniper"},
+		}
+		tl.Finalize()
+
+		clip := Clip{Type: TypeSkillshotKill, StartSec: 200.0, EndSec: 210.0}
+		sec, ok := findSkillshotImpactSec(clip, tl)
+		if !ok || sec != 206.0 {
+			t.Fatalf("应通过 DistanceBetween 命中远距击杀 206.0s，实际 ok=%v sec=%.2f", ok, sec)
+		}
+	})
+
+	t.Run("key_events_prefers_climax_then_weight_then_latest", func(t *testing.T) {
+		clip := Clip{
+			Type:     TypeSkillshotKill,
+			StartSec: 100.0,
+			EndSec:   112.0,
+			KeyEvents: []KeyEvent{
+				{Sec: 102.0, Type: "kill", Role: KeyEventRoleSetup, Weight: 9.0},
+				{Sec: 104.0, Type: "kill", Role: KeyEventRoleClimax, Weight: 5.0},
+				{Sec: 106.0, Type: "kill", Role: KeyEventRoleClimax, Weight: 8.0},
+				{Sec: 108.5, Type: "kill", Role: KeyEventRoleClimax, Weight: 8.0},
+				{Sec: 109.5, Type: "kill", Role: KeyEventRoleAftermath, Weight: 10.0},
+			},
+		}
+		sec, ok := findSkillshotImpactSec(clip, nil)
+		if !ok || sec != 108.5 {
+			t.Fatalf("无 tl 时应按 climax > Weight > 最晚时间戳选 108.5s，实际 ok=%v sec=%.2f", ok, sec)
+		}
+	})
+
+	t.Run("plan_cues_anchor_to_long_range_kill_when_player_view_enabled", func(t *testing.T) {
+		t.Setenv("ALLOW_PLAYER_VIEW", "1")
+		t.Setenv("ENABLE_CAMERA_CUES", "1")
+		tl := baseTestTimeline()
+		tl.Kills = []KillRecord{
+			{Sec: 102.5, Attacker: tl.Target.HeroNPC, Target: "npc_dota_hero_axe", Distance: 400},
+			{Sec: 107.0, Attacker: tl.Target.HeroNPC, Target: "npc_dota_hero_sniper", Distance: 3100},
+		}
+		tl.Finalize()
+		clip := Clip{
+			Type:     TypeSkillshotKill,
+			StartSec: 100.0,
+			EndSec:   112.0,
+			Tags:     []string{"long_range"},
+			KeyEvents: []KeyEvent{
+				{Sec: 102.5, Type: "kill", Role: KeyEventRoleClimax, Weight: 5.0},
+				{Sec: 107.0, Type: "kill", Role: KeyEventRoleClimax, Weight: 5.0},
+			},
+		}
+		d := NewCameraDirector(DefaultDirectorConfig())
+		plan := d.Plan(clip, tl)
+		if plan == nil || plan.Mode != ViewModePlayerView || len(plan.Cues) != 1 || plan.Cues[0].AtSec != 6.7 {
+			t.Fatalf("多击杀远距 skillshot cue 应锚定在 107.0-100.0-0.3=6.7s，实际 %+v", plan)
+		}
+	})
 }
 
 func TestClipCameraAndKeyEventJSONBackwardCompatibility(t *testing.T) {

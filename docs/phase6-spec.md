@@ -18,9 +18,11 @@
    - **SSOT**：在 `analyzer.Clip` 新增 `label_cn` 字段（`json:"label_cn,omitempty"`），由 `ClipSynthesizer` / `BuildClips` / `BuildCustomClips` 自动基于 `analyzer.ClipLabelCN` 填充；`internal/creator/copywriter.go` 删除冗余字典直接委托 `analyzer.ClipLabelCN`；Python、Web 与小程序优先读取 `clip.label_cn`，回退各自兜底字典。
 
 2. **WS2 — `CameraDirector` 动态机位指令（`CameraPlan.Cues`）与母带签名兼容**
-   - Go [director.go](../internal/analyzer/director.go) 在 `ENABLE_CAMERA_CUES` 不为 `"0"`（默认启用）时，为特定高光生成确定性 `CameraPlan.Cues`（单段最多 2 条、间距 `>= 1.8s`、首条 `at_sec >= 1.8`）：
+   - **默认 `hero_chase` 演进**：为避免观战第一视角（`player_view`）频繁切屏/黑边/抖动影响观感，默认配置（`ALLOW_PLAYER_VIEW` 未设或为 `0`）下 `CameraDirector` 对远距/盲杀 `skillshot_kill`（L2 / L2b `dist >= 1600`）与 `tp_countergank` 统一使用 `hero_chase`（保留 `reason: "rule:skillshot_long_range"` 以便统计与追踪），不发射无意义的 `player_view -> hero_chase` 兜底 cue，亦不附加 `（第一视角）` 摘要后缀；L1 `ForceMode` 依然保持最高优先级。
+   - **灰度/回退开关（`ALLOW_PLAYER_VIEW=1`）**：显式设置 `ALLOW_PLAYER_VIEW=1/true/yes/on` 且 `ENABLE_CAMERA_CUES != "0"` 时，恢复既有 `player_view` 起手 + 确定性 `CameraPlan.Cues`（单段最多 2 条、间距 `>= 1.8s`、首条 `at_sec >= 1.8`）：
      - `skillshot_kill`（命中远距/盲杀标签或距离 `>= 1600`，且片段时长 `>= 4.5s`）：以 `player_view` 起手，在命中前 0.3s（或命中点）切换为 `hero_chase`。
      - `tp_countergank`：以 `player_view` 观察切屏起手，TP 落地偏移 `>= 1.8s` 时切换为 `hero_chase`。
+   - Go 提供幂等迁移函数 `NormalizeCameraPlan` / `NormalizeHighlightsCameras`，并在 `BuildCustomClips` 入口自动归一化旧 `player_view` 计划与残留 `（第一视角）` 后缀。
    - Python [recorder.py](../renderer/recorder.py) 在 `record_clip()` 中按片段已录制时长调度 VConsole2 机位切换（`dota_spectator_mode` / 可选 `dota_spectator_hero_index` / `dota_spectator_shoulder_view`）；任意 VConsole2 指令异常仅记 WARN 绝不导致录制失败。
    - Go `ClipsSignature` 与 Python `clips_signature` 严格保持字节一致与旧母带 100% 向后兼容（详见 §2.1）。
 
@@ -105,6 +107,7 @@
 | 变量名 | 默认值 | 说明 |
 | --- | --- | --- |
 | `ENABLE_CAMERA_CUES` | `1` | 是否启用 `CameraDirector` 动态机位切换指令发射与 VConsole2 执行（设 `0` 关闭） |
+| `ALLOW_PLAYER_VIEW` | `0` | 是否允许 `CameraDirector` 与规范化迁移保留 `player_view`（第一视角）及对应 `player_view -> hero_chase` cue（默认 `0` 统一使用 `hero_chase`；设为 `1`/`true`/`yes`/`on` 启用历史第一视角策略） |
 
 ---
 

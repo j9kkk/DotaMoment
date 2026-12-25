@@ -171,9 +171,9 @@ func TestEngineExtensibleCustomDetectorAndEnricher(t *testing.T) {
 	if c.Type != "blind_snipe_custom" || c.Label != "BLIND SNIPE" || c.Score != 66 {
 		t.Fatalf("自定义 Detector 输出不符: %+v", c)
 	}
-	// CameraDirector 自动识别 long_range 标签切换为 player_view！
-	if c.Camera == nil || c.Camera.Mode != ViewModePlayerView {
-		t.Fatalf("long_range 应自动规划 player_view，实际 %+v", c.Camera)
+	// CameraDirector 自动识别 long_range 标签：默认使用 hero_chase 且保留 rule:skillshot_long_range。
+	if c.Camera == nil || c.Camera.Mode != ViewModeHeroChase || c.Camera.Reason != "rule:skillshot_long_range" {
+		t.Fatalf("默认配置下 long_range 应规划 hero_chase (rule:skillshot_long_range)，实际 %+v", c.Camera)
 	}
 	hasEnriched := false
 	for _, tag := range c.Tags {

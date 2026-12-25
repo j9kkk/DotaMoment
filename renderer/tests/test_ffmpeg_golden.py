@@ -24,7 +24,7 @@ if RENDERER_DIR not in sys.path:
 
 import audio_beats  # noqa: E402
 import compositor  # noqa: E402
-import compositor_filters  # noqa: E402
+import ffmpeg.audio as ffmpeg_audio  # noqa: E402
 import templates  # noqa: E402
 
 SHIPPED_TEMPLATE_IDS = (
@@ -136,7 +136,7 @@ def _build_snapshot(template_id: str, fixture_id: str) -> Dict[str, Any]:
     watermark_png = "/fixture/assets/watermark.png" if tpl.watermark.enabled else None
     bgm_path = compositor.resolve_bgm_path(tpl, None, templates_dir=TEMPLATES_DIR)
 
-    with mock.patch.object(compositor_filters, "_has_ffmpeg_filter", return_value=True), \
+    with mock.patch.object(ffmpeg_audio, "_has_ffmpeg_filter", return_value=True), \
          mock.patch.dict(os.environ, {"FFMPEG_THREADS": ""}, clear=False):
         if tpl.editing.mode != "none":
             beat_map = audio_beats.load_beat_map(bgm_path) if bgm_path else None

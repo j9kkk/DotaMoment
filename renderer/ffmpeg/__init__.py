@@ -1,0 +1,87 @@
+"""Shared FFmpeg filtergraph primitives, overlays, audio mixer, encoder, and segmenters."""
+
+from __future__ import annotations
+
+from ffmpeg.audio import (
+    _atempo_chain,
+    _audio_chain,
+    _has_ffmpeg_filter,
+    _phase_audio_chain,
+    append_audio_mix_filters,
+    append_bgm_and_sfx_filters,
+)
+from ffmpeg.encode import finalize_ffmpeg_cmd
+from ffmpeg.graph import (
+    ComposePlan,
+    GraphicAndAudioInputs,
+    InputRegistry,
+    MontagePlan,
+    Segment,
+    _pick_best_clip_index,
+    badge_windows,
+    body_window,
+    build_timeline,
+    clamp_poster_sec,
+)
+from ffmpeg.overlays import (
+    append_callout_overlays,
+    append_common_overlays,
+    badge_overlay_xy,
+    callout_overlay_xy,
+    overlay_xy,
+    watermark_overlay_xy,
+)
+from ffmpeg.segmenters import (
+    HIGH_IMPACT_TYPES,
+    MontageSegmenter,
+    Segmenter,
+    StandardSegmenter,
+    _clip_eligible_for_hit_stop,
+    _clip_fx_filters,
+    _color_grade_filters,
+    _impact_shake_filters,
+    _phase_video_chain,
+    _video_chain,
+    build_compose_plan,
+    build_montage_plan,
+    select_segmenter,
+)
+
+__all__ = [
+    "ComposePlan",
+    "GraphicAndAudioInputs",
+    "HIGH_IMPACT_TYPES",
+    "InputRegistry",
+    "MontagePlan",
+    "MontageSegmenter",
+    "Segment",
+    "Segmenter",
+    "StandardSegmenter",
+    "_atempo_chain",
+    "_audio_chain",
+    "_clip_eligible_for_hit_stop",
+    "_clip_fx_filters",
+    "_color_grade_filters",
+    "_has_ffmpeg_filter",
+    "_impact_shake_filters",
+    "_phase_audio_chain",
+    "_phase_video_chain",
+    "_pick_best_clip_index",
+    "_video_chain",
+    "append_audio_mix_filters",
+    "append_bgm_and_sfx_filters",
+    "append_callout_overlays",
+    "append_common_overlays",
+    "badge_overlay_xy",
+    "badge_windows",
+    "body_window",
+    "build_compose_plan",
+    "build_montage_plan",
+    "build_timeline",
+    "callout_overlay_xy",
+    "clamp_poster_sec",
+    "finalize_ffmpeg_cmd",
+    "overlay_xy",
+    "select_segmenter",
+    "watermark_overlay_xy",
+]

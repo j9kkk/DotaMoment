@@ -110,12 +110,57 @@ describe('TemplatePicker', () => {
     expect(card3).toHaveAttribute('data-previewing', 'true');
     expect(card3.className).toContain('border-[#f0b849]');
 
-    // 收起样片后，默认已选模板恢复主高亮
+    // 收起样片后，当前仍在右侧查看第三个模板，因此第三个模板保持高亮；点回第一个模板才恢复默认已选主高亮
     await user.click(screen.getByRole('button', { name: '收起样片' }));
 
     expect(card3).toHaveAttribute('data-previewing', 'false');
+    expect(card3).toHaveAttribute('data-focused', 'true');
+    expect(card3.className).toContain('border-[#f0b849]');
+    expect(card1.className).toContain('border-[#e5484d]/35');
+
+    // 点击第一个模板卡片主体，右侧与左侧高亮同步回到第一个模板
+    await user.click(card1);
+    expect(card1).toHaveAttribute('data-focused', 'true');
     expect(card1.className).toContain('border-[#e5484d]');
     expect(card1.className).not.toContain('border-[#e5484d]/35');
+    expect(card3).toHaveAttribute('data-focused', 'false');
+    expect(card3.className).not.toContain('border-[#f0b849]');
+  });
+
+  it('activates consistent highlight immediately when clicking anywhere on a template card (including action row whitespace)', async () => {
+    const user = userEvent.setup();
+
+    render(
+      <TemplatePicker
+        open
+        templates={MOCK_TEMPLATES}
+        selectedId="cinema-combat-16x9"
+        premiumTemplateIds={['phonk-montage-9x16']}
+        onSelect={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+
+    const card1 = getCard('cinema-combat-16x9');
+    const card2 = getCard('combat-rush-9x16');
+    const card3 = getCard('phonk-montage-9x16');
+
+    // 点击卡片 3 的底部按钮行空白区域（非按钮本身），应整个卡片可点击切换并立即激活高亮
+    const actionRow = within(card3).getByRole('button', { name: '选用' }).parentElement!;
+    await user.click(actionRow);
+
+    expect(card3).toHaveAttribute('data-focused', 'true');
+    expect(card3.className).toContain('border-[#f0b849]');
+    expect(within(card3).getByText('查看中')).toBeInTheDocument();
+    expect(card1.className).toContain('border-[#e5484d]/35');
+    expect(screen.getByTestId('template-detail-panel')).toHaveTextContent('Phonk 暗黑踩点 (9:16)');
+
+    // 点击卡片 2 的封面图片区域（非中间播放按钮），同样只切换查看并激活高亮
+    await user.click(within(card2).getByAltText('极速高能战斗剪辑 (9:16) 样片封面'));
+    expect(card2).toHaveAttribute('data-focused', 'true');
+    expect(card2).toHaveAttribute('data-previewing', 'false');
+    expect(card2.className).toContain('border-[#f0b849]');
+    expect(card3.className).not.toContain('border-[#f0b849]');
   });
 
   it('preserves active preview state even when templates prop array reference changes', async () => {

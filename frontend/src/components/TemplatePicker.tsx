@@ -114,6 +114,8 @@ export function TemplatePicker({
   if (!open || templates.length === 0) return null;
 
   const hasPreview = Boolean(previewTemplate);
+  const hasActiveOther = Boolean(activeTemplate && activeTemplate.id !== selectedId);
+  const dimSelectedCard = hasPreview || hasActiveOther;
 
   const handleChoose = (tid: string) => {
     onSelect(tid);
@@ -245,38 +247,38 @@ export function TemplatePicker({
               const isSelected = tpl.id === selectedId;
               const isPreviewing = previewTemplate?.id === tpl.id;
               const isFocused = activeTemplate?.id === tpl.id;
+              const isHighlighted = isPreviewing || (isFocused && !isSelected);
               const { isPremium, extraCredits } = getTemplatePricing(tpl);
               const canPlay = Boolean(tpl.has_sample && isSafeURL(tpl.sample_url));
 
               return (
                 <div
                   key={tpl.id}
+                  tabIndex={0}
                   data-template-id={tpl.id}
                   data-selected={isSelected ? 'true' : 'false'}
                   data-previewing={isPreviewing ? 'true' : 'false'}
                   data-focused={isFocused ? 'true' : 'false'}
                   onClick={() => handleFocusCard(tpl)}
+                  onKeyDown={(e) => {
+                    if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) {
+                      e.preventDefault();
+                      handleFocusCard(tpl);
+                    }
+                  }}
                   className={cn(
-                    'group flex cursor-pointer items-stretch gap-3 overflow-hidden rounded-xl border bg-[#090b10] p-2.5 transition-all',
-                    isPreviewing
+                    'group flex cursor-pointer items-stretch gap-3 overflow-hidden rounded-xl border bg-[#090b10] p-2.5 transition-all outline-none',
+                    isHighlighted
                       ? 'border-[#f0b849] bg-[#14110b] shadow-[0_0_0_1px_rgba(240,184,73,0.55),0_8px_24px_rgba(240,184,73,0.16)]'
                       : isSelected
-                        ? hasPreview
+                        ? dimSelectedCard
                           ? 'border-[#e5484d]/35 hover:border-[#e5484d]/60'
                           : 'border-[#e5484d] bg-[#130d10] shadow-[0_0_0_1px_rgba(229,72,77,0.4)]'
-                        : isFocused
-                          ? 'border-white/30 bg-[#121521]'
-                          : 'border-white/8 hover:border-white/25 hover:bg-[#0e111a]',
+                        : 'border-white/8 hover:border-white/25 hover:bg-[#0e111a]',
                   )}
                 >
-                  {/* 左侧缩略图 */}
-                  <div
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      handleStartPreview(tpl);
-                    }}
-                    className="relative h-[74px] w-[112px] shrink-0 overflow-hidden rounded-lg border border-white/10 bg-black"
-                  >
+                  {/* 左侧缩略图（点击非播放键区域同样切换当前查看模板） */}
+                  <div className="relative h-[74px] w-[112px] shrink-0 overflow-hidden rounded-lg border border-white/10 bg-black">
                     {tpl.poster_url && isSafeURL(tpl.poster_url) ? (
                       <img
                         src={tpl.poster_url}
@@ -295,7 +297,7 @@ export function TemplatePicker({
                     )}
 
                     <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-black/75 via-transparent to-black/25" />
-                    <span className="absolute left-1.5 top-1.5 rounded bg-black/75 px-1.5 py-0.5 text-[9px] font-bold text-white">
+                    <span className="pointer-events-none absolute left-1.5 top-1.5 rounded bg-black/75 px-1.5 py-0.5 text-[9px] font-bold text-white">
                       {tpl.aspect}
                     </span>
 
@@ -304,12 +306,25 @@ export function TemplatePicker({
                         <span className="h-1.5 w-1.5 rounded-full bg-[#090b10]" />
                         预览中
                       </span>
-                    ) : (
-                      canPlay && (
-                        <span className="pointer-events-none absolute left-1/2 top-1/2 flex h-7 w-7 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full bg-[#e5484d]/90 text-white shadow-[0_0_14px_rgba(229,72,77,0.5)] transition-transform group-hover:scale-110">
-                          <Play className="h-3 w-3 fill-current pl-0.5" />
-                        </span>
-                      )
+                    ) : isFocused && !isSelected ? (
+                      <span className="pointer-events-none absolute bottom-1.5 left-1.5 inline-flex items-center gap-1 rounded bg-[#f0b849]/95 px-1.5 py-0.5 text-[9px] font-extrabold text-[#090b10]">
+                        <span className="h-1.5 w-1.5 rounded-full bg-[#090b10]" />
+                        查看中
+                      </span>
+                    ) : null}
+
+                    {!isPreviewing && canPlay && (
+                      <button
+                        type="button"
+                        aria-label={`播放 ${tpl.name || tpl.id} 样片`}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handleStartPreview(tpl);
+                        }}
+                        className="absolute left-1/2 top-1/2 flex h-7 w-7 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full border-0 bg-[#e5484d]/90 p-0 text-white shadow-[0_0_14px_rgba(229,72,77,0.5)] transition-transform hover:scale-110 cursor-pointer"
+                      >
+                        <Play className="h-3 w-3 fill-current pl-0.5" />
+                      </button>
                     )}
                   </div>
 
@@ -338,10 +353,7 @@ export function TemplatePicker({
                       </div>
                     </div>
 
-                    <div
-                      className="flex items-center gap-1.5"
-                      onClick={(e) => e.stopPropagation()}
-                    >
+                    <div className="flex items-center gap-1.5">
                       {canPlay && (
                         <button
                           type="button"
@@ -350,7 +362,10 @@ export function TemplatePicker({
                             'dm-btn sm !px-2.5 !py-1 text-[11px]',
                             isPreviewing ? 'gold' : 'secondary',
                           )}
-                          onClick={() => handleStartPreview(tpl)}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            handleStartPreview(tpl);
+                          }}
                         >
                           {isPreviewing ? '预览中' : '播样片'}
                         </button>
@@ -361,11 +376,14 @@ export function TemplatePicker({
                           'dm-btn sm !px-2.5 !py-1 text-[11px]',
                           !isSelected
                             ? 'secondary'
-                            : hasPreview && !isPreviewing
+                            : dimSelectedCard && !isPreviewing
                               ? 'secondary !border-[#e5484d]/45 !bg-[#e5484d]/12 !text-[#ff9b9e]'
                               : '',
                         )}
-                        onClick={() => handleChoose(tpl.id)}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handleChoose(tpl.id);
+                        }}
                       >
                         {isSelected ? (
                           <>

@@ -16,6 +16,7 @@ type SynthesizerConfig struct {
 	MaxSynergyBonus      int     // 协同加分上限（默认 15）
 	EnableDurationTrim   bool    // 是否启用超长片段智能峰值裁切（默认 true）
 	MinTrimDurationSec   float64 // 智能裁切的最短保留时长下限（默认 10.0）
+	RoleBoostMax         int     // 辅助局在缺少高分击杀片段时的最大有界加分上限（默认 8，<=8）
 }
 
 // DefaultSynthesizerConfig 返回默认合成配置。
@@ -30,6 +31,7 @@ func DefaultSynthesizerConfig() SynthesizerConfig {
 		MaxSynergyBonus:      15,
 		EnableDurationTrim:   true,
 		MinTrimDurationSec:   10.0,
+		RoleBoostMax:         DefaultRoleBoostMax,
 	}
 }
 
@@ -69,11 +71,18 @@ func NewClipSynthesizer(cfg SynthesizerConfig, scenes map[string]SceneMeta) *Cli
 	if cfg.SynergyBonusPerExtra < 0 {
 		cfg.SynergyBonusPerExtra = 0
 	}
+	if cfg.RoleBoostMax < 0 {
+		cfg.RoleBoostMax = 0
+	}
+	if cfg.RoleBoostMax > DefaultRoleBoostMax {
+		cfg.RoleBoostMax = DefaultRoleBoostMax
+	}
 	return &ClipSynthesizer{cfg: cfg, scenes: scenes}
 }
 
 type synthCandidate struct {
 	typ         string
+	variant     string
 	label       string
 	start       float64
 	end         float64
@@ -82,6 +91,7 @@ type synthCandidate struct {
 	priority    int
 	maxScore    int
 	score       int
+	roleBoost   int
 	preExpand   float64
 	postExpand  float64
 	maxDur      float64
@@ -175,11 +185,39 @@ func (s *ClipSynthesizer) Synthesize(moments []Moment, tl *MatchTimeline) []Clip
 		s.trimCandidate(&selected[i], durationSec)
 	}
 
+	// Optional bounded support role boost (D-07):
+	// Only activates when match-dynamic RoleProfile confidently identifies a support game
+	// AND high-score multi-kill clips are scarce (< 2). Never drops, gates, or displaces any kill clip.
+	applySupportBoost := false
+	if s.cfg.RoleBoostMax > 0 && tl != nil {
+		rp := tl.RoleProfile()
+		if rp.Confidence >= roleConfidenceThreshold && (rp.Arc == RoleArcSteadySupport || rp.Late == RoleSupport) {
+			highKillClips := 0
+			for _, c := range selected {
+				if c.targetKills >= 2 && c.score >= s.cfg.HighScoreThreshold {
+					highKillClips++
+				}
+			}
+			if highKillClips < 2 {
+				applySupportBoost = true
+			}
+		}
+	}
+	if applySupportBoost {
+		for i := range selected {
+			if boost := supportRoleBoostForScene(selected[i].typ, selected[i].assistOnly, s.cfg.RoleBoostMax); boost > 0 {
+				selected[i].roleBoost = boost
+				selected[i].score += boost
+			}
+		}
+	}
+
 	// Stage 4a: Graded Fallback (dynamic minimum clips based on match kill volume).
+	// 使用未加分的原始分统计 highScoreCount，确保自定义 HighScoreThreshold 下角色加分不会减少兜底名额。
 	effectiveMin := s.effectiveMinClips(tl)
 	highScoreCount := 0
 	for _, c := range selected {
-		if c.score >= s.cfg.HighScoreThreshold {
+		if c.score-c.roleBoost >= s.cfg.HighScoreThreshold {
 			highScoreCount++
 		}
 	}
@@ -188,6 +226,12 @@ func (s *ClipSynthesizer) Synthesize(moments []Moment, tl *MatchTimeline) []Clip
 		fbCands := s.expandAndMerge(fallbackMoments, durationSec)
 		for i := range fbCands {
 			s.trimCandidate(&fbCands[i], durationSec)
+			if applySupportBoost {
+				if boost := supportRoleBoostForScene(fbCands[i].typ, fbCands[i].assistOnly, s.cfg.RoleBoostMax); boost > 0 {
+					fbCands[i].roleBoost = boost
+					fbCands[i].score += boost
+				}
+			}
 		}
 		var nonOverlap []synthCandidate
 		for _, fb := range fbCands {
@@ -195,32 +239,8 @@ func (s *ClipSynthesizer) Synthesize(moments []Moment, tl *MatchTimeline) []Clip
 				nonOverlap = append(nonOverlap, fb)
 			}
 		}
-		// Fallback ranking: Score DESC -> targetKills DESC -> rawSpan ASC -> later start DESC.
-		sort.SliceStable(nonOverlap, func(i, j int) bool {
-			if nonOverlap[i].score != nonOverlap[j].score {
-				return nonOverlap[i].score > nonOverlap[j].score
-			}
-			if nonOverlap[i].targetKills != nonOverlap[j].targetKills {
-				return nonOverlap[i].targetKills > nonOverlap[j].targetKills
-			}
-			rawSpanI := nonOverlap[i].rawEnd - nonOverlap[i].rawStart
-			rawSpanJ := nonOverlap[j].rawEnd - nonOverlap[j].rawStart
-			if math.Abs(rawSpanI-rawSpanJ) > 1e-6 {
-				return rawSpanI < rawSpanJ
-			}
-			return nonOverlap[i].start > nonOverlap[j].start
-		})
-		picked := 0
-		for _, fb := range nonOverlap {
-			if picked >= need {
-				break
-			}
-			if candidateOverlapsAny(fb, selected) {
-				continue
-			}
-			selected = append(selected, fb)
-			picked++
-		}
+		picked := selectFallbackCandidates(nonOverlap, need, applySupportBoost)
+		selected = append(selected, picked...)
 	}
 
 	if len(selected) == 0 {
@@ -228,22 +248,10 @@ func (s *ClipSynthesizer) Synthesize(moments []Moment, tl *MatchTimeline) []Clip
 	}
 
 	// Stage 4b: Top-N Cap.
+	// 当启用了辅助加分时，先按未加分的原始分算出本可入选的击杀类片段并锁定名额，
+	// 剩余名额再按加分后分值排序，确保角色加分绝不会挤掉任何击杀片段（D-07）。
 	if len(selected) > s.cfg.MaxClips {
-		sort.SliceStable(selected, func(i, j int) bool {
-			if selected[i].score != selected[j].score {
-				return selected[i].score > selected[j].score
-			}
-			rawSpanI := selected[i].rawEnd - selected[i].rawStart
-			rawSpanJ := selected[j].rawEnd - selected[j].rawStart
-			if math.Abs(rawSpanI-rawSpanJ) > 1e-6 {
-				return rawSpanI < rawSpanJ
-			}
-			if selected[i].targetKills != selected[j].targetKills {
-				return selected[i].targetKills > selected[j].targetKills
-			}
-			return selected[i].start < selected[j].start
-		})
-		selected = selected[:s.cfg.MaxClips]
+		selected = selectTopNCandidates(selected, s.cfg.MaxClips, applySupportBoost)
 	}
 
 	// Build final Clips ordered chronologically.
@@ -260,6 +268,7 @@ func (s *ClipSynthesizer) Synthesize(moments []Moment, tl *MatchTimeline) []Clip
 		kes := finalizeClipKeyEvents(cand.keyEvents, startSec, endSec, tl)
 		clips = append(clips, Clip{
 			Type:      cand.typ,
+			Variant:   cand.variant,
 			Label:     cand.label,
 			LabelCN:   sceneLabelCNFor(cand.typ, cand.label, s.scenes),
 			StartTick: startTick,
@@ -346,6 +355,7 @@ func (s *ClipSynthesizer) expandAndMerge(moments []Moment, durationSec float64) 
 		}
 		expanded = append(expanded, synthCandidate{
 			typ:         m.Type,
+			variant:     m.Variant,
 			label:       sceneLabelFor(m.Type, s.scenes),
 			start:       start,
 			end:         end,
@@ -406,6 +416,7 @@ func (s *ClipSynthesizer) expandAndMerge(moments []Moment, durationSec float64) 
 			// Highest priority determines type & label (tie-break by score).
 			if cur.priority > prev.priority || (cur.priority == prev.priority && cur.maxScore > prev.maxScore) {
 				prev.typ = cur.typ
+				prev.variant = cur.variant
 				prev.label = cur.label
 				prev.priority = cur.priority
 			}
@@ -561,6 +572,192 @@ func (s *ClipSynthesizer) trimCandidate(cand *synthCandidate, durationSec float6
 	cand.start = winStart
 	cand.end = winEnd
 	cand.keyEvents = filterKeyEventsInRange(cand.keyEvents, winStart, winEnd)
+}
+
+func fallbackRankLess(a, b synthCandidate, useUnboosted bool) bool {
+	scoreA := a.score
+	scoreB := b.score
+	if useUnboosted {
+		scoreA -= a.roleBoost
+		scoreB -= b.roleBoost
+	}
+	if scoreA != scoreB {
+		return scoreA > scoreB
+	}
+	if a.targetKills != b.targetKills {
+		return a.targetKills > b.targetKills
+	}
+	rawSpanA := a.rawEnd - a.rawStart
+	rawSpanB := b.rawEnd - b.rawStart
+	if math.Abs(rawSpanA-rawSpanB) > 1e-6 {
+		return rawSpanA < rawSpanB
+	}
+	return a.start > b.start
+}
+
+// selectFallbackCandidates 从不与主候选重叠的兜底候选中贪心选出最多 need 段。
+// 当 protectUnboostedKills=true 时，先按未加分原始分模拟贪心选择并锁定所有击杀类候选，
+// 再在剩余名额内按加分后分值选出不重叠的功能候选，确保兜底阶段角色加分绝不挤掉任何击杀片段。
+func selectFallbackCandidates(nonOverlap []synthCandidate, need int, protectUnboostedKills bool) []synthCandidate {
+	if need <= 0 || len(nonOverlap) == 0 {
+		return nil
+	}
+	if !protectUnboostedKills {
+		ordered := make([]synthCandidate, len(nonOverlap))
+		copy(ordered, nonOverlap)
+		sort.SliceStable(ordered, func(i, j int) bool {
+			return fallbackRankLess(ordered[i], ordered[j], false)
+		})
+		var picked []synthCandidate
+		for _, fb := range ordered {
+			if len(picked) >= need {
+				break
+			}
+			if candidateOverlapsAny(fb, picked) {
+				continue
+			}
+			picked = append(picked, fb)
+		}
+		return picked
+	}
+
+	// 1. 按未加分原始分模拟选择，找出本可入选的兜底集合，锁定其中所有击杀类片段。
+	idxByUnboosted := make([]int, len(nonOverlap))
+	for i := range nonOverlap {
+		idxByUnboosted[i] = i
+	}
+	sort.SliceStable(idxByUnboosted, func(i, j int) bool {
+		return fallbackRankLess(nonOverlap[idxByUnboosted[i]], nonOverlap[idxByUnboosted[j]], true)
+	})
+	var unboostedPicked []synthCandidate
+	var unboostedIdx []int
+	for _, idx := range idxByUnboosted {
+		if len(unboostedPicked) >= need {
+			break
+		}
+		if candidateOverlapsAny(nonOverlap[idx], unboostedPicked) {
+			continue
+		}
+		unboostedPicked = append(unboostedPicked, nonOverlap[idx])
+		unboostedIdx = append(unboostedIdx, idx)
+	}
+
+	protected := make([]bool, len(nonOverlap))
+	var picked []synthCandidate
+	for _, idx := range unboostedIdx {
+		if isKillCandidate(nonOverlap[idx]) {
+			protected[idx] = true
+			picked = append(picked, nonOverlap[idx])
+		}
+	}
+	if len(picked) >= need {
+		return picked[:need]
+	}
+
+	// 2. 剩余兜底名额由非受保护候选按加分后分值竞争（且不与已锁定片段重叠）。
+	remaining := make([]synthCandidate, 0, len(nonOverlap)-len(picked))
+	for i, c := range nonOverlap {
+		if !protected[i] {
+			remaining = append(remaining, c)
+		}
+	}
+	sort.SliceStable(remaining, func(i, j int) bool {
+		return fallbackRankLess(remaining[i], remaining[j], false)
+	})
+	for _, fb := range remaining {
+		if len(picked) >= need {
+			break
+		}
+		if candidateOverlapsAny(fb, picked) {
+			continue
+		}
+		picked = append(picked, fb)
+	}
+	return picked
+}
+
+func candidateRankLess(a, b synthCandidate, useUnboosted bool) bool {
+	scoreA := a.score
+	scoreB := b.score
+	if useUnboosted {
+		scoreA -= a.roleBoost
+		scoreB -= b.roleBoost
+	}
+	if scoreA != scoreB {
+		return scoreA > scoreB
+	}
+	rawSpanA := a.rawEnd - a.rawStart
+	rawSpanB := b.rawEnd - b.rawStart
+	if math.Abs(rawSpanA-rawSpanB) > 1e-6 {
+		return rawSpanA < rawSpanB
+	}
+	if a.targetKills != b.targetKills {
+		return a.targetKills > b.targetKills
+	}
+	return a.start < b.start
+}
+
+func isKillCandidate(c synthCandidate) bool {
+	if c.targetKills > 0 {
+		return true
+	}
+	switch c.typ {
+	case TypeRampage, TypeUltraKill, TypeTripleKill, TypeDoubleKill,
+		TypeSoloKill, TypeSkirmish, TypeClutchKill, TypeSkillshotKill,
+		TypeBurstDelete, TypeSoloOutplay, TypeGodlike,
+		"first_blood", "shutdown":
+		return true
+	default:
+		return false
+	}
+}
+
+func selectTopNCandidates(cands []synthCandidate, maxClips int, protectUnboostedKills bool) []synthCandidate {
+	if len(cands) <= maxClips {
+		return cands
+	}
+	if !protectUnboostedKills {
+		sort.SliceStable(cands, func(i, j int) bool {
+			return candidateRankLess(cands[i], cands[j], false)
+		})
+		return cands[:maxClips]
+	}
+
+	// 计算无角色加分时的 Top-N 索引，将其中的击杀类片段标为受保护。
+	idxByUnboosted := make([]int, len(cands))
+	for i := range cands {
+		idxByUnboosted[i] = i
+	}
+	sort.SliceStable(idxByUnboosted, func(i, j int) bool {
+		return candidateRankLess(cands[idxByUnboosted[i]], cands[idxByUnboosted[j]], true)
+	})
+	protected := make([]bool, len(cands))
+	out := make([]synthCandidate, 0, maxClips)
+	for _, idx := range idxByUnboosted[:maxClips] {
+		if isKillCandidate(cands[idx]) {
+			protected[idx] = true
+			out = append(out, cands[idx])
+		}
+	}
+	if len(out) >= maxClips {
+		return out[:maxClips]
+	}
+
+	// 剩余名额由非受保护候选按加分后的分值竞争（角色加分只在功能/非受保护片段间排序）。
+	remaining := make([]synthCandidate, 0, len(cands)-len(out))
+	for i, c := range cands {
+		if !protected[i] {
+			remaining = append(remaining, c)
+		}
+	}
+	sort.SliceStable(remaining, func(i, j int) bool {
+		return candidateRankLess(remaining[i], remaining[j], false)
+	})
+	need := maxClips - len(out)
+	if need > len(remaining) {
+		need = len(remaining)
+	}
+	return append(out, remaining[:need]...)
 }
 
 func candidateOverlapsAny(target synthCandidate, existing []synthCandidate) bool {

@@ -187,7 +187,7 @@ func TestRoshanWipeEvents(t *testing.T) {
 	}
 }
 
-func TestClutchKillEvents(t *testing.T) {
+func TestClutchKillDetector(t *testing.T) {
 	cases := []struct {
 		name   string
 		lowHP  []float64
@@ -251,12 +251,26 @@ func TestClutchKillEvents(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			got := ClutchKillEvents(tc.lowHP, tc.kills, tc.deaths)
+			tl := newTestTimelineWithKills(0, taNPC, tc.kills, tc.deaths, nil)
+			for _, s := range tc.lowHP {
+				tl.Damages = append(tl.Damages, DamageRecord{
+					Sec:            s,
+					Attacker:       "npc_dota_hero_axe",
+					AttackerIsHero: true,
+					Target:         taNPC,
+					Value:          200,
+					RemainingHP:    150,
+					MaxHP:          1500,
+					HPPct:          0.10,
+				})
+			}
+			tl.Finalize()
+			got := ClutchKillDetector{}.Detect(tl)
 			if len(got) != len(tc.want) {
 				t.Fatalf("事件数 %d，期望 %d (%+v)", len(got), len(tc.want), got)
 			}
 			for i := range got {
-				if got[i] != tc.want[i] {
+				if got[i].Type != tc.want[i].Type || !almost(got[i].StartSec, tc.want[i].StartSec) || !almost(got[i].EndSec, tc.want[i].EndSec) || got[i].TargetKills != tc.want[i].TargetKills {
 					t.Fatalf("事件 %d = %+v，期望 %+v", i, got[i], tc.want[i])
 				}
 			}
@@ -322,23 +336,30 @@ func TestPhase4PriorityAndScoreOrdering(t *testing.T) {
 	}
 
 	for i, item := range ordered {
-		if typePriority[item.typ] != item.prio {
-			t.Fatalf("typePriority[%s] = %d，期望 %d", item.typ, typePriority[item.typ], item.prio)
+		meta, ok := LookupScene(item.typ)
+		if !ok {
+			t.Fatalf("LookupScene(%s) 未命中", item.typ)
 		}
-		if typeScore[item.typ] != item.score {
-			t.Fatalf("typeScore[%s] = %d，期望 %d", item.typ, typeScore[item.typ], item.score)
+		if meta.Priority != item.prio {
+			t.Fatalf("Priority[%s] = %d，期望 %d", item.typ, meta.Priority, item.prio)
 		}
-		if got := (Event{Type: item.typ}).label(); got != item.label {
-			t.Fatalf("Event{%s}.label() = %q，期望 %q", item.typ, got, item.label)
+		if meta.BaseScore != item.score {
+			t.Fatalf("BaseScore[%s] = %d，期望 %d", item.typ, meta.BaseScore, item.score)
 		}
-		if i > 0 && typePriority[item.typ] <= typePriority[ordered[i-1].typ] {
-			t.Fatalf("优先级未严格递增: %s(%d) <= %s(%d)", item.typ, item.prio, ordered[i-1].typ, ordered[i-1].prio)
+		if meta.Label != item.label {
+			t.Fatalf("Label[%s] = %q，期望 %q", item.typ, meta.Label, item.label)
+		}
+		if i > 0 {
+			prevMeta, _ := LookupScene(ordered[i-1].typ)
+			if meta.Priority <= prevMeta.Priority {
+				t.Fatalf("优先级未严格递增: %s(%d) <= %s(%d)", item.typ, item.prio, ordered[i-1].typ, prevMeta.Priority)
+			}
 		}
 	}
 
 	// 验证重叠区间合并严格遵循新优先级顺序。
 	t.Run("clutch_kill优先于triple_kill且低于aegis_snatch", func(t *testing.T) {
-		clips := BuildClips([]Event{
+		clips := synthFromEvents([]Event{
 			{Type: TypeTripleKill, StartSec: 300, EndSec: 308},
 			{Type: TypeClutchKill, StartSec: 302, EndSec: 306},
 		}, 30, 0)
@@ -346,7 +367,7 @@ func TestPhase4PriorityAndScoreOrdering(t *testing.T) {
 			t.Fatalf("期望 clutch_kill 胜过 triple_kill: %+v", clips)
 		}
 
-		clips = BuildClips([]Event{
+		clips = synthFromEvents([]Event{
 			{Type: TypeClutchKill, StartSec: 400, EndSec: 404},
 			{Type: TypeAegisSnatch, StartSec: 405, EndSec: 405},
 		}, 30, 0)
@@ -356,7 +377,7 @@ func TestPhase4PriorityAndScoreOrdering(t *testing.T) {
 	})
 
 	t.Run("roshan_wipe优先于buyback_turnaround且低于ultra_kill", func(t *testing.T) {
-		clips := BuildClips([]Event{
+		clips := synthFromEvents([]Event{
 			{Type: TypeBuybackTurnaround, StartSec: 800, EndSec: 810},
 			{Type: TypeRoshanWipe, StartSec: 805, EndSec: 815},
 		}, 30, 0)
@@ -364,7 +385,7 @@ func TestPhase4PriorityAndScoreOrdering(t *testing.T) {
 			t.Fatalf("期望 roshan_wipe 胜过 buyback_turnaround: %+v", clips)
 		}
 
-		clips = BuildClips([]Event{
+		clips = synthFromEvents([]Event{
 			{Type: TypeRoshanWipe, StartSec: 900, EndSec: 912},
 			{Type: TypeUltraKill, StartSec: 902, EndSec: 914},
 		}, 30, 0)
@@ -387,35 +408,5 @@ func TestPhase4DemExtractionHelpers(t *testing.T) {
 	}
 	if _, ok := normalizePlayerIndex(133); ok {
 		t.Fatal("越界夜魇 slot 133 应被拒绝")
-	}
-
-	// Buyback 时刻优先取 ChatEvent.Time (>0)，否则回退 toSec(tick)。
-	bbs := collectBuybackSecs([]buybackRecord{
-		{playerIdx: 5, tick: 30000, chatSec: 999.5},
-		{playerIdx: 5, tick: 36000, chatSec: 0},
-		{playerIdx: 2, tick: 39000, chatSec: 1300},
-	}, 5, tickToSec)
-	if len(bbs) != 2 || !almost(bbs[0], 999.5) || !almost(bbs[1], 1200) {
-		t.Fatalf("买活时刻提取不符: %v", bbs)
-	}
-
-	// Roshan 死亡结合 ChatEvent 与 CombatLog 死亡 tick。
-	roshans := collectRoshanSecs(
-		[]chatEvent{{p1: 2, sec: 1500.5}, {p1: 3, sec: 0}},
-		[]uint32{45030},
-		tickToSec,
-	)
-	if len(roshans) != 2 || !almost(roshans[0], 1500.5) || !almost(roshans[1], 1501.0) {
-		t.Fatalf("Roshan 死亡时刻提取不符: %v", roshans)
-	}
-
-	// 低血量按目标英雄 NPC 名过滤。
-	lows := collectLowHPSecs([]heroLowHP{
-		{tick: 9000, target: "npc_dota_hero_nevermore"},
-		{tick: 9300, target: "npc_dota_hero_lion"},
-		{tick: 9600, target: "npc_dota_hero_nevermore"},
-	}, "npc_dota_hero_nevermore", tickToSec)
-	if len(lows) != 2 || !almost(lows[0], 300) || !almost(lows[1], 320) {
-		t.Fatalf("低血量时刻提取不符: %v", lows)
 	}
 }

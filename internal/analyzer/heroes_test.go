@@ -1,6 +1,10 @@
 package analyzer
 
-import "testing"
+import (
+	"testing"
+
+	"github.com/j9kkk/dotamoment/internal/catalog"
+)
 
 func TestHeroCNNameKnownAndRecent(t *testing.T) {
 	cases := map[string]string{
@@ -75,33 +79,35 @@ func TestHeroIDToCN(t *testing.T) {
 }
 
 func TestAllHeroesTableIntegrity(t *testing.T) {
-	if len(allHeroes) < 126 {
-		t.Fatalf("英雄映射数量过少: %d", len(allHeroes))
+	all := catalog.Default().Heroes()
+	if len(all) < 126 {
+		t.Fatalf("英雄映射数量过少: %d", len(all))
 	}
-	seenID := make(map[int]bool, len(allHeroes))
-	seenNPC := make(map[string]bool, len(allHeroes))
-	for _, h := range allHeroes {
-		if h.id <= 0 {
+	seenID := make(map[int]bool, len(all))
+	seenNPC := make(map[string]bool, len(all))
+	for _, h := range all {
+		if h.ID <= 0 {
 			t.Fatalf("非法 hero_id: %+v", h)
 		}
-		if seenID[h.id] {
-			t.Fatalf("重复 hero_id: %d", h.id)
+		if seenID[h.ID] {
+			t.Fatalf("重复 hero_id: %d", h.ID)
 		}
-		seenID[h.id] = true
+		seenID[h.ID] = true
 
-		if h.npc == "" || seenNPC[h.npc] {
+		npc := "npc_dota_hero_" + h.Slug
+		if h.Slug == "" || seenNPC[npc] {
 			t.Fatalf("非法或重复 npc 名: %+v", h)
 		}
-		seenNPC[h.npc] = true
+		seenNPC[npc] = true
 
-		if h.cn == "" {
+		if h.CN == "" {
 			t.Fatalf("中文名为空: %+v", h)
 		}
-		if got := HeroCNName(h.npc); got != h.cn {
-			t.Fatalf("HeroCNName(%q) = %q，期望 %q", h.npc, got, h.cn)
+		if got := HeroCNName(npc); got != h.CN {
+			t.Fatalf("HeroCNName(%q) = %q，期望 %q", npc, got, h.CN)
 		}
-		if got := HeroIDToCN(h.id); got != h.cn {
-			t.Fatalf("HeroIDToCN(%d) = %q，期望 %q", h.id, got, h.cn)
+		if got := HeroIDToCN(h.ID); got != h.CN {
+			t.Fatalf("HeroIDToCN(%d) = %q，期望 %q", h.ID, got, h.CN)
 		}
 	}
 }

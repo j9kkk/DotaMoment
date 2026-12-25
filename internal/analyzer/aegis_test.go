@@ -99,13 +99,14 @@ func TestAegisSnatchEvents(t *testing.T) {
 	}
 }
 
-// 抢盾片段的时间窗：首点 -10s、末点 +5s，并优先于重叠的三杀。
+// 抢盾片段在合成器中优先于重叠的三杀。
 func TestAegisClipPriorityOverTriple(t *testing.T) {
-	events := []Event{
+	moments := []Moment{
 		{Type: TypeTripleKill, StartSec: 1000, EndSec: 1000},
 		{Type: TypeAegisSnatch, StartSec: 1004, EndSec: 1004},
 	}
-	clips := BuildClips(events, 30, 0)
+	synth := NewClipSynthesizer(DefaultSynthesizerConfig(), nil)
+	clips := synth.Synthesize(moments, &MatchTimeline{TickRate: 30, DurationSec: 2000})
 	if len(clips) != 1 {
 		t.Fatalf("重叠事件应合并成 1 段，实际 %d", len(clips))
 	}
@@ -113,10 +114,11 @@ func TestAegisClipPriorityOverTriple(t *testing.T) {
 	if c.Type != TypeAegisSnatch || c.Label != LabelAegisSnatch {
 		t.Fatalf("合并后应取 aegis_snatch，实际 %s/%s", c.Type, c.Label)
 	}
-	if !almost(c.StartSec, 990) || !almost(c.EndSec, 1009) {
-		t.Fatalf("时间窗应为 [990,1009]，实际 [%.2f,%.2f]", c.StartSec, c.EndSec)
+	// triple_kill (pre=10,post=5 -> [990,1005]) 与 aegis_snatch (pre=8,post=8 -> [996,1012]) 合并为 [990,1012]。
+	if !almost(c.StartSec, 990) || !almost(c.EndSec, 1012) {
+		t.Fatalf("时间窗应为 [990,1012]，实际 [%.2f,%.2f]", c.StartSec, c.EndSec)
 	}
-	if c.Score != 60 {
-		t.Fatalf("抢盾分值应为 60，实际 %d", c.Score)
+	if c.Score != 65 {
+		t.Fatalf("抢盾融合三杀分值应为 65 (60+5协同)，实际 %d", c.Score)
 	}
 }

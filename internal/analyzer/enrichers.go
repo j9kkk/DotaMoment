@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"math"
 	"strings"
+
+	"github.com/j9kkk/dotamoment/internal/catalog"
 )
 
 // SkillshotEnricher 为其他场景（如 double_kill / teamfight）中夹带的预判狙杀/盲杀/远距击杀
@@ -216,73 +218,8 @@ func momentBounds(m *Moment) (float64, float64) {
 	return m.EndSec, m.StartSec
 }
 
-// highImpactCounterplayTokens 覆盖被莲花/林肯/敌法反制盾抵挡/弹反时极具观赏性的致死或强控技能关键字。
-var highImpactCounterplayTokens = []string{
-	"laguna_blade",
-	"finger_of_death",
-	"reapers_scythe",
-	"doom",
-	"duel",
-	"fiends_grip",
-	"flaming_lasso",
-	"primal_roar",
-	"dismember",
-	"sunder",
-	"mana_void",
-	"culling_blade",
-	"assassinate",
-	"rupture",
-	"demonic_purge",
-	"soul_chain",
-	"hex",
-	"voodoo",
-	"sheepstick",
-	"abyssal_blade",
-	"bloodthorn",
-	"orchid",
-	"nullifier",
-	"dagon",
-	"ethereal_blade",
-	"shackles",
-	"impale",
-	"storm_bolt",
-	"magic_missile",
-	"hellfire_blast",
-	"chaos_bolt",
-	"telekinesis",
-	"nether_swap",
-	"glimpse",
-	"x_marks_the_spot",
-	"track",
-	"amplify_damage",
-	"shallow_grave",
-	"eul",
-	"cyclone",
-	"wind_waker",
-	"rod_of_atos",
-	"frostbite",
-	"cold_snap",
-	"astral_imprisonment",
-	"disruption",
-	"fireblast",
-	"adaptive_strike",
-	"nether_strike",
-}
-
 func isHighImpactAbsorbedSpell(ability string) bool {
-	ab := strings.ToLower(strings.TrimSpace(ability))
-	if ab == "" {
-		return false
-	}
-	if knownUltimateAbilities[ab] {
-		return true
-	}
-	for _, tok := range highImpactCounterplayTokens {
-		if strings.Contains(ab, tok) {
-			return true
-		}
-	}
-	return false
+	return catalog.Default().IsHighImpactCounterplay(ability)
 }
 
 func isHighgroundBuilding(building string) bool {

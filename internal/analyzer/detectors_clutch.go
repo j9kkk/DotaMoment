@@ -5,6 +5,8 @@ import (
 	"math"
 	"sort"
 	"strings"
+
+	"github.com/j9kkk/dotamoment/internal/catalog"
 )
 
 const (
@@ -330,46 +332,81 @@ func (BuybackTurnaroundDetector) Detect(tl *MatchTimeline) []Moment {
 	return out
 }
 
-// saveAbilityTokens 是常见救人技能/物品/状态名关键字（兼容 ability 与 modifier 名称）。
-var saveAbilityTokens = []string{
-	"shallow_grave",
-	"false_promise",
-	"disruption",
-	"astral_imprisonment",
-	"glimmer_cape",
-	"lotus_orb",
-	"aphotic_shield",
-	"cold_embrace",
-	"guardian_angel",
-	"force_staff",
-	"hurricane_pike",
-	"mekansm",
-	"guardian_greaves",
-	"solar_crest",
-	"snowball",
-	"supernova",
-	"the_box",
-	"hand_of_god",
-	"purification",
-	"fates_edict",
-	"nether_swap",
-	"gobble_up",
-	"pavise",
-	"pipe",
-	"crimson_guard",
+// BuybackTurnaroundEvents 检测买活反杀。
+func BuybackTurnaroundEvents(buybackSecs, targetDeathSecs []float64, enemyDeaths []CombatDeath) []Event {
+	const buybackDedupTol = 2.0
+
+	bbs := dedupSortedSecs(buybackSecs, buybackDedupTol)
+	if len(bbs) == 0 || len(enemyDeaths) == 0 {
+		return nil
+	}
+
+	tDeaths := make([]float64, len(targetDeathSecs))
+	copy(tDeaths, targetDeathSecs)
+	sort.Float64s(tDeaths)
+
+	eDeaths := make([]CombatDeath, len(enemyDeaths))
+	copy(eDeaths, enemyDeaths)
+	sort.SliceStable(eDeaths, func(i, j int) bool { return eDeaths[i].Sec < eDeaths[j].Sec })
+
+	var events []Event
+	for _, bbSec := range bbs {
+		windowEnd := bbSec + BuybackTurnaroundWindow
+		hasNextDeath := false
+		nextDeath := 0.0
+		di := sort.Search(len(tDeaths), func(i int) bool { return tDeaths[i] > bbSec })
+		if di < len(tDeaths) {
+			hasNextDeath = true
+			nextDeath = tDeaths[di]
+		}
+
+		kills := 0
+		participations := 0
+		firstAction := 0.0
+		lastAction := 0.0
+		for _, ed := range eDeaths {
+			if ed.Sec < bbSec {
+				continue
+			}
+			if ed.Sec > windowEnd {
+				break
+			}
+			if hasNextDeath && ed.Sec >= nextDeath {
+				break
+			}
+			if !ed.TargetParticipated && !ed.TargetKilled {
+				continue
+			}
+			if participations == 0 {
+				firstAction = ed.Sec
+			}
+			lastAction = ed.Sec
+			participations++
+			if ed.TargetKilled {
+				kills++
+			}
+		}
+
+		if kills < 1 && participations < 2 {
+			continue
+		}
+		startSec := firstAction
+		if firstAction-bbSec <= BuybackAnchorMaxGap {
+			startSec = bbSec
+		}
+		events = append(events, Event{
+			Type:        TypeBuybackTurnaround,
+			StartSec:    startSec,
+			EndSec:      lastAction,
+			TargetKills: kills,
+		})
+	}
+	sort.SliceStable(events, func(i, j int) bool { return events[i].StartSec < events[j].StartSec })
+	return events
 }
 
 func isSaveAbilityOrModifier(name string) bool {
-	if name == "" {
-		return false
-	}
-	lower := strings.ToLower(name)
-	for _, tok := range saveAbilityTokens {
-		if strings.Contains(lower, tok) {
-			return true
-		}
-	}
-	return false
+	return catalog.Default().IsSaveAbilityOrModifier(name)
 }
 
 // ClutchSaveDetector 识别极限救人：
@@ -565,46 +602,12 @@ func (ClutchSaveDetector) Detect(tl *MatchTimeline) []Moment {
 	return out
 }
 
-// channeledUltTokens 覆盖高价值敌方持续施法大招/标志性吟唱技能关键字（用于极限断大判定）。
-var channeledUltTokens = []string{
-	"black_hole",
-	"freezing_field",
-	"death_ward",
-	"fiends_grip",
-	"epicenter",
-	"illuminate",
-	"dismember",
-	"shackles",
-	"upheaval",
-	"life_drain",
-	"pulverize",
-	"sharpshooter",
-	"mortimer_kisses",
-	"tame_the_beasts",
-	"rearm",
-}
-
 func isChanneledUltimateAbility(name string) bool {
-	if name == "" {
-		return false
-	}
-	lower := strings.ToLower(strings.TrimSpace(name))
-	for _, tok := range channeledUltTokens {
-		if strings.Contains(lower, tok) {
-			return true
-		}
-	}
-	return knownUltimateAbilities[lower]
+	return catalog.Default().IsChanneledUltimate(name)
 }
 
 func isTeleportAbility(name string) bool {
-	if name == "" {
-		return false
-	}
-	lower := strings.ToLower(strings.TrimSpace(name))
-	return strings.Contains(lower, "tpscroll") ||
-		strings.Contains(lower, "travel_boots") ||
-		strings.Contains(lower, "teleport")
+	return catalog.Default().IsTeleportAbility(name)
 }
 
 // ClutchInterruptDetector 识别极限断大与断 TP 击杀：

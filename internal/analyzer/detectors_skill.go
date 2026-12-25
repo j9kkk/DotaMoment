@@ -4,99 +4,9 @@ import (
 	"fmt"
 	"math"
 	"sort"
-	"strings"
+
+	"github.com/j9kkk/dotamoment/internal/catalog"
 )
-
-// skillshotAbilities 覆盖 Dota 2 延迟落点/非指向弹道/全图狙击类技能，用于预判狙杀与跳刀预判判定。
-var skillshotAbilities = map[string]bool{
-	"invoker_sun_strike":             true,
-	"invoker_tornado":                true,
-	"invoker_deafening_blast":        true,
-	"kunkka_torrent":                 true,
-	"kunkka_ghostship":               true,
-	"mirana_arrow":                   true,
-	"pudge_meat_hook":                true,
-	"lina_light_strike_array":        true,
-	"leshrac_split_earth":            true,
-	"ancient_apparition_ice_blast":   true,
-	"windrunner_powershot":           true,
-	"rattletrap_rocket_flare":        true,
-	"rattletrap_hookshot":            true,
-	"hoodwink_sharpshooter":          true,
-	"hoodwink_bushwhack":             true,
-	"snapfire_mortimer_kisses":       true,
-	"mars_spear":                     true,
-	"nyx_assassin_impale":            true,
-	"lion_impale":                    true,
-	"elder_titan_earth_splitter":     true,
-	"earth_spirit_boulder_smash":     true,
-	"earth_spirit_rolling_boulder":   true,
-	"techies_sticky_bomb":            true,
-	"techies_land_mines":             true,
-	"muerta_dead_shot":               true,
-	"puck_illusory_orb":              true,
-	"keeper_of_the_light_illuminate": true,
-	"venomancer_venomous_gale":       true,
-	"jakiro_ice_path":                true,
-	"phoenix_sun_ray":                true,
-	"earthshaker_fissure":            true,
-	"magnataur_shockwave":            true,
-	"skywrath_mage_mystic_flare":     true,
-	"zuus_lightning_bolt":            true,
-	"zuus_thundergods_wrath":         true,
-	"sniper_assassinate":             true,
-	"furion_wrath_of_nature":         true,
-	"gyrocopter_homing_missile":      true,
-	"gyrocopter_call_down":           true,
-	"shredder_chakram":               true,
-	"shredder_chakram_2":             true,
-	"queenofpain_sonic_wave":         true,
-	"meepo_earthbind":                true,
-	"void_spirit_aether_remnant":     true,
-	"grimstroke_dark_artistry":       true,
-	"primal_beast_rock_throw":        true,
-	"ringmaster_tame_the_beasts":     true,
-	"enigma_black_hole":              true,
-	"faceless_void_chronosphere":     true,
-}
-
-// globalTravelSkillshots 是弹道飞行时间可达 6–12s 的全图技能。
-var globalTravelSkillshots = map[string]bool{
-	"ancient_apparition_ice_blast": true,
-	"rattletrap_rocket_flare":      true,
-	"mirana_arrow":                 true,
-	"gyrocopter_homing_missile":    true,
-	"furion_wrath_of_nature":       true,
-}
-
-// dotOnlyInflictors 是持续掉血/被动反伤类来源，避免目标逃远后跳死被误判为远程狙杀。
-var dotOnlyInflictors = map[string]bool{
-	"item_urn_of_shadows":          true,
-	"item_spirit_vessel":           true,
-	"item_radiance":                true,
-	"item_blade_mail":              true,
-	"item_orb_of_venom":            true,
-	"invoker_cold_snap":            true,
-	"invoker_chaos_meteor":         true,
-	"venomancer_poison_sting":      true,
-	"venomancer_poison_nova":       true,
-	"viper_poison_attack":          true,
-	"viper_viper_strike":           true,
-	"huskar_burning_spear":         true,
-	"silencer_curse_of_the_silent": true,
-	"doom_bringer_doom":            true,
-	"warlock_fatal_bonds":          true,
-	"queenofpain_shadow_strike":    true,
-	"ogre_magi_ignite":             true,
-	"axe_battle_hunger":            true,
-	"bloodseeker_rupture":          true,
-	"jakiro_dual_breath":           true,
-	"jakiro_liquid_fire":           true,
-	"ancient_apparition_cold_feet": true,
-	"witch_doctor_maledict":        true,
-	"dazzle_poison_touch":          true,
-	"shadow_demon_shadow_poison":   true,
-}
 
 type skillshotEval struct {
 	matched      bool
@@ -119,11 +29,13 @@ func evaluateSkillshotKill(tl *MatchTimeline, k KillRecord) skillshotEval {
 		return res
 	}
 
+	cat := catalog.Default()
+
 	// 查找与该击杀对应的主角施法记录（供 blink_read 校验、防队友技能斩杀如冰魂大招误归属、以及 setup 卡点锚定）。
 	var matchedCast *CastRecord
 	if k.Inflictor != "" {
 		lookback := 5.5
-		if globalTravelSkillshots[k.Inflictor] {
+		if cat.IsGlobalTravelSkillshot(k.Inflictor) {
 			lookback = 12.0
 		}
 		casts := tl.CastsBy(k.Attacker, k.Sec-lookback, k.Sec+0.05)
@@ -139,7 +51,7 @@ func evaluateSkillshotKill(tl *MatchTimeline, k KillRecord) skillshotEval {
 	castVerified := len(tl.Casts) == 0 || k.Inflictor == "" || matchedCast != nil
 
 	// Signal 1: Blink-Read
-	if k.Inflictor != "" && skillshotAbilities[k.Inflictor] && matchedCast != nil {
+	if k.Inflictor != "" && cat.IsSkillshot(k.Inflictor) && matchedCast != nil {
 		victimCasts := tl.CastsBy(k.Target, k.Sec-2.2, k.Sec+0.05)
 		for i := len(victimCasts) - 1; i >= 0; i-- {
 			vc := victimCasts[i]
@@ -171,7 +83,7 @@ func evaluateSkillshotKill(tl *MatchTimeline, k KillRecord) skillshotEval {
 	}
 
 	// Signal 2: Fog Blind Kill（严格依据 DAMAGE 条目可见性，不用 DEATH）
-	if k.Inflictor != "" && !dotOnlyInflictors[k.Inflictor] && castVerified {
+	if k.Inflictor != "" && !cat.IsDotOnlyInflictor(k.Inflictor) && castVerified {
 		blind := false
 		if k.VisibleToAttackerTeam != nil && !*k.VisibleToAttackerTeam {
 			blind = true
@@ -210,11 +122,11 @@ func evaluateSkillshotKill(tl *MatchTimeline, k KillRecord) skillshotEval {
 		}
 	}
 	isLongRangeEligible := false
-	if k.Inflictor != "" && skillshotAbilities[k.Inflictor] && !dotOnlyInflictors[k.Inflictor] && castVerified {
+	if k.Inflictor != "" && cat.IsSkillshot(k.Inflictor) && !cat.IsDotOnlyInflictor(k.Inflictor) && castVerified {
 		if k.LongRange || dist >= 1800.0 {
 			isLongRangeEligible = true
 		}
-	} else if k.Inflictor == "" && (k.LongRange || (k.Attacker == "npc_dota_hero_sniper" && dist >= 1800.0)) {
+	} else if k.Inflictor == "" && (k.LongRange || (cat.NormalizeHeroSlug(k.Attacker) == "sniper" && dist >= 1800.0)) {
 		isLongRangeEligible = true
 	}
 	if isLongRangeEligible {
@@ -447,45 +359,8 @@ func (BurstDeleteDetector) Detect(tl *MatchTimeline) []Moment {
 	return out
 }
 
-// bigTeamfightModifierTokens 识别典型团控/大招状态名（弥补现代回放 MODIFIER_ADD 缺失 is_ultimate_ability）。
-var bigTeamfightModifierTokens = []string{
-	"black_hole",
-	"reverse_polarity",
-	"ravage",
-	"chronosphere",
-	"dream_coil",
-	"overgrowth",
-	"global_silence",
-	"static_storm",
-	"arena_of_blood",
-	"winters_curse",
-	"earth_splitter",
-	"echo_slam",
-	"epicenter",
-	"freezing_field",
-	"wukongs_command",
-	"invoker_tornado",
-	"invoker_deafening_blast",
-	"ghostship",
-	"kunkka_torrent",
-	"ice_blast",
-	"call_down",
-	"macropyre",
-	"wall_of_replica",
-	"rain_of_chaos",
-	"supernova",
-	"song_of_the_siren",
-	"stampede",
-}
-
 func isBigTeamfightModifier(modName, ability string) bool {
-	combined := strings.ToLower(modName + " " + ability)
-	for _, tok := range bigTeamfightModifierTokens {
-		if strings.Contains(combined, tok) {
-			return true
-		}
-	}
-	return false
+	return catalog.Default().IsBigTeamfightModifier(modName, ability)
 }
 
 // BigUltimateDetector 识别完美团控/关键大招：

@@ -546,3 +546,182 @@ func isFirstBloodKill(tl *MatchTimeline, k KillRecord, targetNPC string) bool {
 	}
 	return true
 }
+
+// multiChain 是引擎自己判定的一条连杀链：FirstSec 是第 2 杀时刻，LastSec 是末杀时刻。
+type multiChain struct {
+	FirstSec float64
+	LastSec  float64
+	Count    int
+}
+
+// KillChains 用 Dota 原生 18 秒连杀窗口把击杀时刻切成连杀链（死亡重置链）。
+func KillChains(killSecs []float64, deathSecs []float64) []Chain {
+	return KillChainsWithWindow(killSecs, deathSecs, KillWindow)
+}
+
+// KillChainsWithWindow 按自定义窗口 windowSec（秒）将击杀时刻切成连杀链，死亡重置链。
+func KillChainsWithWindow(killSecs []float64, deathSecs []float64, windowSec float64) []Chain {
+	if len(killSecs) == 0 {
+		return nil
+	}
+	if windowSec <= 0 {
+		windowSec = KillWindow
+	}
+	times := make([]float64, len(killSecs))
+	copy(times, killSecs)
+	sort.Float64s(times)
+
+	ds := make([]float64, len(deathSecs))
+	copy(ds, deathSecs)
+	sort.Float64s(ds)
+
+	diedBetween := func(from, to float64) bool {
+		i := sort.SearchFloat64s(ds, from)
+		return i < len(ds) && ds[i] <= to
+	}
+
+	chains := make([]Chain, 0, len(times))
+	cur := Chain{StartSec: times[0], EndSec: times[0], Count: 1}
+	for _, t := range times[1:] {
+		if t-cur.EndSec > windowSec || diedBetween(cur.EndSec, t) {
+			chains = append(chains, cur)
+			cur = Chain{StartSec: t, EndSec: t, Count: 1}
+			continue
+		}
+		cur.EndSec = t
+		cur.Count++
+	}
+	return append(chains, cur)
+}
+
+// TypeForKillCount 返回连杀人数对应的高光类型；不足三杀返回空串。
+func TypeForKillCount(count int) string {
+	switch {
+	case count >= 5:
+		return TypeRampage
+	case count == 4:
+		return TypeUltraKill
+	case count == 3:
+		return TypeTripleKill
+	}
+	return ""
+}
+
+// SoloKillEvents 从连杀链中提取主角零散单杀候选事件（仅 Count == 1）。
+func SoloKillEvents(killSecs []float64, deathSecs []float64) []Event {
+	chains := KillChains(killSecs, deathSecs)
+	var events []Event
+	for _, c := range chains {
+		if c.Count != 1 {
+			continue
+		}
+		events = append(events, Event{
+			Type:        TypeSoloKill,
+			StartSec:    c.StartSec,
+			EndSec:      c.EndSec,
+			TargetKills: 1,
+		})
+	}
+	return events
+}
+
+// TeamfightEvents 检测团战高光：任意 18 秒窗口内敌方至少阵亡 3 名英雄，且目标玩家参与其中至少 2 次。
+func TeamfightEvents(enemyDeaths []CombatDeath) []Event {
+	if len(enemyDeaths) < TeamfightMinEnemyDeaths {
+		return nil
+	}
+	ds := make([]CombatDeath, len(enemyDeaths))
+	copy(ds, enemyDeaths)
+	sort.SliceStable(ds, func(i, j int) bool { return ds[i].Sec < ds[j].Sec })
+
+	var events []Event
+	j := 0
+	part := 0
+	for i := 0; i < len(ds); i++ {
+		for j < len(ds) && ds[j].Sec-ds[i].Sec <= TeamfightWindow {
+			if ds[j].TargetParticipated {
+				part++
+			}
+			j++
+		}
+		if j-i >= TeamfightMinEnemyDeaths && part >= TeamfightMinParticipation {
+			ev := Event{
+				Type:     TypeTeamfight,
+				StartSec: ds[i].Sec,
+				EndSec:   ds[j-1].Sec,
+			}
+			if n := len(events); n > 0 && ev.StartSec <= events[n-1].EndSec {
+				if ev.EndSec > events[n-1].EndSec {
+					events[n-1].EndSec = ev.EndSec
+				}
+			} else {
+				events = append(events, ev)
+			}
+		}
+		if ds[i].TargetParticipated {
+			part--
+		}
+	}
+
+	for idx := range events {
+		kills := 0
+		for _, d := range ds {
+			if d.Sec >= events[idx].StartSec && d.Sec <= events[idx].EndSec && d.TargetKilled {
+				kills++
+			}
+		}
+		events[idx].TargetKills = kills
+		events[idx].AssistOnly = kills == 0
+	}
+	return events
+}
+
+// GodlikeEvents 检测目标玩家的超神时刻（9 连杀）及终结敌方 >=9 连杀。
+func GodlikeEvents(killSecs, deathSecs []float64, engineStreaks, shutdowns []KillstreakRecord) []Event {
+	const dedupTol = 2.0
+
+	ks := make([]float64, len(killSecs))
+	copy(ks, killSecs)
+	sort.Float64s(ks)
+
+	ds := make([]float64, len(deathSecs))
+	copy(ds, deathSecs)
+	sort.Float64s(ds)
+
+	var events []Event
+	addIfNew := func(sec float64) {
+		for _, ev := range events {
+			if math.Abs(ev.StartSec-sec) <= dedupTol {
+				return
+			}
+		}
+		events = append(events, Event{Type: TypeGodlike, StartSec: sec, EndSec: sec})
+	}
+
+	streak := 0
+	di := 0
+	for _, k := range ks {
+		for di < len(ds) && ds[di] <= k {
+			streak = 0
+			di++
+		}
+		streak++
+		if streak == GodlikeStreak {
+			addIfNew(k)
+		}
+	}
+
+	for _, rec := range engineStreaks {
+		if rec.Streak == GodlikeStreak {
+			addIfNew(rec.Sec)
+		}
+	}
+	for _, rec := range shutdowns {
+		if rec.Streak >= GodlikeStreak {
+			addIfNew(rec.Sec)
+		}
+	}
+
+	sort.SliceStable(events, func(i, j int) bool { return events[i].StartSec < events[j].StartSec })
+	return events
+}

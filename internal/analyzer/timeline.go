@@ -3,6 +3,8 @@ package analyzer
 import (
 	"math"
 	"sort"
+
+	"github.com/j9kkk/dotamoment/internal/catalog"
 )
 
 // Player 表示回放中一名参赛玩家的规范化信息（独立于 manta）。
@@ -11,7 +13,7 @@ type Player struct {
 	Slot       int    // OpenDota player_slot（天辉 0-4、夜魇 128-132）
 	Steam32    int64  // Steam32 账号 ID
 	Team       int    // TeamRadiant(2) / TeamDire(3)
-	HeroNPC    string // 所选英雄 npc 名（如 npc_dota_hero_invoker）
+	HeroNPC    string // 所选英雄内部 NPC 名
 	HasPRStats bool   // 是否从 PlayerResource 读取到记分板 KDA
 	PRKills    int
 	PRDeaths   int
@@ -193,6 +195,16 @@ type FirstBloodRecord struct {
 	Target   string
 }
 
+// PlayerEconomySample 记录单名玩家在游戏时间 Sec 时的稀疏经济与辅助贡献采样（每 60s 一次）。
+type PlayerEconomySample struct {
+	Sec           float64
+	NetWorth      int
+	LastHits      int
+	ObserverWards int
+	SentryWards   int
+	SupportGold   int
+}
+
 // MatchTimeline 是一局比赛全部规范化、与 manta 解耦且按游戏时间排序的事实表。
 // 所有 Detector / Enricher / Synthesizer / CameraDirector 仅依赖本结构，便于纯内存单元测试。
 type MatchTimeline struct {
@@ -201,6 +213,8 @@ type MatchTimeline struct {
 	GameStartTick uint32
 	DurationSec   float64
 	Winner        int // TeamRadiant / TeamDire / 0
+	GameMode      int
+	LobbyType     int
 
 	Target      *Player
 	Players     map[int]*Player
@@ -231,10 +245,12 @@ type MatchTimeline struct {
 	BuildingKills  []BuildingKillRecord
 	FirstBlood     *FirstBloodRecord
 
-	HeroPositions map[string][]HeroPosSample
-	HeroMaxHPs    map[string][]HeroMaxHPSample
+	HeroPositions   map[string][]HeroPosSample
+	HeroMaxHPs      map[string][]HeroMaxHPSample
+	NetWorthSamples map[int][]PlayerEconomySample
 
-	sorted bool
+	sorted            bool
+	cachedRoleProfile *RoleProfile
 }
 
 // Finalize 对所有时序切片执行稳定升序排序，并补齐索引映射，使后续二进制查询安全高效。
@@ -242,6 +258,7 @@ func (tl *MatchTimeline) Finalize() {
 	if tl == nil {
 		return
 	}
+	tl.cachedRoleProfile = nil
 	if tl.TickRate <= 0 {
 		tl.TickRate = 30
 	}
@@ -281,6 +298,10 @@ func (tl *MatchTimeline) Finalize() {
 	for hero, samples := range tl.HeroMaxHPs {
 		sort.SliceStable(samples, func(i, j int) bool { return samples[i].Sec < samples[j].Sec })
 		tl.HeroMaxHPs[hero] = samples
+	}
+	for pIdx, samples := range tl.NetWorthSamples {
+		sort.SliceStable(samples, func(i, j int) bool { return samples[i].Sec < samples[j].Sec })
+		tl.NetWorthSamples[pIdx] = samples
 	}
 
 	// 若尚未填充 EnemyDeaths 但存在 Deaths 与 Target，自动推导便于纯内存测试。
@@ -631,57 +652,12 @@ func (tl *MatchTimeline) CombatStartBefore(heroNPC string, climaxSec, lookbackSe
 	return earliest
 }
 
-// mobilityAbilities 覆盖常见位移/切入/跳刀技能与物品名，供 CastRecord.IsMobility 标注。
-var mobilityAbilities = map[string]bool{
-	"item_blink":                          true,
-	"item_overwhelming_blink":             true,
-	"item_swift_blink":                    true,
-	"item_arcane_blink":                   true,
-	"item_force_staff":                    true,
-	"item_hurricane_pike":                 true,
-	"item_tpscroll":                       true,
-	"item_travel_boots":                   true,
-	"item_travel_boots_2":                 true,
-	"antimage_blink":                      true,
-	"queenofpain_blink":                   true,
-	"faceless_void_time_walk":             true,
-	"storm_spirit_ball_lightning":         true,
-	"ember_spirit_activate_fire_remnant":  true,
-	"void_spirit_astral_step":             true,
-	"earth_spirit_rolling_boulder":        true,
-	"magnataur_skewer":                    true,
-	"morphling_waveform":                  true,
-	"slark_pounce":                        true,
-	"mirana_leap":                         true,
-	"pangolier_swashbuckle":               true,
-	"sandking_burrowstrike":               true,
-	"spirit_breaker_charge_of_darkness":   true,
-	"phantom_assassin_phantom_strike":     true,
-	"riki_blink_strike":                   true,
-	"puck_illusory_orb":                   true,
-	"puck_ethereal_jaunt":                 true,
-	"phoenix_icarus_dive":                 true,
-	"shredder_timber_chain":               true,
-	"spectre_reality":                     true,
-	"furion_teleportation":                true,
-	"wisp_relocate":                       true,
-	"tinker_keen_teleport":                true,
-	"abyssal_underlord_dark_rift":         true,
-	"dawnbreaker_solar_guardian":          true,
-	"primal_beast_onslaught":              true,
-	"marci_companion_run":                 true,
-	"monkey_king_tree_dance":              true,
-	"earthshaker_enchant_totem":           true,
-	"tiny_toss":                           true,
-	"clockwerk_hookshot":                  true,
-	"rattletrap_hookshot":                 true,
-	"tusk_snowball":                       true,
-	"mars_spear":                          true,
-	"kunkka_x_marks_the_spot":             true,
-	"pudge_meat_hook":                     true,
+// IsMobilityAbility 判断给定技能或物品名是否属于位移/切入/传送类技能（唯一来源：internal/catalog）。
+func IsMobilityAbility(name string) bool {
+	return catalog.Default().IsMobilityAbility(name)
 }
 
-// IsMobilityAbility 判断给定技能或物品名是否属于位移/切入/传送类技能。
-func IsMobilityAbility(name string) bool {
-	return mobilityAbilities[name]
+// IsRepositionAbility 判断给定技能是否属于强制位移/拉扯类技能（唯一来源：internal/catalog）。
+func IsRepositionAbility(name string) bool {
+	return catalog.Default().IsRepositionAbility(name)
 }

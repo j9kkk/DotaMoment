@@ -3,6 +3,7 @@ package analyzer
 import (
 	"fmt"
 	"math"
+	"sort"
 )
 
 // AegisSnatchDetector 识别极限抢盾（敌方击杀 Roshan 后 20s 内由目标玩家拾取不朽盾）。
@@ -128,4 +129,82 @@ func (RoshanWipeDetector) Detect(tl *MatchTimeline) []Moment {
 		})
 	}
 	return out
+}
+
+// AegisSnatchEvents 判定「抢盾」：Roshan 被敌对阵营击杀后 window 秒内由目标玩家拾取不朽盾。
+func AegisSnatchEvents(roshans, aegises []AegisPoint, targetIdx int, targetTeam int, window float64) []Event {
+	var events []Event
+	for _, rs := range roshans {
+		if rs.P1 != TeamRadiant && rs.P1 != TeamDire {
+			continue
+		}
+		if rs.P1 == targetTeam {
+			continue
+		}
+		for _, ag := range aegises {
+			if ag.P1 != targetIdx {
+				continue
+			}
+			if ag.Sec < rs.Sec || ag.Sec > rs.Sec+window {
+				continue
+			}
+			events = append(events, Event{Type: TypeAegisSnatch, StartSec: ag.Sec, EndSec: ag.Sec})
+		}
+	}
+	return events
+}
+
+// RoshanWipeEvents 检测肉山团灭：Roshan 死亡前后 ±30s 内敌方真实英雄阵亡 >=3 名且目标玩家参与 >=1 次。
+func RoshanWipeEvents(roshanSecs []float64, enemyDeaths []CombatDeath) []Event {
+	const roshanDedupTol = 5.0
+
+	roshans := dedupSortedSecs(roshanSecs, roshanDedupTol)
+	if len(roshans) == 0 || len(enemyDeaths) < RoshanWipeMinEnemyDeaths {
+		return nil
+	}
+
+	eDeaths := make([]CombatDeath, len(enemyDeaths))
+	copy(eDeaths, enemyDeaths)
+	sort.SliceStable(eDeaths, func(i, j int) bool { return eDeaths[i].Sec < eDeaths[j].Sec })
+
+	var events []Event
+	for _, rSec := range roshans {
+		lo := rSec - RoshanWipeWindow
+		hi := rSec + RoshanWipeWindow
+		count := 0
+		participations := 0
+		kills := 0
+		firstDeath := 0.0
+		lastDeath := 0.0
+		for _, ed := range eDeaths {
+			if ed.Sec < lo {
+				continue
+			}
+			if ed.Sec > hi {
+				break
+			}
+			if count == 0 {
+				firstDeath = ed.Sec
+			}
+			lastDeath = ed.Sec
+			count++
+			if ed.TargetParticipated || ed.TargetKilled {
+				participations++
+			}
+			if ed.TargetKilled {
+				kills++
+			}
+		}
+		if count < RoshanWipeMinEnemyDeaths || participations < RoshanWipeMinParticipation {
+			continue
+		}
+		events = append(events, Event{
+			Type:        TypeRoshanWipe,
+			StartSec:    firstDeath,
+			EndSec:      lastDeath,
+			TargetKills: kills,
+		})
+	}
+	sort.SliceStable(events, func(i, j int) bool { return events[i].StartSec < events[j].StartSec })
+	return events
 }

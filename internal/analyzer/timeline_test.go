@@ -3,6 +3,8 @@ package analyzer
 import (
 	"math"
 	"testing"
+
+	"github.com/j9kkk/dotamoment/internal/catalog"
 )
 
 func TestMatchTimelineQueryHelpers(t *testing.T) {
@@ -121,16 +123,17 @@ func TestMatchTimelineQueryHelpers(t *testing.T) {
 }
 
 func TestCatalogSingleSourceAndExtensibleRegistration(t *testing.T) {
-	all := AllScenes()
-	if len(all) < 12 {
-		t.Fatalf("内置场景至少应包含 11+1 个，实际 %d", len(all))
+	all := catalog.Default().AllScenes()
+	if len(all) < 20 {
+		t.Fatalf("Catalog 内置场景至少应包含 20 个 GA 场景，实际 %d", len(all))
 	}
 	tf, ok := LookupScene(TypeTeamfight)
 	if !ok || tf.MaxDurationSec != 28.0 || tf.LabelCN != "高能团战" {
 		t.Fatalf("teamfight SceneMeta 不符: %+v (%v)", tf, ok)
 	}
 
-	RegisterScene(SceneMeta{
+	// 通过局部 Registry 注入自定义检测器元信息（零全局可变状态）。
+	customMeta := SceneMeta{
 		Type:           "blind_snipe_test_only",
 		Label:          "BLIND SNIPE TEST",
 		LabelCN:        "盲狙击杀",
@@ -140,12 +143,12 @@ func TestCatalogSingleSourceAndExtensibleRegistration(t *testing.T) {
 		PreExpandSec:   7.0,
 		PostExpandSec:  4.0,
 		MaxDurationSec: 18.0,
-	})
-	t.Cleanup(func() { UnregisterScene("blind_snipe_test_only") })
-	if got := ClipLabelCN("blind_snipe_test_only"); got != "盲狙击杀" {
-		t.Fatalf("新注册场景 ClipLabelCN 期望 盲狙击杀，实际 %q", got)
 	}
-	if got := ClipLabelCN("BLIND SNIPE TEST"); got != "盲狙击杀" {
-		t.Fatalf("按英文标签查新注册场景期望 盲狙击杀，实际 %q", got)
+	scenes := map[string]SceneMeta{customMeta.Type: customMeta}
+	if got := sceneLabelCNFor("blind_snipe_test_only", "", scenes); got != "盲狙击杀" {
+		t.Fatalf("自定义场景 sceneLabelCNFor 期望 盲狙击杀，实际 %q", got)
+	}
+	if got := sceneLabelFor("blind_snipe_test_only", scenes); got != "BLIND SNIPE TEST" {
+		t.Fatalf("自定义场景 sceneLabelFor 期望 BLIND SNIPE TEST，实际 %q", got)
 	}
 }

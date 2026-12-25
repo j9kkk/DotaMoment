@@ -11,6 +11,7 @@ import (
 
 	"github.com/dotabuff/manta"
 	dota "github.com/dotabuff/manta/dota"
+	"github.com/j9kkk/dotamoment/internal/catalog"
 )
 
 type parseProgressReader struct {
@@ -51,7 +52,20 @@ const (
 	heroPosSampleMinDist = 64.0
 	// heroPosSampleJumpDist 是瞬间大位移（跳刀/传送/飞雷神）立即记录采样的阈值。
 	heroPosSampleJumpDist = 250.0
+	// economySampleIntervalTicks 是经济/补刀/插眼稀疏采样的最小 tick 间隔（60s @ 30Hz）。
+	economySampleIntervalTicks = 1800
+	// economyFinalFlushMinTicks 是对局结束时追加末条经济快照所需的最小间隔（5s @ 30Hz）。
+	economyFinalFlushMinTicks = 150
 )
+
+type rawEcoSample struct {
+	tick          uint32
+	netWorth      int
+	lastHits      int
+	observerWards int
+	sentryWards   int
+	supportGold   int
+}
 
 type rawPosSample struct {
 	tick uint32
@@ -216,6 +230,8 @@ func ExtractTimeline(path string, opts Options) (*MatchTimeline, error) {
 		playbackTicks uint32
 		lastTick      uint32
 		gameWinner    int
+		gameMode      int
+		lobbyType     int
 
 		players             = map[int]*playerInfo{}
 		heroNameByPlayer    = map[int]string{}
@@ -226,12 +242,15 @@ func ExtractTimeline(path string, opts Options) (*MatchTimeline, error) {
 		// 实体级缓存：区分本体与幻象，避免每 tick 反复查 StringTable。
 		entHeroNPC = map[int32]string{}
 
-		// 稀疏英雄状态追踪器（最大血量、实时等级、2D 世界坐标）。
-		lastMaxHP    = map[string]int{}
-		curHeroLevel = map[string]int{}
-		lastPos      = map[string]rawPosSample{}
-		rawPositions = map[string][]rawPosSample{}
-		rawMaxHPs    = map[string][]rawMaxHPSample{}
+		// 稀疏英雄状态追踪器（最大血量、实时等级、2D 世界坐标、60s 经济/辅助采样）。
+		lastMaxHP         = map[string]int{}
+		curHeroLevel      = map[string]int{}
+		lastPos           = map[string]rawPosSample{}
+		rawPositions      = map[string][]rawPosSample{}
+		rawMaxHPs         = map[string][]rawMaxHPSample{}
+		lastEcoSampleTick = map[int]uint32{}
+		latestEco         = map[int]rawEcoSample{}
+		rawEcoSamples     = map[int][]rawEcoSample{}
 
 		// 战斗日志事实收集器。
 		lastDmgTick      = map[[2]string]uint32{}
@@ -271,6 +290,9 @@ func ExtractTimeline(path string, opts Options) (*MatchTimeline, error) {
 		}
 		if w := int(m.GetGameInfo().GetDota().GetGameWinner()); w == TeamRadiant || w == TeamDire {
 			gameWinner = w
+		}
+		if gm := int(m.GetGameInfo().GetDota().GetGameMode()); gm > 0 {
+			gameMode = gm
 		}
 		return nil
 	})
@@ -316,6 +338,48 @@ func ExtractTimeline(path string, opts Options) (*MatchTimeline, error) {
 		case cn == "CDOTAGamerulesProxy":
 			if w, ok := asInt(e.Get("dota_gamerules_data.m_nGameWinner")); ok && (w == TeamRadiant || w == TeamDire) {
 				gameWinner = int(w)
+			}
+			if gm, ok := asInt(e.Get("dota_gamerules_data.m_iGameMode")); ok && gm > 0 {
+				gameMode = int(gm)
+			} else if gm, ok := asInt(e.Get("m_pGameRules.m_iGameMode")); ok && gm > 0 {
+				gameMode = int(gm)
+			}
+			if lt, ok := asInt(e.Get("dota_gamerules_data.m_iLobbyType")); ok && lt > 0 {
+				lobbyType = int(lt)
+			}
+		case cn == "CDOTA_DataRadiant", cn == "CDOTA_DataDire":
+			if !gotGameStart {
+				break
+			}
+			offset := 0
+			if cn == "CDOTA_DataDire" {
+				offset = 5
+			}
+			for localIdx := 0; localIdx < 5; localIdx++ {
+				pIdx := offset + localIdx
+				base := fmt.Sprintf("m_vecDataTeam.%04d.", localIdx)
+				nw, okNW := asInt(e.Get(base + "m_iNetWorth"))
+				lh, okLH := asInt(e.Get(base + "m_iLastHitCount"))
+				if !okNW && !okLH {
+					continue
+				}
+				obs, _ := asInt(e.Get(base + "m_iObserverWardsPlaced"))
+				sen, _ := asInt(e.Get(base + "m_iSentryWardsPlaced"))
+				supGold, _ := asInt(e.Get(base + "m_iGoldSpentOnSupport"))
+				s := rawEcoSample{
+					tick:          p.Tick,
+					netWorth:      int(nw),
+					lastHits:      int(lh),
+					observerWards: int(obs),
+					sentryWards:   int(sen),
+					supportGold:   int(supGold),
+				}
+				latestEco[pIdx] = s
+				lastT, hasLast := lastEcoSampleTick[pIdx]
+				if !hasLast || (p.Tick >= lastT && p.Tick-lastT >= economySampleIntervalTicks) {
+					lastEcoSampleTick[pIdx] = p.Tick
+					rawEcoSamples[pIdx] = append(rawEcoSamples[pIdx], s)
+				}
 			}
 		case strings.HasPrefix(cn, "CDOTA_Unit_Hero"):
 			idx := e.GetIndex()
@@ -515,7 +579,7 @@ func ExtractTimeline(path string, opts Options) (*MatchTimeline, error) {
 				return nil
 			}
 			isItem := m.GetType() == dota.DOTA_COMBATLOG_TYPES_DOTA_COMBATLOG_ITEM
-			isUlt := m.GetIsUltimateAbility() || knownUltimateAbilities[ability]
+			isUlt := m.GetIsUltimateAbility() || catalog.Default().IsKnownUltimate(ability)
 			rawCasts = append(rawCasts, rawCastEntry{
 				tick:       p.Tick,
 				caster:     caster,
@@ -547,7 +611,7 @@ func ExtractTimeline(path string, opts Options) (*MatchTimeline, error) {
 				return nil
 			}
 			ability := lookupName(m.GetModifierAbility())
-			if !isUlt && knownUltimateAbilities[ability] {
+			if !isUlt && catalog.Default().IsKnownUltimate(ability) {
 				isUlt = true
 			}
 			dur := float64(m.GetModifierDuration())
@@ -844,17 +908,41 @@ func ExtractTimeline(path string, opts Options) (*MatchTimeline, error) {
 	)
 
 	tl := &MatchTimeline{
-		MatchID:       opts.MatchID,
-		TickRate:      tickRate,
-		GameStartTick: gameStartTick,
-		DurationSec:   durationSec,
-		Winner:        gameWinner,
-		Target:        tlPlayers[targetInfo.index],
-		Players:       tlPlayers,
-		PlayerOfNPC:   playerOf,
-		EnemyDeaths:   enemyDeaths,
-		HeroPositions: make(map[string][]HeroPosSample, len(rawPositions)),
-		HeroMaxHPs:    make(map[string][]HeroMaxHPSample, len(rawMaxHPs)),
+		MatchID:         opts.MatchID,
+		TickRate:        tickRate,
+		GameStartTick:   gameStartTick,
+		DurationSec:     durationSec,
+		Winner:          gameWinner,
+		GameMode:        gameMode,
+		LobbyType:       lobbyType,
+		Target:          tlPlayers[targetInfo.index],
+		Players:         tlPlayers,
+		PlayerOfNPC:     playerOf,
+		EnemyDeaths:     enemyDeaths,
+		HeroPositions:   make(map[string][]HeroPosSample, len(rawPositions)),
+		HeroMaxHPs:      make(map[string][]HeroMaxHPSample, len(rawMaxHPs)),
+		NetWorthSamples: make(map[int][]PlayerEconomySample, len(rawEcoSamples)),
+	}
+
+	// 写入 60s 稀疏经济/辅助采样，并补齐对局结束时的最终经济快照。
+	for pIdx, lastS := range latestEco {
+		samples := rawEcoSamples[pIdx]
+		if len(samples) == 0 || (lastS.tick > samples[len(samples)-1].tick && lastS.tick-samples[len(samples)-1].tick >= economyFinalFlushMinTicks) {
+			samples = append(samples, lastS)
+		}
+		out := make([]PlayerEconomySample, len(samples))
+		for i, s := range samples {
+			out[i] = PlayerEconomySample{
+				Sec:           toSec(s.tick),
+				NetWorth:      s.netWorth,
+				LastHits:      s.lastHits,
+				ObserverWards: s.observerWards,
+				SentryWards:   s.sentryWards,
+				SupportGold:   s.supportGold,
+			}
+		}
+		sort.SliceStable(out, func(i, j int) bool { return out[i].Sec < out[j].Sec })
+		tl.NetWorthSamples[pIdx] = out
 	}
 
 	// 转换稀疏英雄位置与最大血量轨迹（供后续 DistanceBetween / HeroMaxHPAt 查询）。
@@ -1212,69 +1300,4 @@ func asFloat64(v interface{}) (float64, bool) {
 		return float64(x), true
 	}
 	return 0, false
-}
-
-// knownUltimateAbilities 作为现代 Dota 2 回放 ABILITY/MODIFIER_ADD 缺失 is_ultimate_ability 时的常见关键大招兜底表。
-var knownUltimateAbilities = map[string]bool{
-	"enigma_black_hole":                  true,
-	"magnataur_reverse_polarity":         true,
-	"tidehunter_ravage":                  true,
-	"earthshaker_echo_slam":              true,
-	"faceless_void_chronosphere":         true,
-	"obsidian_destroyer_sanity_eclipse":  true,
-	"juggernaut_omni_slash":              true,
-	"crystal_maiden_freezing_field":      true,
-	"witch_doctor_death_ward":            true,
-	"sandking_epicenter":                 true,
-	"warlock_rain_of_chaos":              true,
-	"dark_seer_wall_of_replica":          true,
-	"treant_overgrowth":                  true,
-	"winter_wyvern_winters_curse":        true,
-	"phoenix_supernova":                  true,
-	"elder_titan_earth_splitter":         true,
-	"grimstroke_soul_chain":              true,
-	"mars_arena_of_blood":                true,
-	"snapfire_mortimer_kisses":           true,
-	"monkey_king_wukongs_command":        true,
-	"ancient_apparition_ice_blast":       true,
-	"zuus_thundergods_wrath":             true,
-	"necrolyte_reapers_scythe":           true,
-	"axe_culling_blade":                  true,
-	"doom_bringer_doom":                  true,
-	"legion_commander_duel":              true,
-	"lion_finger_of_death":               true,
-	"lina_laguna_blade":                  true,
-	"pudge_dismember":                    true,
-	"bane_fiends_grip":                   true,
-	"batrider_flaming_lasso":             true,
-	"beastmaster_primal_roar":            true,
-	"rubick_spell_steal":                 true,
-	"oracle_false_promise":               true,
-	"omniknight_guardian_angel":          true,
-	"silencer_global_silence":            true,
-	"naga_siren_song_of_the_siren":       true,
-	"slark_shadow_dance":                 true,
-	"razor_eye_of_the_storm":             true,
-	"spectre_haunt":                      true,
-	"queenofpain_sonic_wave":             true,
-	"nevermore_requiem":                  true,
-	"kunkka_ghostship":                   true,
-	"disruptor_static_storm":             true,
-	"lich_chain_frost":                   true,
-	"jakiro_macropyre":                   true,
-	"storm_spirit_ball_lightning":        true,
-	"ember_spirit_fire_remnant":          true,
-	"void_spirit_astral_step":            true,
-	"puck_dream_coil":                    true,
-	"centaur_stampede":                   true,
-	"slardar_amplify_damage":             true,
-	"sven_gods_strength":                 true,
-	"antimage_mana_void":                 true,
-	"terrorblade_sunder":                 true,
-	"shadow_demon_demonic_purge":         true,
-	"ringmaster_wheel":                   true,
-	"primal_beast_pulverize":             true,
-	"muerta_pierce_the_veil":             true,
-	"dawnbreaker_solar_guardian":         true,
-	"marci_unleash":                      true,
 }

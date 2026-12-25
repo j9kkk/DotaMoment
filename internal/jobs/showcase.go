@@ -188,7 +188,7 @@ func (s *Store) AdminSetJobShowcase(jobID string, isFeatured, isPublic *bool) (*
 
 // ListPublicShowcaseJobs 查询符合广场展示条件的全部公开已完成任务（按 sortMode 排序）。
 func (s *Store) ListPublicShowcaseJobs(sortMode string, requireApproval bool) ([]*Job, error) {
-	where := `WHERE status = ? AND media_expired_at = '' AND is_public = 1`
+	where := `WHERE status = ? AND media_expired_at = 0 AND is_public = 1`
 	if requireApproval {
 		where += ` AND is_featured = 1`
 	}

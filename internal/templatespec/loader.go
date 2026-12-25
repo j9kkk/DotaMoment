@@ -479,28 +479,34 @@ func ValidateSpec(s *Spec) error {
 }
 
 // DeriveRequiredFeatures computes the sorted worker capability list required to render s.
+// Feature identifiers follow docs/contracts.md §2:
+//   - segmenter.standard | segmenter.montage
+//   - effect.lut3d, effect.hero_theme_inject
+//   - audio.sfx
+//   - sequencing.<mode> (when non-chronological)
+//   - event.<plugin>
 func DeriveRequiredFeatures(s Spec) []string {
-	set := map[string]struct{}{
-		"base_v2": {},
-	}
+	set := make(map[string]struct{}, 4)
 	if s.Editing.Mode == EditingModeMontage {
-		set["montage"] = struct{}{}
+		set["segmenter.montage"] = struct{}{}
+	} else {
+		set["segmenter.standard"] = struct{}{}
 	}
 	if strings.TrimSpace(s.Effects.LUTFile) != "" {
-		set["lut3d"] = struct{}{}
+		set["effect.lut3d"] = struct{}{}
 	}
 	if s.Effects.HeroThemeInject {
-		set["hero_theme_inject"] = struct{}{}
+		set["effect.hero_theme_inject"] = struct{}{}
 	}
 	if strings.TrimSpace(s.Audio.SFXPack) != "" {
-		set["sfx_pack"] = struct{}{}
+		set["audio.sfx"] = struct{}{}
 	}
 	if s.Editing.Sequencing != "" && s.Editing.Sequencing != SequencingChronological {
-		set["sequencing:"+s.Editing.Sequencing] = struct{}{}
+		set["sequencing."+s.Editing.Sequencing] = struct{}{}
 	}
 	for _, ev := range s.Events {
 		if ev.Plugin != "" {
-			set["event_plugin:"+ev.Plugin] = struct{}{}
+			set["event."+ev.Plugin] = struct{}{}
 		}
 	}
 	out := make([]string, 0, len(set))
@@ -509,6 +515,46 @@ func DeriveRequiredFeatures(s Spec) []string {
 	}
 	sort.Strings(out)
 	return out
+}
+
+// FallbackSpec returns a minimal, schema-valid resolved v2 Spec when no templates directory is loaded
+// (e.g. unit tests running without TEMPLATES_DIR).
+func FallbackSpec(templateID string) Spec {
+	id := strings.TrimSpace(templateID)
+	if id == "" || !templateIDRe.MatchString(id) {
+		id = "default-fallback"
+	}
+	s := defaultSpec()
+	s.SpecVersion = SpecVersion
+	s.ID = id
+	s.Name = id
+	s.Description = "Fallback template spec"
+	s.Tier = TierFree
+	s.Status = StatusGA
+	s.IsDefault = true
+	s.Canvas = CanvasSpec{
+		Width:  1920,
+		Height: 1080,
+		FPS:    60,
+	}
+	s.Layout = LayoutSpec{
+		Mode:           "fit",
+		CropWidthRatio: 1.0,
+		FGYRatio:       0.5,
+	}
+	s.Transition = TransitionSpec{
+		Type:        "fade",
+		DurationSec: 0.3,
+	}
+	s.Badge.Enabled = true
+	s.Editing.Mode = EditingModeMontage
+	s.Editing.Preset = EditingPresetCinemaMontage
+	s.Assets = []AssetRef{}
+	s.RequiredFeatures = DeriveRequiredFeatures(s)
+	if h, err := computeTemplateHash(s); err == nil {
+		s.TemplateHash = h
+	}
+	return s
 }
 
 // ParseIndexFile reads and strictly validates templates/_index.yaml (optional if absent).

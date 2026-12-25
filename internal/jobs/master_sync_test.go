@@ -69,6 +69,11 @@ func writeFakeLocalMaster(t *testing.T, store *Store, h *analyzer.Highlights) {
 	if err := os.WriteFile(filepath.Join(dir, "clip-01.mp4"), []byte("fake-mp4-bytes"), 0o644); err != nil {
 		t.Fatalf("write clip-01: %v", err)
 	}
+	startTick, endTick := uint32(1000), uint32(1600)
+	if len(h.Clips) > 0 && h.Clips[0].EndTick > 0 {
+		startTick = h.Clips[0].StartTick
+		endTick = h.Clips[0].EndTick
+	}
 	tl := map[string]any{
 		"schema_version": 1,
 		"match_id":       h.MatchID,
@@ -80,8 +85,8 @@ func writeFakeLocalMaster(t *testing.T, store *Store, h *analyzer.Highlights) {
 			{
 				"id":          "clip-1",
 				"file":        "clip-01.mp4",
-				"start_tick":  1000,
-				"end_tick":    1600,
+				"start_tick":  startTick,
+				"end_tick":    endTick,
 				"camera_mode": "hero_chase",
 			},
 		},
@@ -139,8 +144,9 @@ func TestWorkerCapabilityClaimAndLosslessRelease(t *testing.T) {
 	}
 	var claimed1 map[string]any
 	_ = json.NewDecoder(resp1.Body).Decode(&claimed1)
-	if claimed1["job_id"] != "job-reuse" || claimed1["master_expected_reuse"] != true {
-		t.Fatalf("compose_only should claim job-reuse with master_expected_reuse=true, got %+v", claimed1)
+	master1, _ := claimed1["master"].(map[string]any)
+	if claimed1["job_id"] != "job-reuse" || master1 == nil || master1["action"] != MasterActionReuseLocal {
+		t.Fatalf("compose_only should claim job-reuse with master.action=reuse_local, got %+v", claimed1)
 	}
 
 	// 2. compose_only 模拟母带参数不匹配，调用 /release 无损回队（不递增 retry_count，标记 needs_record=1）。
@@ -282,9 +288,9 @@ func TestS3MasterSyncPresignCommitDownloadAndCleanup(t *testing.T) {
 	var claimJSON map[string]any
 	_ = json.NewDecoder(claimResp.Body).Decode(&claimJSON)
 	claimResp.Body.Close()
-	rm, _ := claimJSON["remote_master"].(map[string]any)
-	if claimJSON["job_id"] != "job-remote" || rm == nil || rm["available"] != true {
-		t.Fatalf("expected remote_master.available=true, got %+v", claimJSON)
+	masterObj, _ := claimJSON["master"].(map[string]any)
+	if claimJSON["job_id"] != "job-remote" || masterObj == nil || masterObj["action"] != MasterActionReuseS3 || masterObj["remote_key"] != upData.StoragePrefix {
+		t.Fatalf("expected master.action=reuse_s3 with remote_key, got %+v", claimJSON)
 	}
 
 	// 4. 远端 Worker 请求预签名下载链接。

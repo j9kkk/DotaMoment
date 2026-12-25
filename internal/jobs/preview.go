@@ -78,6 +78,9 @@ type PreviewResponse struct {
 	MatchDurationSec float64       `json:"match_duration_sec"`
 	HasMasterTape    bool          `json:"has_master_tape"`
 	Cached           bool          `json:"cached"`
+	Source           string        `json:"source,omitempty"`
+	AnalysisID       string        `json:"analysis_id,omitempty"`
+	AnalyzerVersion  string        `json:"analyzer_version,omitempty"`
 	Clips            []PreviewClip `json:"clips"`
 }
 
@@ -94,14 +97,16 @@ type PreviewStatusResponse struct {
 }
 
 type previewCall struct {
-	done      chan struct{}
-	h         *analyzer.Highlights
-	err       error
-	mu        sync.Mutex
-	stage     string
-	progress  int
-	detail    string
-	startedAt time.Time
+	done            chan struct{}
+	h               *analyzer.Highlights
+	analysisID      string
+	analyzerVersion string
+	err             error
+	mu              sync.Mutex
+	stage           string
+	progress        int
+	detail          string
+	startedAt       time.Time
 }
 
 func (c *previewCall) setProgress(stage string, progress int, detail string) {
@@ -165,11 +170,38 @@ func (s *Server) handleMatchPreview(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if !req.Force {
+		// 1. 快照锁定（D-05）：若存在带快照的活跃母带，优先返回母带快照并幂等 upsert 进 analyses + match_previews(source='master')，
+		// 彻底隔离引擎升级导致的母带签名雪崩。
+		if mh, mAnalysisID, mVer, ok := s.MasterTapes().FindReusableSnapshot(matchID, req.Steam32ID); ok && mh != nil {
+			now := time.Now()
+			if mAnalysisID == "" {
+				if an, aerr := s.Store.EnsureAnalysisForSnapshot(matchID, req.Steam32ID, mh, AnalysisSourceMaster, mVer, s.Store.DemPath(matchID), now); aerr == nil && an != nil {
+					mAnalysisID = an.ID
+					if mVer == "" {
+						mVer = an.AnalyzerVersion
+					}
+					_ = s.Store.BackfillMasterTapeAnalysisID(matchID, req.Steam32ID, an.ClipsSignature, an.ID)
+				}
+			}
+			_ = s.Store.UpsertPreviewWithMeta(matchID, req.Steam32ID, mh, s.Store.DemPath(matchID), AnalysisSourceMaster, mVer, mAnalysisID, now, now.Add(s.previewCacheTTL()))
+			resp := s.buildPreviewResponse(matchID, req.Steam32ID, mh, true)
+			resp.Source = AnalysisSourceMaster
+			resp.AnalysisID = mAnalysisID
+			resp.AnalyzerVersion = mVer
+			writeJSON(w, http.StatusOK, resp)
+			return
+		}
+
+		// 2. 回退到有效预览缓存。
 		prev, gerr := s.Store.GetValidPreview(matchID, req.Steam32ID, time.Now())
 		if gerr != nil {
 			s.logger().Warn("lookup match preview cache failed", "match_id", matchID, "steam32_id", req.Steam32ID, "error", gerr)
 		} else if prev != nil && prev.Highlights != nil {
-			writeJSON(w, http.StatusOK, s.buildPreviewResponse(matchID, req.Steam32ID, prev.Highlights, true))
+			resp := s.buildPreviewResponse(matchID, req.Steam32ID, prev.Highlights, true)
+			resp.Source = prev.Source
+			resp.AnalysisID = prev.AnalysisID
+			resp.AnalyzerVersion = prev.AnalyzerVersion
+			writeJSON(w, http.StatusOK, resp)
 			return
 		}
 	}
@@ -219,7 +251,12 @@ func (s *Server) handleMatchPreview(w http.ResponseWriter, r *http.Request) {
 			}
 			return
 		}
-		writeJSON(w, http.StatusOK, s.buildPreviewResponse(matchID, req.Steam32ID, call.h, false))
+		resp := s.buildPreviewResponse(matchID, req.Steam32ID, call.h, false)
+		resp.AnalysisID = call.analysisID
+		if call.analyzerVersion != "" {
+			resp.AnalyzerVersion = call.analyzerVersion
+		}
+		writeJSON(w, http.StatusOK, resp)
 	case <-timer.C:
 		writeErr(w, http.StatusGatewayTimeout, "预览解析超时，请稍后重试")
 		return
@@ -351,7 +388,22 @@ func (s *Server) runPreviewAnalyze(matchID, steam32ID int64, call *previewCall) 
 
 	call.setProgress("highlights_ready", 100, "高光识别完成")
 	now := time.Now()
-	if err := s.Store.UpsertPreview(matchID, steam32ID, h, demPath, now, now.Add(s.previewCacheTTL())); err != nil {
+	ver := strings.TrimSpace(h.AnalyzerVersion)
+	if ver == "" {
+		ver = analyzer.AnalyzerVersion()
+		h.AnalyzerVersion = ver
+	}
+	var analysisID string
+	if an, aerr := s.Store.EnsureAnalysisForSnapshot(matchID, steam32ID, h, AnalysisSourcePreview, ver, demPath, now); aerr != nil {
+		s.logger().Warn("save preview analysis failed", "match_id", matchID, "steam32_id", steam32ID, "error", aerr)
+	} else if an != nil {
+		analysisID = an.ID
+	}
+	if call != nil {
+		call.analysisID = analysisID
+		call.analyzerVersion = ver
+	}
+	if err := s.Store.UpsertPreviewWithMeta(matchID, steam32ID, h, demPath, AnalysisSourcePreview, ver, analysisID, now, now.Add(s.previewCacheTTL())); err != nil {
 		s.logger().Warn("save match preview cache failed", "match_id", matchID, "steam32_id", steam32ID, "error", err)
 	}
 	return h, nil
@@ -392,8 +444,10 @@ func (s *Server) buildPreviewResponse(matchID, steam32ID int64, h *analyzer.High
 		Assists:          h.Assists,
 		Win:              h.Win != nil && *h.Win,
 		MatchDurationSec: h.MatchDurationSec,
-		HasMasterTape:    s.Store.HasMasterTape(matchID, steam32ID),
+		HasMasterTape:    s.HasMasterTape(matchID, steam32ID),
 		Cached:           cached,
+		Source:           AnalysisSourcePreview,
+		AnalyzerVersion:  h.AnalyzerVersion,
 		Clips:            clips,
 	}
 }

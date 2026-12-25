@@ -11,6 +11,8 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"github.com/j9kkk/dotamoment/internal/db/migrate"
 )
 
 const (
@@ -114,62 +116,12 @@ func NewPresetStore(db *sql.DB) (*PresetStore, error) {
 	return s, nil
 }
 
-// Migrate 幂等创建 creator_presets 表与索引（对齐 docs/phase4-spec.md §2.2.3）。
+// Migrate 委托统一数据库迁移器初始化 creator_presets 表与索引。
 func (s *PresetStore) Migrate() error {
-	const schema = `
-CREATE TABLE IF NOT EXISTS creator_presets (
-    id TEXT PRIMARY KEY,
-    user_id TEXT NOT NULL,
-    name TEXT NOT NULL,
-    template_ids_json TEXT NOT NULL,
-    quality TEXT NOT NULL DEFAULT 'social',
-    bgm TEXT NOT NULL DEFAULT '',
-    watermark INTEGER,
-    show_callout INTEGER,
-    custom_tag TEXT NOT NULL DEFAULT '',
-    is_default INTEGER NOT NULL DEFAULT 0,
-    created_at INTEGER NOT NULL,
-    updated_at INTEGER NOT NULL
-);
-CREATE INDEX IF NOT EXISTS idx_creator_presets_user
-    ON creator_presets(user_id, is_default DESC, updated_at DESC);
-`
-	if _, err := s.db.Exec(schema); err != nil {
-		return fmt.Errorf("creator: migrate creator_presets failed: %w", err)
+	if s == nil || s.db == nil {
+		return errors.New("creator: preset store requires non-nil *sql.DB")
 	}
-	if err := s.ensureColumn("creator_presets", "show_callout", "INTEGER"); err != nil {
-		return fmt.Errorf("creator: migrate creator_presets.show_callout failed: %w", err)
-	}
-	return nil
-}
-
-func (s *PresetStore) ensureColumn(table, column, colDef string) error {
-	rows, err := s.db.Query(fmt.Sprintf(`PRAGMA table_info(%s)`, table))
-	if err != nil {
-		return err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var (
-			cid       int
-			name      string
-			colType   string
-			notNull   int
-			dfltValue sql.NullString
-			pk        int
-		)
-		if err := rows.Scan(&cid, &name, &colType, &notNull, &dfltValue, &pk); err != nil {
-			return err
-		}
-		if name == column {
-			return nil
-		}
-	}
-	if err := rows.Err(); err != nil {
-		return err
-	}
-	_, err = s.db.Exec(fmt.Sprintf(`ALTER TABLE %s ADD COLUMN %s %s`, table, column, colDef))
-	return err
+	return migrate.Apply(s.db)
 }
 
 // SetClock 覆盖当前时间源（单测用）。

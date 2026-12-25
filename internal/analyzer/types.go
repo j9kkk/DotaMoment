@@ -296,7 +296,10 @@ func (h *Highlights) ToContractV2() HighlightsV2 {
 	if heroSlug == "" && h.HeroName != "" {
 		heroSlug = catalog.Default().NormalizeHeroSlug(h.HeroName)
 	}
-	if heroID == 0 && heroSlug != "" {
+	if heroSlug == "" {
+		heroSlug = "unknown"
+	}
+	if heroID == 0 && heroSlug != "" && heroSlug != "unknown" {
 		if hero, ok := catalog.Default().HeroBySlug(heroSlug); ok {
 			heroID = hero.ID
 		}
@@ -383,11 +386,19 @@ func (h *Highlights) ToContractV2() HighlightsV2 {
 		if len(c.Tags) > 0 {
 			tags = append([]string(nil), c.Tags...)
 		}
+		clipType := c.Type
+		if clipType == "" {
+			clipType = "custom"
+		}
+		clipLabel := c.Label
+		if clipLabel == "" {
+			clipLabel = "CUSTOM CLIP"
+		}
 		clips = append(clips, ClipV2{
 			ID:        id,
-			Type:      c.Type,
+			Type:      clipType,
 			Variant:   c.Variant,
-			Label:     c.Label,
+			Label:     clipLabel,
 			Summary:   c.Summary,
 			StartTick: c.StartTick,
 			EndTick:   endTick,

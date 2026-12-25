@@ -244,6 +244,7 @@ func main() {
 	srv.Backuper = dbBackuper
 	srv.AdminDevOpen = adminDevOpen
 	srv.MasterSyncEnabled = jobs.MasterSyncEnabledFromEnv()
+	srv.LocalNodeID = jobs.WorkerNodeIDFromEnv()
 	srv.ClipsTTLDays = cleanupCfg.ClipsTTLDays()
 	srv.PreviewCacheTTL = jobs.PreviewCacheTTLFromEnv()
 	srv.PreviewTimeout = jobs.PreviewTimeoutFromEnv()
@@ -386,7 +387,7 @@ func main() {
 	authHandlers.SetStorageFeatures(storageProvider.Name(), cleanupCfg.OutputsTTLDays(), cleanupCfg.ClipsTTLDays())
 	billingHandlers := billing.NewHandlers(billingStore, policyEngine, billing.HandlerDeps{
 		AuthEnabled:     authCfg.Enabled,
-		HasMasterTape:   store.HasMasterTape,
+		HasMasterTape:   srv.HasMasterTape,
 		HasMatchPreview: store.HasValidPreview,
 		GetMatchPreview: store.LookupPreviewMeta,
 		GetGuestQuota: func(r *http.Request, id auth.Identity) (auth.GuestQuotaStatus, error) {

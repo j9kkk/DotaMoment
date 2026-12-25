@@ -1,8 +1,6 @@
 package jobs
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"net/http"
 	"os"
@@ -13,8 +11,8 @@ import (
 	"github.com/j9kkk/dotamoment/internal/analyzer"
 )
 
-func TestClipsSignature_BackwardCompatAndCanonicalCues(t *testing.T) {
-	// 1. 无 cues 时必须保持 100% 既有 SHA-256，保障已有母带零失效。
+func TestClipsSignature_ProfileBoundAndIDIndependent(t *testing.T) {
+	// 1. 签名必须包含 recorder_profile 且不包含按位置编号的 clip.id（改 ID 不雪崩，改录制参数必失效）。
 	hNoCues := &analyzer.Highlights{
 		MatchID:   96001,
 		Steam32ID: 10001,
@@ -27,12 +25,33 @@ func TestClipsSignature_BackwardCompatAndCanonicalCues(t *testing.T) {
 			},
 		},
 	}
-	wantLegacy := sha256.Sum256([]byte("clip-1|1000|1600|hero_chase"))
-	if got := ClipsSignature(hNoCues); got != hex.EncodeToString(wantLegacy[:]) {
-		t.Fatalf("无 cues 签名与既有契约不一致: got=%s want=%s", got, hex.EncodeToString(wantLegacy[:]))
+	hRenamedID := &analyzer.Highlights{
+		MatchID:   96001,
+		Steam32ID: 10001,
+		Clips: []analyzer.Clip{
+			{
+				ID:        "clip-9",
+				StartTick: 1000,
+				EndTick:   1600,
+				Camera:    &analyzer.CameraPlan{Mode: analyzer.ViewModeHeroChase},
+			},
+		},
+	}
+	sig1 := ClipsSignature(hNoCues)
+	if len(sig1) != 64 {
+		t.Fatalf("expected 64-char sha256 signature, got %q", sig1)
+	}
+	if sig2 := ClipsSignature(hRenamedID); sig2 != sig1 {
+		t.Fatalf("renaming clip.id must not invalidate signature: got=%s want=%s", sig2, sig1)
+	}
+	// Changing recorder_profile (e.g. fps or hud_mode) must change the signature.
+	otherProf := DefaultRecorderProfile()
+	otherProf.FPS = 30
+	if sig30 := ComputeClipsSignature(hNoCues, otherProf); sig30 == sig1 {
+		t.Fatalf("different recorder_profile fps must produce different signature")
 	}
 
-	// 2. 含 cues 时按 (at_ms, mode, slot, shoulder) 规范化排序，输出与 Python 字节一致的紧凑 JSON。
+	// 2. 含 cues 时按 (at_ms, mode, slot, shoulder) 规范化排序，顺序无关。
 	slot128 := 128
 	hWithCues := &analyzer.Highlights{
 		MatchID:   96001,
@@ -52,13 +71,29 @@ func TestClipsSignature_BackwardCompatAndCanonicalCues(t *testing.T) {
 			},
 		},
 	}
-	wantPreimage := `clip-1|1000|1600|player_view|[[2100,"hero_chase",-1,0],[4250,"directed",128,1]]`
-	wantCuesHash := sha256.Sum256([]byte(wantPreimage))
-	if got := ClipsSignature(hWithCues); got != hex.EncodeToString(wantCuesHash[:]) {
-		t.Fatalf("含 cues 签名不符: got=%s want=%s (preimage=%s)", got, hex.EncodeToString(wantCuesHash[:]), wantPreimage)
+	hWithCuesSwapped := &analyzer.Highlights{
+		MatchID:   96001,
+		Steam32ID: 10001,
+		Clips: []analyzer.Clip{
+			{
+				ID:        "clip-2",
+				StartTick: 1000,
+				EndTick:   1600,
+				Camera: &analyzer.CameraPlan{
+					Mode: analyzer.ViewModePlayerView,
+					Cues: []analyzer.CameraCue{
+						{AtSec: 2.1, Mode: analyzer.ViewModeHeroChase},
+						{AtSec: 4.25, Mode: analyzer.ViewModeDirected, SubjectSlot: &slot128, ShoulderView: true},
+					},
+				},
+			},
+		},
+	}
+	if gotA, gotB := ClipsSignature(hWithCues), ClipsSignature(hWithCuesSwapped); gotA != gotB || gotA == sig1 {
+		t.Fatalf("canonical cues signature mismatch: A=%s B=%s noCues=%s", gotA, gotB, sig1)
 	}
 
-	// 3. MatchesLocalMasterTape 严格比对 camera.cues。
+	// 3. MatchesLocalMasterTape 严格比对 camera.cues 与 recorder_profile。
 	store, err := Open(t.TempDir())
 	if err != nil {
 		t.Fatal(err)

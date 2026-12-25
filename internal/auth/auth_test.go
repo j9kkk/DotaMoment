@@ -784,51 +784,40 @@ func TestPasswordHashVerifyAndInputValidation(t *testing.T) {
 	}
 }
 
-func TestLegacyUsersTableMigration(t *testing.T) {
+func TestUsersTableCleanSchemaAndBindEmail(t *testing.T) {
 	db := openTestDB(t)
-	// Simulate pre-email users table schema
-	_, err := db.Exec(`
-CREATE TABLE users (
-	id TEXT PRIMARY KEY,
-	role TEXT NOT NULL DEFAULT 'user',
-	nickname TEXT NOT NULL DEFAULT '',
-	avatar_url TEXT NOT NULL DEFAULT '',
-	wechat_unionid TEXT NOT NULL DEFAULT '',
-	wechat_web_openid TEXT NOT NULL DEFAULT '',
-	wechat_mp_openid TEXT NOT NULL DEFAULT '',
-	steam32_id INTEGER NOT NULL DEFAULT 0,
-	referral_code TEXT NOT NULL UNIQUE,
-	referred_by TEXT NOT NULL DEFAULT '',
-	status TEXT NOT NULL DEFAULT 'active',
-	created_at INTEGER NOT NULL,
-	updated_at INTEGER NOT NULL
-);
+
+	store, err := NewStore(db, Config{Enabled: true, SessionSecret: "clean-sec"})
+	if err != nil {
+		t.Fatalf("NewStore unified migrate: %v", err)
+	}
+	// Idempotent second Migrate() call
+	if err := store.Migrate(); err != nil {
+		t.Fatalf("second Migrate() must be idempotent: %v", err)
+	}
+	_, err = db.Exec(`
 INSERT INTO users (id, role, nickname, referral_code, created_at, updated_at)
-VALUES ('u_legacy0001', 'user', '老用户', 'LEGACY01', 1700000000, 1700000000);
+VALUES ('u_clean0001', 'user', '新用户', 'CLEAN01', 1700000000, 1700000000);
 `)
 	if err != nil {
-		t.Fatalf("seed legacy table: %v", err)
+		t.Fatalf("seed user row: %v", err)
 	}
 
-	store, err := NewStore(db, Config{Enabled: true, SessionSecret: "legacy-sec"})
+	u, err := store.GetUserByID("u_clean0001")
 	if err != nil {
-		t.Fatalf("NewStore migrate legacy DB: %v", err)
-	}
-	u, err := store.GetUserByID("u_legacy0001")
-	if err != nil {
-		t.Fatalf("GetUserByID legacy: %v", err)
+		t.Fatalf("GetUserByID: %v", err)
 	}
 	if u.Email != "" || u.Phone != "" || u.HasPassword || u.WeChatBound {
-		t.Fatalf("unexpected migrated legacy user flags: %+v", u)
+		t.Fatalf("unexpected default user flags: %+v", u)
 	}
 
-	// Legacy user can now bind primary email + password
-	updated, err := store.UpdateEmail("u_legacy0001", "Legacy@Example.com", "", "NewPass123!")
+	// User can bind primary email + password
+	updated, err := store.UpdateEmail("u_clean0001", "Clean@Example.com", "", "NewPass123!")
 	if err != nil {
-		t.Fatalf("UpdateEmail on legacy user: %v", err)
+		t.Fatalf("UpdateEmail: %v", err)
 	}
-	if updated.Email != "legacy@example.com" || !updated.HasPassword {
-		t.Fatalf("unexpected updated legacy user: %+v", updated)
+	if updated.Email != "clean@example.com" || !updated.HasPassword {
+		t.Fatalf("unexpected updated user: %+v", updated)
 	}
 }
 

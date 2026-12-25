@@ -1,7 +1,6 @@
 package jobs
 
 import (
-	"database/sql"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -370,8 +369,8 @@ func TestCreateJobDedupeByTemplateTriple(t *testing.T) {
 	}
 }
 
-// claim 响应下发 template_id。
-func TestClaimIncludesTemplateID(t *testing.T) {
+// claim v2 响应下发完整 template_snapshot（含 id）。
+func TestClaimIncludesTemplateSnapshot(t *testing.T) {
 	_, ts, store := newTestServer(t)
 	if _, err := store.Create("tpljob", 9117197032, 170896543, "vertical-hype-9x16"); err != nil {
 		t.Fatal(err)
@@ -385,8 +384,12 @@ func TestClaimIncludesTemplateID(t *testing.T) {
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("领取应 200，实际 %d", resp.StatusCode)
 	}
-	if got["template_id"] != "vertical-hype-9x16" {
-		t.Fatalf("claim 应下发 template_id，实际 %v", got["template_id"])
+	tplSnap, _ := got["template_snapshot"].(map[string]any)
+	if tplSnap == nil || tplSnap["id"] != "vertical-hype-9x16" {
+		t.Fatalf("claim v2 应下发 template_snapshot.id，实际 %v", got["template_snapshot"])
+	}
+	if got["protocol_version"].(float64) != 2 {
+		t.Fatalf("claim v2 应下发 protocol_version=2，实际 %v", got["protocol_version"])
 	}
 
 	// Job JSON 也包含 template_id。
@@ -396,50 +399,28 @@ func TestClaimIncludesTemplateID(t *testing.T) {
 	}
 }
 
-// 旧库无 template_id 列：Open 自动幂等迁移，旧记录落到默认模板且可被默认模板三元组复用。
-func TestStoreMigrateLegacyDBAddsTemplateID(t *testing.T) {
+// 统一迁移器建表：Create 未指定模板时落到 DefaultTemplateID，重复打开幂等且三元组去重精确隔离不同模板。
+func TestStoreUnifiedSchemaTemplateReuse(t *testing.T) {
 	dir := t.TempDir()
-	dbPath := filepath.Join(dir, "jobs.db")
-	db, err := sql.Open("sqlite", dbPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	const legacySchema = `
-CREATE TABLE jobs (
-	id TEXT PRIMARY KEY,
-	match_id INTEGER NOT NULL,
-	steam32_id INTEGER NOT NULL,
-	status TEXT NOT NULL,
-	stage TEXT NOT NULL DEFAULT '',
-	progress INTEGER NOT NULL DEFAULT 0,
-	error TEXT NOT NULL DEFAULT '',
-	highlights TEXT NOT NULL DEFAULT '',
-	replay_path TEXT NOT NULL DEFAULT '',
-	created_at INTEGER NOT NULL,
-	updated_at INTEGER NOT NULL
-);
-INSERT INTO jobs (id, match_id, steam32_id, status, stage, progress, created_at, updated_at)
-VALUES ('legacy', 123, 456, 'done', 'rendered', 100, 1000, 1000);
-`
-	if _, err := db.Exec(legacySchema); err != nil {
-		t.Fatal(err)
-	}
-	if err := db.Close(); err != nil {
-		t.Fatal(err)
-	}
-
 	store, err := Open(dir)
 	if err != nil {
-		t.Fatalf("打开旧库应自动迁移: %v", err)
+		t.Fatalf("初始化库失败: %v", err)
 	}
 	defer store.Close()
 
-	job, err := store.Get("legacy")
+	if _, err := store.Create("tpl_def", 123, 456, ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.DB().Exec(`UPDATE jobs SET status = 'done', stage = 'rendered', progress = 100 WHERE id = 'tpl_def'`); err != nil {
+		t.Fatal(err)
+	}
+
+	job, err := store.Get("tpl_def")
 	if err != nil {
-		t.Fatalf("迁移后读取旧任务失败: %v", err)
+		t.Fatalf("读取任务失败: %v", err)
 	}
 	if job.TemplateID != DefaultTemplateID {
-		t.Fatalf("旧记录 template_id 应回填默认值 %s，实际 %q", DefaultTemplateID, job.TemplateID)
+		t.Fatalf("未传 template_id 时应落到默认值 %s，实际 %q", DefaultTemplateID, job.TemplateID)
 	}
 
 	// 幂等：再打开一次不报错。
@@ -449,13 +430,13 @@ VALUES ('legacy', 123, 456, 'done', 'rendered', 100, 1000, 1000);
 	}
 	store2.Close()
 
-	// 旧记录参与默认模板三元组复用。
+	// 默认模板三元组复用。
 	reusable, err := store.FindReusable(123, 456, DefaultTemplateID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if reusable == nil || reusable.ID != "legacy" {
-		t.Fatalf("旧记录应能被默认模板复用: %+v", reusable)
+	if reusable == nil || reusable.ID != "tpl_def" {
+		t.Fatalf("记录应能被默认模板复用: %+v", reusable)
 	}
 	other, err := store.FindReusable(123, 456, "vertical-hype-9x16")
 	if err != nil {

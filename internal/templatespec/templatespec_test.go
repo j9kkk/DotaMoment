@@ -89,8 +89,12 @@ func TestLoadShippedTemplatesAndAssets(t *testing.T) {
 		if len(sp.TemplateHash) != 64 {
 			t.Fatalf("%s invalid template_hash: %q", sp.ID, sp.TemplateHash)
 		}
-		if len(sp.RequiredFeatures) == 0 || sp.RequiredFeatures[0] != "base_v2" {
-			t.Fatalf("%s invalid required_features: %v", sp.ID, sp.RequiredFeatures)
+		wantSeg := "segmenter.standard"
+		if sp.Editing.Mode == EditingModeMontage {
+			wantSeg = "segmenter.montage"
+		}
+		if len(sp.RequiredFeatures) == 0 || sp.RequiredFeatures[0] != wantSeg {
+			t.Fatalf("%s invalid required_features: %v (want %s)", sp.ID, sp.RequiredFeatures, wantSeg)
 		}
 		for _, a := range sp.Assets {
 			ent, ok := snap.Assets.LookupByHash(a.SHA256)

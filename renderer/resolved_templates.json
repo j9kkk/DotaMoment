@@ -6,7 +6,7 @@
     {
       "spec_version": 2,
       "id": "cinema-combat-16x9",
-      "template_hash": "9db748077ae690f9b285acc3fb3ca04ed0e06996e30805b2e32a3090cf066f2a",
+      "template_hash": "a3bbeb64a296a8a369ba765138166dd8c587ac3ba289a48e41c35074946b92f4",
       "name": "电影级战斗混剪 (16:9)",
       "description": "电影级高燃战斗混剪：开场高潮闪切Hook + 自动裁掉无聊赶路 + 四段自然非线性变速（1.25x蓄力 → 1x实速切入 → 0.5x高潮慢动作特写1.30x推镜 + 闪白/RGB撕裂/微距震动/重低音冲击）+ 真实史诗电音BGM段落踩点拼接 + 技能Bloom辉光 + 2.35:1宽银幕黑边 + hblur甩镜转场。",
       "tier": "free",
@@ -147,14 +147,13 @@
         }
       ],
       "required_features": [
-        "base_v2",
-        "montage"
+        "segmenter.montage"
       ]
     },
     {
       "spec_version": 2,
       "id": "combat-rush-9x16",
-      "template_hash": "45d7aae8895cdf5d35702943f8a940bdc188d665b27d30c3da7012b0055d6233",
+      "template_hash": "d7fbdff04c8cfcd824f8065b68db80569b0aef9a781118f9c75751be74eb80dc",
       "name": "极速高能战斗剪辑 (9:16)",
       "description": "极速高能竖屏战斗剪辑：开场高潮快剪Hook + 自动剔除赶路空窗 + 四段自然变速（1.25x蓄力 → 1x切入 → 0.5x慢动作1.28x动态推镜/闪白/RGB撕裂/震动）+ 真实高能EDM段落踩点拼接 + 技能Bloom辉光 + zoomin冲击转场 + 重低音冲击音效。",
       "tier": "premium",
@@ -295,14 +294,13 @@
         }
       ],
       "required_features": [
-        "base_v2",
-        "montage"
+        "segmenter.montage"
       ]
     },
     {
       "spec_version": 2,
       "id": "phonk-montage-9x16",
-      "template_hash": "173174d2a9b060064f344ef0a74154f5e4604d170772602b03ea27be16191bf2",
+      "template_hash": "5a8e89f1b135a072456aa03231c526684da305dc7f90234abfb654fc5f8b82c1",
       "name": "Phonk 暗黑踩点 (9:16)",
       "description": "复刻 TikTok/B站 百万播放 Phonk Edit：0秒开秀 + 暗黑高饱和青红调色 + 强暗角 + 切段闪白/RGB色差/微距震动三件套 + 赛博重影斜切连杀印章 + 绯红进度条。",
       "tier": "premium",
@@ -442,14 +440,13 @@
         }
       ],
       "required_features": [
-        "base_v2",
-        "montage"
+        "segmenter.montage"
       ]
     },
     {
       "spec_version": 2,
       "id": "pro-cast-16x9",
-      "template_hash": "b06a0acb6e2d0ad5fe0cdf17e646aba62b04087fd99ab63a4e963c64789021ad",
+      "template_hash": "87b6dfacf7788ffbac5b2b9aa4a4609adf440d22781ee8d673ad67e120b3bb84",
       "name": "赛事纯享解说 (16:9)",
       "description": "赛事直播级纯享横屏集锦：自然通透调色 + 轻度 0.72x 高潮特写推镜（保留流畅操作观感）+ 无闪白无震屏 + 动态战况解说条 + 智能音频避让与响度标准化，适合 B站/YouTube 深度复盘与赛事向观看。",
       "tier": "free",
@@ -590,14 +587,13 @@
         }
       ],
       "required_features": [
-        "base_v2",
-        "montage"
+        "segmenter.montage"
       ]
     },
     {
       "spec_version": 2,
       "id": "vertical-hype-9x16",
-      "template_hash": "7a640b3b239e248ad7d62df45e3cf3d731990a9b209b900fbfc7640ffeb68582",
+      "template_hash": "9719f5b501de6a8d63c77680e9f88890b90fad893e72a33524879d98f18b7789",
       "name": "竖屏高燃风 (9:16)",
       "description": "9:16 竖屏高燃风：居中清晰前景带 + 高斯模糊背景填充 + 2.0s 片头 + 0.5s 淡入淡出转场 + 底部高光角标 + 战绩片尾。",
       "tier": "free",
@@ -721,7 +717,7 @@
       },
       "assets": [],
       "required_features": [
-        "base_v2"
+        "segmenter.standard"
       ]
     }
   ]

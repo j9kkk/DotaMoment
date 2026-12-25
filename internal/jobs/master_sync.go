@@ -2,9 +2,7 @@ package jobs
 
 import (
 	"context"
-	"crypto/sha256"
 	"database/sql"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -23,9 +21,8 @@ import (
 )
 
 const (
-	masterTimelineSchemaVersion = 1
-	defaultMasterPresignTTL     = 15 * time.Minute
-	defaultMasterTapeTTLDays    = 7
+	defaultMasterPresignTTL  = 15 * time.Minute
+	defaultMasterTapeTTLDays = 7
 )
 
 var (
@@ -33,20 +30,28 @@ var (
 	masterHashRe     = regexp.MustCompile(`^[a-f0-9]{16,64}$`)
 )
 
-// MasterTape 描述已同步至对象存储的跨节点干净母带索引记录。
+// MasterTape 描述本地或对象存储中的干净母带索引记录（统一表 master_tapes）。
 type MasterTape struct {
-	TapeKey       string
-	MatchID       int64
-	Steam32ID     int64
-	HUDMode       string
-	Size          string
-	FPS           int
-	ClipsHash     string
-	StoragePrefix string
-	ManifestJSON  string
-	TotalBytes    int64
-	CreatedAt     time.Time
-	ExpiresAt     time.Time
+	TapeKey                string
+	MatchID                int64
+	Steam32ID              int64
+	StorageBackend         string
+	NodeID                 string
+	LocalDir               string
+	HUDMode                string
+	Size                   string
+	FPS                    int
+	RecorderProfileHash    string
+	ClipsHash              string
+	StoragePrefix          string
+	ManifestJSON           string
+	HighlightsSnapshotJSON string
+	AnalysisID             string
+	AnalyzerVersion        string
+	Status                 string
+	TotalBytes             int64
+	CreatedAt              time.Time
+	ExpiresAt              time.Time
 }
 
 // MasterSyncEnabledFromEnv 读取 MASTER_SYNC_ENABLED（默认 0）。
@@ -86,12 +91,7 @@ func masterTapeKey(matchID, steam32ID int64) string {
 }
 
 func normalizeClipCameraMode(raw string) string {
-	switch strings.ToLower(strings.TrimSpace(raw)) {
-	case "player_view":
-		return "player_view"
-	default:
-		return "hero_chase"
-	}
+	return normalizeCameraCueMode(raw)
 }
 
 func normalizeCameraCueMode(raw string) string {
@@ -114,8 +114,7 @@ type canonicalCueTuple struct {
 	shoulder int
 }
 
-// canonicalCuesJSON 将 CameraCue 列表规范化为与 Python recorder.clips_signature 字节一致的紧凑 JSON 数组：
-// [[at_ms,mode,slot_or_neg1,shoulder_0_or_1],...]（按 (at_ms,mode,slot,shoulder) 升序排列）；空切片返回 ""。
+// canonicalCuesJSON 将 CameraCue 列表规范化为紧凑 JSON 元组数组，按 (at_ms, mode, slot, shoulder) 升序。
 func canonicalCuesJSON(cues []analyzer.CameraCue) string {
 	if len(cues) == 0 {
 		return ""
@@ -160,115 +159,16 @@ func canonicalCuesJSON(cues []analyzer.CameraCue) string {
 	return string(raw)
 }
 
-// ClipsSignature 计算高光片段集合的确定性 SHA-256 指纹（与 Python recorder.clips_signature 严格字节对齐）。
-// 无 cues 时保持 "%s|%d|%d|%s" 原样以保证历史母带 100% 命中；含 cues 时追加 "|" + 规范化紧凑 JSON 元组数组。
-func ClipsSignature(h *analyzer.Highlights) string {
-	if h == nil || len(h.Clips) == 0 {
-		return ""
-	}
-	var b strings.Builder
-	for i, c := range h.Clips {
-		if i > 0 {
-			b.WriteByte('\n')
-		}
-		cam := "hero_chase"
-		var cues []analyzer.CameraCue
-		if c.Camera != nil {
-			if c.Camera.Mode != "" {
-				cam = normalizeClipCameraMode(string(c.Camera.Mode))
-			}
-			cues = c.Camera.Cues
-		}
-		fmt.Fprintf(&b, "%s|%d|%d|%s", strings.TrimSpace(c.ID), c.StartTick, c.EndTick, cam)
-		if cj := canonicalCuesJSON(cues); cj != "" {
-			b.WriteByte('|')
-			b.WriteString(cj)
-		}
-	}
-	sum := sha256.Sum256([]byte(b.String()))
-	return hex.EncodeToString(sum[:])
-}
-
-type localMasterTimeline struct {
-	SchemaVersion int    `json:"schema_version"`
-	HUDMode       string `json:"hud_mode"`
-	Size          string `json:"size"`
-	FPS           int    `json:"fps"`
-	Clips         []struct {
-		ID         string               `json:"id"`
-		File       string               `json:"file"`
-		StartTick  uint32               `json:"start_tick"`
-		EndTick    uint32               `json:"end_tick"`
-		CameraMode string               `json:"camera_mode"`
-		CameraCues []analyzer.CameraCue `json:"camera_cues"`
-		Camera     *struct {
-			Mode string               `json:"mode"`
-			Cues []analyzer.CameraCue `json:"cues"`
-		} `json:"camera"`
-	} `json:"clips"`
-}
-
-// MatchesLocalMasterTape 精确校验本地 data/clips/{match_id}_{steam32_id}/timeline.json
-// 是否与 job.Highlights 的全部片段（id、start_tick、end_tick、camera_mode）及文件存在性完全一致。
+// MatchesLocalMasterTape 精确校验本地母带目录是否与 job.Highlights 的录制参数、片段 ticks、镜头计划及文件完全一致。
 func (s *Store) MatchesLocalMasterTape(job *Job) bool {
-	if s == nil || job == nil || job.NeedsRecord || job.MatchID <= 0 || job.Steam32ID <= 0 {
+	if s == nil {
 		return false
 	}
-	if job.Highlights == nil || len(job.Highlights.Clips) == 0 {
-		return false
-	}
-	dir := filepath.Join(s.ClipsDir(), masterTapeKey(job.MatchID, job.Steam32ID))
-	raw, err := os.ReadFile(filepath.Join(dir, "timeline.json"))
-	if err != nil {
-		return false
-	}
-	var tl localMasterTimeline
-	if err := json.Unmarshal(raw, &tl); err != nil {
-		return false
-	}
-	if tl.SchemaVersion != masterTimelineSchemaVersion || len(tl.Clips) != len(job.Highlights.Clips) {
-		return false
-	}
-	for i, want := range job.Highlights.Clips {
-		got := tl.Clips[i]
-		if got.ID != want.ID || got.StartTick != want.StartTick || got.EndTick != want.EndTick {
-			return false
-		}
-		wantCam := "hero_chase"
-		if want.Camera != nil && want.Camera.Mode != "" {
-			wantCam = normalizeClipCameraMode(string(want.Camera.Mode))
-		}
-		gotCamRaw := got.CameraMode
-		if gotCamRaw == "" && got.Camera != nil {
-			gotCamRaw = got.Camera.Mode
-		}
-		if normalizeClipCameraMode(gotCamRaw) != wantCam {
-			return false
-		}
-		var wantCues []analyzer.CameraCue
-		if want.Camera != nil {
-			wantCues = want.Camera.Cues
-		}
-		gotCues := got.CameraCues
-		if got.Camera != nil && len(got.Camera.Cues) > 0 {
-			gotCues = got.Camera.Cues
-		}
-		if canonicalCuesJSON(gotCues) != canonicalCuesJSON(wantCues) {
-			return false
-		}
-		name := filepath.Base(strings.TrimSpace(got.File))
-		if name == "" || !masterClipFileRe.MatchString(name) {
-			return false
-		}
-		info, serr := os.Stat(filepath.Join(dir, name))
-		if serr != nil || info.IsDir() || info.Size() <= 0 {
-			return false
-		}
-	}
-	return true
+	d := s.DefaultMasterTapeService().Resolve(job, DefaultLocalNodeID, DefaultRecorderProfile())
+	return d.Action == MasterActionReuseLocal
 }
 
-// UpsertMasterTape 写入或覆盖 master_tapes，并返回被覆盖的旧记录（如有，供外层异步清理旧 S3 文件）。
+// UpsertMasterTape 幂等写入或更新 master_tapes，并返回同 (tape_key, storage_backend, node_id) 下被替代的旧 S3 记录（如有）。
 func (s *Store) UpsertMasterTape(tape MasterTape) (*MasterTape, error) {
 	if s == nil || s.db == nil {
 		return nil, errors.New("store not initialized")
@@ -276,6 +176,33 @@ func (s *Store) UpsertMasterTape(tape MasterTape) (*MasterTape, error) {
 	if tape.TapeKey == "" {
 		tape.TapeKey = masterTapeKey(tape.MatchID, tape.Steam32ID)
 	}
+	if strings.TrimSpace(tape.StorageBackend) == "" {
+		if strings.TrimSpace(tape.StoragePrefix) != "" {
+			tape.StorageBackend = MasterBackendS3
+		} else {
+			tape.StorageBackend = MasterBackendLocal
+		}
+	}
+	if strings.TrimSpace(tape.NodeID) == "" {
+		if tape.StorageBackend == MasterBackendS3 {
+			tape.NodeID = MasterBackendS3
+		} else {
+			tape.NodeID = DefaultLocalNodeID
+		}
+	}
+	if strings.TrimSpace(tape.Status) == "" {
+		tape.Status = MasterStatusActive
+	}
+	if strings.TrimSpace(tape.RecorderProfileHash) == "" {
+		tape.RecorderProfileHash = ParseRecorderProfile(tape.HUDMode, tape.Size, tape.FPS, "").Hash()
+	}
+	if tape.CreatedAt.IsZero() {
+		tape.CreatedAt = time.Now().UTC()
+	}
+	if tape.ExpiresAt.IsZero() {
+		tape.ExpiresAt = tape.CreatedAt.Add(defaultMasterTapeTTLDays * 24 * time.Hour)
+	}
+
 	tx, err := s.db.Begin()
 	if err != nil {
 		return nil, err
@@ -283,7 +210,16 @@ func (s *Store) UpsertMasterTape(tape MasterTape) (*MasterTape, error) {
 	defer tx.Rollback()
 
 	var old *MasterTape
-	row := tx.QueryRow(`SELECT tape_key, match_id, steam32_id, hud_mode, size, fps, clips_hash, storage_prefix, manifest_json, total_bytes, created_at, expires_at FROM master_tapes WHERE tape_key = ?`, tape.TapeKey)
+	// 仅在同一联合唯一键被覆盖时查出旧记录返回，绝不误删同一对局其他共存的活跃 S3 母带版本。
+	row := tx.QueryRow(`
+		SELECT tape_key, match_id, steam32_id, storage_backend, node_id, local_dir,
+		       hud_mode, size, fps, recorder_profile_hash, clips_hash, storage_prefix,
+		       manifest_json, highlights_snapshot_json, analysis_id, analyzer_version,
+		       status, total_bytes, created_at, expires_at
+		FROM master_tapes
+		WHERE match_id = ? AND steam32_id = ? AND clips_hash = ? AND recorder_profile_hash = ? AND storage_backend = ? AND node_id = ?
+		LIMIT 1
+	`, tape.MatchID, tape.Steam32ID, tape.ClipsHash, tape.RecorderProfileHash, tape.StorageBackend, tape.NodeID)
 	if prev, serr := scanMasterTape(row); serr == nil {
 		old = prev
 	} else if !errors.Is(serr, sql.ErrNoRows) {
@@ -291,21 +227,41 @@ func (s *Store) UpsertMasterTape(tape MasterTape) (*MasterTape, error) {
 	}
 
 	_, err = tx.Exec(`
-		INSERT INTO master_tapes (tape_key, match_id, steam32_id, hud_mode, size, fps, clips_hash, storage_prefix, manifest_json, total_bytes, created_at, expires_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-		ON CONFLICT(tape_key) DO UPDATE SET
+		INSERT INTO master_tapes (
+			tape_key, match_id, steam32_id, storage_backend, node_id, local_dir,
+			hud_mode, size, fps, recorder_profile_hash, clips_hash, storage_prefix,
+			manifest_json, highlights_snapshot_json, analysis_id, analyzer_version,
+			status, total_bytes, created_at, expires_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(match_id, steam32_id, clips_hash, recorder_profile_hash, storage_backend, node_id) DO UPDATE SET
+			local_dir = excluded.local_dir,
 			hud_mode = excluded.hud_mode,
 			size = excluded.size,
 			fps = excluded.fps,
-			clips_hash = excluded.clips_hash,
 			storage_prefix = excluded.storage_prefix,
 			manifest_json = excluded.manifest_json,
+			highlights_snapshot_json = CASE
+				WHEN excluded.highlights_snapshot_json != '' THEN excluded.highlights_snapshot_json
+				ELSE master_tapes.highlights_snapshot_json
+			END,
+			analysis_id = CASE
+				WHEN excluded.analysis_id != '' THEN excluded.analysis_id
+				ELSE master_tapes.analysis_id
+			END,
+			analyzer_version = CASE
+				WHEN excluded.analyzer_version != '' THEN excluded.analyzer_version
+				ELSE master_tapes.analyzer_version
+			END,
+			status = excluded.status,
 			total_bytes = excluded.total_bytes,
 			created_at = excluded.created_at,
 			expires_at = excluded.expires_at
-	`, tape.TapeKey, tape.MatchID, tape.Steam32ID, tape.HUDMode, tape.Size, tape.FPS,
-		tape.ClipsHash, tape.StoragePrefix, tape.ManifestJSON, tape.TotalBytes,
-		tape.CreatedAt.Unix(), tape.ExpiresAt.Unix())
+	`,
+		tape.TapeKey, tape.MatchID, tape.Steam32ID, tape.StorageBackend, tape.NodeID, tape.LocalDir,
+		tape.HUDMode, tape.Size, tape.FPS, tape.RecorderProfileHash, tape.ClipsHash, tape.StoragePrefix,
+		tape.ManifestJSON, tape.HighlightsSnapshotJSON, tape.AnalysisID, tape.AnalyzerVersion,
+		tape.Status, tape.TotalBytes, tape.CreatedAt.Unix(), tape.ExpiresAt.Unix(),
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -315,16 +271,45 @@ func (s *Store) UpsertMasterTape(tape MasterTape) (*MasterTape, error) {
 	return old, nil
 }
 
-// GetMasterTape 查询未过期的远端母带索引记录。
+// GetMasterTape 查询未过期的最新 S3 远端母带索引记录。
 func (s *Store) GetMasterTape(matchID, steam32ID int64, now time.Time) (*MasterTape, error) {
+	return s.GetMasterTapeBySignature(matchID, steam32ID, "", now)
+}
+
+// GetMasterTapeBySignature 按可选 signature（clips_hash）精确查询未过期的 S3 远端母带记录；
+// signature 为空时返回最新一条活跃 S3 母带记录。
+func (s *Store) GetMasterTapeBySignature(matchID, steam32ID int64, signature string, now time.Time) (*MasterTape, error) {
 	if s == nil || s.db == nil || matchID <= 0 || steam32ID <= 0 {
 		return nil, ErrNotFound
 	}
 	if now.IsZero() {
 		now = time.Now()
 	}
-	row := s.db.QueryRow(`SELECT tape_key, match_id, steam32_id, hud_mode, size, fps, clips_hash, storage_prefix, manifest_json, total_bytes, created_at, expires_at FROM master_tapes WHERE tape_key = ? AND expires_at > ?`,
-		masterTapeKey(matchID, steam32ID), now.Unix())
+	sig := strings.TrimSpace(signature)
+	var row *sql.Row
+	if sig != "" {
+		row = s.db.QueryRow(`
+			SELECT tape_key, match_id, steam32_id, storage_backend, node_id, local_dir,
+			       hud_mode, size, fps, recorder_profile_hash, clips_hash, storage_prefix,
+			       manifest_json, highlights_snapshot_json, analysis_id, analyzer_version,
+			       status, total_bytes, created_at, expires_at
+			FROM master_tapes
+			WHERE match_id = ? AND steam32_id = ? AND clips_hash = ? AND storage_backend = ? AND status = ? AND expires_at > ?
+			ORDER BY created_at DESC, id DESC
+			LIMIT 1
+		`, matchID, steam32ID, sig, MasterBackendS3, MasterStatusActive, now.Unix())
+	} else {
+		row = s.db.QueryRow(`
+			SELECT tape_key, match_id, steam32_id, storage_backend, node_id, local_dir,
+			       hud_mode, size, fps, recorder_profile_hash, clips_hash, storage_prefix,
+			       manifest_json, highlights_snapshot_json, analysis_id, analyzer_version,
+			       status, total_bytes, created_at, expires_at
+			FROM master_tapes
+			WHERE match_id = ? AND steam32_id = ? AND storage_backend = ? AND status = ? AND expires_at > ?
+			ORDER BY created_at DESC, id DESC
+			LIMIT 1
+		`, matchID, steam32ID, MasterBackendS3, MasterStatusActive, now.Unix())
+	}
 	tape, err := scanMasterTape(row)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
@@ -346,7 +331,13 @@ func (s *Store) PruneExpiredMasterTapes(now time.Time) ([]MasterTape, error) {
 	}
 	defer tx.Rollback()
 
-	rows, err := tx.Query(`SELECT tape_key, match_id, steam32_id, hud_mode, size, fps, clips_hash, storage_prefix, manifest_json, total_bytes, created_at, expires_at FROM master_tapes WHERE expires_at <= ?`, now.Unix())
+	rows, err := tx.Query(`
+		SELECT tape_key, match_id, steam32_id, storage_backend, node_id, local_dir,
+		       hud_mode, size, fps, recorder_profile_hash, clips_hash, storage_prefix,
+		       manifest_json, highlights_snapshot_json, analysis_id, analyzer_version,
+		       status, total_bytes, created_at, expires_at
+		FROM master_tapes WHERE expires_at <= ?
+	`, now.Unix())
 	if err != nil {
 		return nil, err
 	}
@@ -383,8 +374,12 @@ func scanMasterTape(sc interface{ Scan(...any) error }) (*MasterTape, error) {
 		createdSec int64
 		expiresSec int64
 	)
-	if err := sc.Scan(&t.TapeKey, &t.MatchID, &t.Steam32ID, &t.HUDMode, &t.Size, &t.FPS,
-		&t.ClipsHash, &t.StoragePrefix, &t.ManifestJSON, &t.TotalBytes, &createdSec, &expiresSec); err != nil {
+	if err := sc.Scan(
+		&t.TapeKey, &t.MatchID, &t.Steam32ID, &t.StorageBackend, &t.NodeID, &t.LocalDir,
+		&t.HUDMode, &t.Size, &t.FPS, &t.RecorderProfileHash, &t.ClipsHash, &t.StoragePrefix,
+		&t.ManifestJSON, &t.HighlightsSnapshotJSON, &t.AnalysisID, &t.AnalyzerVersion,
+		&t.Status, &t.TotalBytes, &createdSec, &expiresSec,
+	); err != nil {
 		return nil, err
 	}
 	t.CreatedAt = time.Unix(createdSec, 0).UTC()
@@ -393,13 +388,14 @@ func scanMasterTape(sc interface{ Scan(...any) error }) (*MasterTape, error) {
 }
 
 func extractMasterFileNames(manifestJSON string) []string {
-	files := []string{"timeline.json"}
-	var tl localMasterTimeline
-	if err := json.Unmarshal([]byte(manifestJSON), &tl); err != nil {
-		return files
+	var mf localMasterManifestV2
+	manifestName := "timeline.json"
+	if err := json.Unmarshal([]byte(manifestJSON), &mf); err == nil && mf.SchemaVersion == 2 {
+		manifestName = "master.json"
 	}
-	seen := map[string]bool{"timeline.json": true}
-	for _, c := range tl.Clips {
+	files := []string{manifestName}
+	seen := map[string]bool{manifestName: true}
+	for _, c := range mf.Clips {
 		name := filepath.Base(strings.TrimSpace(c.File))
 		if masterClipFileRe.MatchString(name) && !seen[name] {
 			seen[name] = true
@@ -410,10 +406,12 @@ func extractMasterFileNames(manifestJSON string) []string {
 }
 
 func isAllowedMasterFilename(name string) bool {
-	if name == "timeline.json" {
+	switch name {
+	case "timeline.json", "master.json", "highlights.snapshot.json":
 		return true
+	default:
+		return masterClipFileRe.MatchString(name)
 	}
-	return masterClipFileRe.MatchString(name)
 }
 
 func (s *Server) masterPresigner() storage.MasterPresigner {
@@ -424,30 +422,26 @@ func (s *Server) masterPresigner() storage.MasterPresigner {
 	return p
 }
 
-// matchJobMasterTape 判断任务是否命中本地或远端母带（排除 needs_record）。
-func (s *Server) matchJobMasterTape(job *Job) (localHit bool, remoteTape *MasterTape) {
-	if s == nil || s.Store == nil || job == nil || job.NeedsRecord {
-		return false, nil
+// MasterTapes 返回绑定到 Server 的统一 MasterTapeService（支持 local + S3）。
+func (s *Server) MasterTapes() *MasterTapeService {
+	if s == nil {
+		return nil
 	}
-	analyzer.NormalizeHighlightsCameras(job.Highlights)
-	if s.Store.MatchesLocalMasterTape(job) {
-		return true, nil
+	nodeID := strings.TrimSpace(s.LocalNodeID)
+	if nodeID == "" {
+		nodeID = DefaultLocalNodeID
 	}
-	if s.masterPresigner() == nil {
-		return false, nil
+	return NewMasterTapeService(s.Store, func() bool {
+		return s.masterPresigner() != nil
+	}, nodeID)
+}
+
+// HasMasterTape 使用统一 MasterTapeService.Probe 粗查本地或远端母带可用性（供计费报价/ETA/预览共享）。
+func (s *Server) HasMasterTape(matchID, steam32ID int64) bool {
+	if s == nil || s.Store == nil {
+		return false
 	}
-	sig := ClipsSignature(job.Highlights)
-	if sig == "" {
-		return false, nil
-	}
-	tape, err := s.Store.GetMasterTape(job.MatchID, job.Steam32ID, time.Now())
-	if err != nil || tape == nil {
-		return false, nil
-	}
-	if tape.ClipsHash != sig {
-		return false, nil
-	}
-	return false, tape
+	return s.MasterTapes().Probe(matchID, steam32ID).Available
 }
 
 // handleReleaseJob 处理 POST /api/worker/jobs/{id}/release，无损释放 compose_only 无法处理的任务回队列。
@@ -546,7 +540,7 @@ func (s *Server) handleMasterPresignUpload(w http.ResponseWriter, r *http.Reques
 		}
 		ct := strings.TrimSpace(f.ContentType)
 		if ct == "" {
-			if name == "timeline.json" {
+			if strings.HasSuffix(name, ".json") {
 				ct = "application/json"
 			} else {
 				ct = "video/mp4"
@@ -582,66 +576,114 @@ func (s *Server) handleMasterCommit(w http.ResponseWriter, r *http.Request) {
 	workerID := WorkerIDFromRequest(r)
 	s.touchWorkerWithCapability(workerID, WorkerCapabilityFromRequest(r))
 
-	if s.masterPresigner() == nil {
-		writeJSON(w, http.StatusOK, map[string]any{"ok": false, "enabled": false})
-		return
-	}
-
 	var req struct {
-		MatchID       int64           `json:"match_id"`
-		Steam32ID     int64           `json:"steam32_id"`
-		HUDMode       string          `json:"hud_mode"`
-		Size          string          `json:"size"`
-		FPS           int             `json:"fps"`
-		ClipsHash     string          `json:"clips_hash"`
-		StoragePrefix string          `json:"storage_prefix"`
-		Manifest      json.RawMessage `json:"manifest"`
-		TotalBytes    int64           `json:"total_bytes"`
+		MatchID            int64            `json:"match_id"`
+		Steam32ID          int64            `json:"steam32_id"`
+		StorageBackend     string           `json:"storage_backend"`
+		NodeID             string           `json:"node_id"`
+		LocalDir           string           `json:"local_dir"`
+		HUDMode            string           `json:"hud_mode"`
+		Size               string           `json:"size"`
+		FPS                int              `json:"fps"`
+		RecorderProfile    *RecorderProfile `json:"recorder_profile"`
+		ClipsHash          string           `json:"clips_hash"`
+		Signature          string           `json:"signature"`
+		StoragePrefix      string           `json:"storage_prefix"`
+		Manifest           json.RawMessage  `json:"manifest"`
+		HighlightsSnapshot json.RawMessage  `json:"highlights_snapshot"`
+		AnalysisID         string           `json:"analysis_id"`
+		AnalyzerVersion    string           `json:"analyzer_version"`
+		TotalBytes         int64            `json:"total_bytes"`
 	}
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 256<<10)).Decode(&req); err != nil {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 512<<10)).Decode(&req); err != nil {
 		writeErr(w, http.StatusBadRequest, "请求体 JSON 无效")
 		return
 	}
-	expectedPrefix := fmt.Sprintf("masters/%d_%d/%s/", req.MatchID, req.Steam32ID, req.ClipsHash)
-	if req.MatchID <= 0 || req.Steam32ID <= 0 || !masterHashRe.MatchString(req.ClipsHash) || req.StoragePrefix != expectedPrefix || len(req.Manifest) == 0 {
+
+	backend := strings.ToLower(strings.TrimSpace(req.StorageBackend))
+	if backend == "" {
+		if strings.TrimSpace(req.StoragePrefix) != "" {
+			backend = MasterBackendS3
+		} else if s.masterPresigner() == nil {
+			// Backward-compat: when legacy S3-only caller posts without storage_backend while S3 is off, return enabled:false.
+			if strings.TrimSpace(req.NodeID) == "" && strings.TrimSpace(req.LocalDir) == "" {
+				writeJSON(w, http.StatusOK, map[string]any{"ok": false, "enabled": false})
+				return
+			}
+			backend = MasterBackendLocal
+		} else {
+			backend = MasterBackendS3
+		}
+	}
+	if backend == MasterBackendS3 && s.masterPresigner() == nil {
+		writeJSON(w, http.StatusOK, map[string]any{"ok": false, "enabled": false})
+		return
+	}
+	if backend != MasterBackendLocal && backend != MasterBackendS3 {
+		writeErr(w, http.StatusBadRequest, "不支持的 storage_backend")
+		return
+	}
+
+	sig := strings.TrimSpace(req.Signature)
+	if sig == "" {
+		sig = strings.TrimSpace(req.ClipsHash)
+	}
+	if req.MatchID <= 0 || req.Steam32ID <= 0 || !masterHashRe.MatchString(sig) || len(req.Manifest) == 0 {
 		writeErr(w, http.StatusBadRequest, "母带登记参数无效")
 		return
+	}
+	if backend == MasterBackendS3 {
+		expectedPrefix := fmt.Sprintf("masters/%d_%d/%s/", req.MatchID, req.Steam32ID, sig)
+		if req.StoragePrefix != expectedPrefix {
+			writeErr(w, http.StatusBadRequest, "母带登记参数无效")
+			return
+		}
+	}
+
+	var prof RecorderProfile
+	if req.RecorderProfile != nil {
+		prof = req.RecorderProfile.Normalize()
+	} else {
+		prof = ParseRecorderProfile(req.HUDMode, req.Size, req.FPS, "")
 	}
 
 	ttlDays := s.ClipsTTLDays
 	if ttlDays <= 0 {
 		ttlDays = defaultMasterTapeTTLDays
 	}
-	now := time.Now().UTC()
-	tape := MasterTape{
-		TapeKey:       masterTapeKey(req.MatchID, req.Steam32ID),
-		MatchID:       req.MatchID,
-		Steam32ID:     req.Steam32ID,
-		HUDMode:       strings.TrimSpace(req.HUDMode),
-		Size:          strings.TrimSpace(req.Size),
-		FPS:           req.FPS,
-		ClipsHash:     req.ClipsHash,
-		StoragePrefix: req.StoragePrefix,
-		ManifestJSON:  string(req.Manifest),
-		TotalBytes:    req.TotalBytes,
-		CreatedAt:     now,
-		ExpiresAt:     now.Add(time.Duration(ttlDays) * 24 * time.Hour),
-	}
-	old, err := s.Store.UpsertMasterTape(tape)
+	tape, old, err := s.MasterTapes().Commit(MasterCommitInput{
+		MatchID:                req.MatchID,
+		Steam32ID:              req.Steam32ID,
+		StorageBackend:         backend,
+		NodeID:                 req.NodeID,
+		LocalDir:               req.LocalDir,
+		RecorderProfile:        prof,
+		ClipsHash:              sig,
+		StoragePrefix:          req.StoragePrefix,
+		ManifestJSON:           string(req.Manifest),
+		HighlightsSnapshotJSON: string(req.HighlightsSnapshot),
+		AnalysisID:             req.AnalysisID,
+		AnalyzerVersion:        req.AnalyzerVersion,
+		TotalBytes:             req.TotalBytes,
+		TTLDays:                ttlDays,
+	})
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, "保存母带索引失败: "+err.Error())
 		return
 	}
-	if old != nil && old.StoragePrefix != "" && old.StoragePrefix != tape.StoragePrefix {
+	if backend == MasterBackendS3 && old != nil && old.StoragePrefix != "" && old.StoragePrefix != tape.StoragePrefix {
 		s.deleteMasterTapeS3Objects(*old)
 	}
 	if s.Metrics != nil {
 		s.Metrics.IncMasterTapeEvent("sync_ok")
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"ok":         true,
-		"tape_key":   tape.TapeKey,
-		"expires_at": tape.ExpiresAt.Format(time.RFC3339),
+		"ok":                    true,
+		"tape_key":              tape.TapeKey,
+		"storage_backend":       tape.StorageBackend,
+		"node_id":               tape.NodeID,
+		"recorder_profile_hash": tape.RecorderProfileHash,
+		"expires_at":            tape.ExpiresAt.Format(time.RFC3339),
 	})
 }
 
@@ -660,7 +702,11 @@ func (s *Server) handleMasterPresignDownload(w http.ResponseWriter, r *http.Requ
 		writeErr(w, http.StatusBadRequest, "match_id 或 steam32_id 无效")
 		return
 	}
-	tape, err := s.Store.GetMasterTape(matchID, steam32ID, time.Now())
+	sig := strings.TrimSpace(r.URL.Query().Get("signature"))
+	if sig == "" {
+		sig = strings.TrimSpace(r.URL.Query().Get("clips_hash"))
+	}
+	tape, err := s.Store.GetMasterTapeBySignature(matchID, steam32ID, sig, time.Now())
 	if errors.Is(err, ErrNotFound) {
 		writeJSON(w, http.StatusOK, map[string]any{"available": false})
 		return
@@ -695,14 +741,16 @@ func (s *Server) handleMasterPresignDownload(w http.ResponseWriter, r *http.Requ
 		s.Metrics.IncMasterTapeEvent("remote_hit")
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"available":      true,
-		"clips_hash":     tape.ClipsHash,
-		"hud_mode":       tape.HUDMode,
-		"size":           tape.Size,
-		"fps":            tape.FPS,
-		"storage_prefix": tape.StoragePrefix,
-		"manifest":       json.RawMessage(tape.ManifestJSON),
-		"files":          files,
+		"available":             true,
+		"clips_hash":            tape.ClipsHash,
+		"signature":             tape.ClipsHash,
+		"recorder_profile_hash": tape.RecorderProfileHash,
+		"hud_mode":              tape.HUDMode,
+		"size":                  tape.Size,
+		"fps":                   tape.FPS,
+		"storage_prefix":        tape.StoragePrefix,
+		"manifest":              json.RawMessage(tape.ManifestJSON),
+		"files":                 files,
 	})
 }
 

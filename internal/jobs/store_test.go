@@ -384,59 +384,44 @@ func TestStoreDelete(t *testing.T) {
 	}
 }
 
-// 旧版 jobs.db（无 template_id/priority/options_json 列）打开时必须无损自动迁移。
-func TestStoreLegacyDBMigration(t *testing.T) {
+// 统一迁移器建表后，默认字段、重复打开幂等性与选项复用行为完整成立。
+func TestStoreCleanSchemaDefaultsAndReuse(t *testing.T) {
 	dir := t.TempDir()
-	dbPath := filepath.Join(dir, "jobs.db")
-	db, err := sql.Open("sqlite", dbPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	legacySchema := `
-CREATE TABLE jobs (
-	id TEXT PRIMARY KEY,
-	match_id INTEGER NOT NULL,
-	steam32_id INTEGER NOT NULL,
-	status TEXT NOT NULL,
-	stage TEXT NOT NULL DEFAULT '',
-	progress INTEGER NOT NULL DEFAULT 0,
-	error TEXT NOT NULL DEFAULT '',
-	highlights TEXT NOT NULL DEFAULT '',
-	replay_path TEXT NOT NULL DEFAULT '',
-	created_at INTEGER NOT NULL,
-	updated_at INTEGER NOT NULL
-);
-INSERT INTO jobs (id, match_id, steam32_id, status, stage, progress, created_at, updated_at)
-VALUES ('legacy1', 8888, 12345, 'done', 'rendered', 100, 1700000000, 1700000100);
-`
-	if _, err := db.Exec(legacySchema); err != nil {
-		db.Close()
-		t.Fatalf("造旧表失败: %v", err)
-	}
-	db.Close()
-
 	s, err := Open(dir)
 	if err != nil {
-		t.Fatalf("迁移旧库失败: %v", err)
+		t.Fatalf("初始化库失败: %v", err)
+	}
+	if _, err := s.Create("clean_reuse", 8888, 12345, DefaultTemplateID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.DB().Exec(`UPDATE jobs SET status = 'done', stage = 'rendered', progress = 100 WHERE id = 'clean_reuse'`); err != nil {
+		t.Fatal(err)
+	}
+	s.Close()
+
+	// 重复打开幂等
+	s, err = Open(dir)
+	if err != nil {
+		t.Fatalf("重复打开库失败: %v", err)
 	}
 	defer s.Close()
 
-	old, err := s.Get("legacy1")
+	got, err := s.Get("clean_reuse")
 	if err != nil {
-		t.Fatalf("迁移后读取旧任务失败: %v", err)
+		t.Fatalf("读取任务失败: %v", err)
 	}
-	if old.TemplateID != DefaultTemplateID || old.Priority != 0 || old.RenderOptions == nil || old.RenderOptions.Quality != QualitySocial {
-		t.Fatalf("旧任务默认值不符: %+v opt=%+v", old, old.RenderOptions)
+	if got.TemplateID != DefaultTemplateID || got.Priority != 0 || got.RenderOptions == nil || got.RenderOptions.Quality != QualitySocial {
+		t.Fatalf("任务默认值不符: %+v opt=%+v", got, got.RenderOptions)
 	}
 
-	// 旧记录应可与默认渲染选项命中复用，而不被不同选项误命中。
+	// 默认渲染选项命中复用，不同选项不误命中。
 	reused, err := s.FindReusableWithOptions(8888, 12345, DefaultTemplateID, &RenderOptions{Quality: QualitySocial})
-	if err != nil || reused == nil || reused.ID != "legacy1" {
-		t.Fatalf("旧记录应命中默认选项复用: %+v err=%v", reused, err)
+	if err != nil || reused == nil || reused.ID != "clean_reuse" {
+		t.Fatalf("记录应命中默认选项复用: %+v err=%v", reused, err)
 	}
 	notReused, err := s.FindReusableWithOptions(8888, 12345, DefaultTemplateID, &RenderOptions{Quality: QualityHigh})
 	if err != nil || notReused != nil {
-		t.Fatalf("不同画质不应误命中旧记录: %+v err=%v", notReused, err)
+		t.Fatalf("不同画质不应误命中记录: %+v err=%v", notReused, err)
 	}
 }
 
@@ -597,36 +582,11 @@ func TestStoreActiveResources(t *testing.T) {
 }
 
 func TestStorePhase1MigrationStrictWorkerAndStats(t *testing.T) {
-	// 1) 验证旧表 5 列增量迁移幂等
+	// 1) 验证统一迁移器建表与重复打开幂等
 	dir := t.TempDir()
-	dbPath := filepath.Join(dir, "jobs.db")
-	db, err := sql.Open("sqlite", dbPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	legacy := `
-CREATE TABLE jobs (
-	id TEXT PRIMARY KEY,
-	match_id INTEGER NOT NULL,
-	steam32_id INTEGER NOT NULL,
-	status TEXT NOT NULL,
-	stage TEXT NOT NULL DEFAULT '',
-	progress INTEGER NOT NULL DEFAULT 0,
-	error TEXT NOT NULL DEFAULT '',
-	highlights TEXT NOT NULL DEFAULT '',
-	replay_path TEXT NOT NULL DEFAULT '',
-	created_at INTEGER NOT NULL,
-	updated_at INTEGER NOT NULL
-);`
-	if _, err := db.Exec(legacy); err != nil {
-		db.Close()
-		t.Fatal(err)
-	}
-	db.Close()
-
 	s, err := Open(dir)
 	if err != nil {
-		t.Fatalf("首次迁移失败: %v", err)
+		t.Fatalf("首次初始化失败: %v", err)
 	}
 	s.Close()
 	// 第二次打开验证幂等
@@ -636,10 +596,10 @@ CREATE TABLE jobs (
 	}
 	defer s.Close()
 
-	for _, col := range []string{"retry_count", "worker_id", "client_ip", "video_key", "poster_key"} {
-		ok, err := s.hasColumn("jobs", col)
+	for _, col := range []string{"retry_count", "worker_id", "client_ip", "video_key", "poster_key", "analysis_id", "analyzer_version", "reuse_quoted"} {
+		ok, err := testTableHasColumn(s.DB(), "jobs", col)
 		if err != nil || !ok {
-			t.Fatalf("迁移后缺少列 jobs.%s (ok=%v err=%v)", col, ok, err)
+			t.Fatalf("缺少列 jobs.%s (ok=%v err=%v)", col, ok, err)
 		}
 	}
 
@@ -740,66 +700,64 @@ CREATE TABLE jobs (
 	}
 }
 
-func TestStorePhase2MigrationAndDB(t *testing.T) {
+func testTableHasColumn(db *sql.DB, table, column string) (bool, error) {
+	rows, err := db.Query(`PRAGMA table_info(` + table + `)`)
+	if err != nil {
+		return false, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var (
+			cid       int
+			name      string
+			ctype     string
+			notNull   int
+			dfltValue sql.NullString
+			pk        int
+		)
+		if err := rows.Scan(&cid, &name, &ctype, &notNull, &dfltValue, &pk); err != nil {
+			return false, err
+		}
+		if name == column {
+			return true, nil
+		}
+	}
+	return false, rows.Err()
+}
+
+func TestStoreUnifiedSchemaAndDB(t *testing.T) {
 	dir := t.TempDir()
-	dbPath := filepath.Join(dir, "jobs.db")
-
-	// 构造不含 Phase 2 4 列的旧库，验证幂等增量迁移与索引创建。
-	legacyDB, err := sql.Open("sqlite", dbPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, err = legacyDB.Exec(`CREATE TABLE jobs (
-		id TEXT PRIMARY KEY,
-		match_id INTEGER NOT NULL,
-		steam32_id INTEGER NOT NULL,
-		status TEXT NOT NULL,
-		stage TEXT NOT NULL DEFAULT '',
-		progress INTEGER NOT NULL DEFAULT 0,
-		error TEXT NOT NULL DEFAULT '',
-		highlights TEXT NOT NULL DEFAULT '',
-		replay_path TEXT NOT NULL DEFAULT '',
-		created_at INTEGER NOT NULL,
-		updated_at INTEGER NOT NULL
-	)`)
-	if err != nil {
-		legacyDB.Close()
-		t.Fatal(err)
-	}
-	_, err = legacyDB.Exec(`INSERT INTO jobs (id, match_id, steam32_id, status, created_at, updated_at) VALUES ('old1', 100, 200, 'done', 1000, 1000)`)
-	legacyDB.Close()
-	if err != nil {
-		t.Fatal(err)
-	}
-
 	s, err := Open(dir)
 	if err != nil {
-		t.Fatalf("迁移旧库失败: %v", err)
+		t.Fatalf("初始化数据库失败: %v", err)
 	}
 	defer s.Close()
 
 	if s.DB() == nil {
 		t.Fatal("DB() 不应为 nil")
 	}
-	for _, col := range []string{"user_id", "cost_credits", "billing_state", "share_token"} {
-		has, err := s.hasColumn("jobs", col)
+	for _, col := range []string{"user_id", "cost_credits", "billing_state", "share_token", "analysis_id", "analyzer_version", "template_hash", "reuse_quoted", "lease_token", "lease_expires_at"} {
+		has, err := testTableHasColumn(s.DB(), "jobs", col)
 		if err != nil || !has {
-			t.Fatalf("缺少 Phase 2 迁移列 jobs.%s: has=%v err=%v", col, has, err)
+			t.Fatalf("缺少统一 Schema 列 jobs.%s: has=%v err=%v", col, has, err)
 		}
 	}
-	for _, idx := range []string{"idx_jobs_user_created", "idx_jobs_share_token", "idx_jobs_billing_frozen"} {
+	for _, idx := range []string{"idx_jobs_user_created", "idx_jobs_share_token", "idx_jobs_billing_frozen", "idx_jobs_analysis_id"} {
 		var name string
 		if err := s.DB().QueryRow(`SELECT name FROM sqlite_master WHERE type='index' AND name=?`, idx).Scan(&name); err != nil {
 			t.Fatalf("缺少索引 %s: %v", idx, err)
 		}
 	}
 
-	oldJob, err := s.Get("old1")
-	if err != nil {
-		t.Fatalf("读取旧库记录失败: %v", err)
+	if _, err := s.DB().Exec(`INSERT INTO jobs (id, match_id, steam32_id, status, created_at, updated_at) VALUES ('clean1', 100, 200, 'done', 1000, 1000)`); err != nil {
+		t.Fatal(err)
 	}
-	if oldJob.UserID != "" || oldJob.CostCredits != 0 || oldJob.BillingState != BillingStateNone || oldJob.ShareToken != "" {
-		t.Fatalf("旧库默认值不符: %+v", oldJob)
+	gotJob, err := s.Get("clean1")
+	if err != nil {
+		t.Fatalf("读取记录失败: %v", err)
+	}
+	if gotJob.TemplateID != "" || gotJob.UserID != "" || gotJob.CostCredits != 0 || gotJob.BillingState != BillingStateNone || gotJob.ShareToken != "" {
+		t.Fatalf("默认值不符: %+v", gotJob)
 	}
 }
 

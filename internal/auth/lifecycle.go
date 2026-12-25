@@ -13,6 +13,8 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"github.com/j9kkk/dotamoment/internal/db/migrate"
 )
 
 const (
@@ -61,34 +63,12 @@ type AuditLogEntry struct {
 	CreatedAt    time.Time `json:"created_at"`
 }
 
-// MigrateLifecycle 幂等创建 auth_audit_logs 审计日志表及索引。
+// MigrateLifecycle 委托统一数据库迁移器初始化 auth_audit_logs 表及索引。
 func (s *Store) MigrateLifecycle() error {
 	if s == nil || s.db == nil {
 		return errors.New("auth: store db is nil")
 	}
-	const ddl = `
-CREATE TABLE IF NOT EXISTS auth_audit_logs (
-	id INTEGER PRIMARY KEY AUTOINCREMENT,
-	actor_id TEXT NOT NULL DEFAULT '',
-	target_user_id TEXT NOT NULL DEFAULT '',
-	action TEXT NOT NULL,
-	result TEXT NOT NULL DEFAULT '',
-	client_ip TEXT NOT NULL DEFAULT '',
-	user_agent TEXT NOT NULL DEFAULT '',
-	detail TEXT NOT NULL DEFAULT '',
-	created_at INTEGER NOT NULL
-);
-CREATE INDEX IF NOT EXISTS idx_auth_audit_created
-	ON auth_audit_logs(created_at DESC);
-CREATE INDEX IF NOT EXISTS idx_auth_audit_target
-	ON auth_audit_logs(target_user_id, created_at DESC);
-CREATE INDEX IF NOT EXISTS idx_auth_audit_action
-	ON auth_audit_logs(action, created_at DESC);
-`
-	if _, err := s.db.Exec(ddl); err != nil {
-		return fmt.Errorf("auth migrate lifecycle: %w", err)
-	}
-	return nil
+	return migrate.Apply(s.db)
 }
 
 // PruneGuestDailyUsage 清理早于 keepDays 个北京日（UTC+8，默认 7 天）的访客配额历史记录。

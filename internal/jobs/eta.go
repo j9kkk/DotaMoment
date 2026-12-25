@@ -78,7 +78,8 @@ const (
 
 // ETACalculator 基于历史滑动中位数 + 多 Worker 最小堆模拟，计算实时排队位置与等待时间预估。
 type ETACalculator struct {
-	store *Store
+	store          *Store
+	masterTapeProb func(matchID, steam32ID int64) bool
 
 	mu               sync.Mutex
 	baseline         etaBaselines
@@ -91,6 +92,32 @@ type ETACalculator struct {
 // NewETACalculator 构造队列 ETA 计算器。
 func NewETACalculator(store *Store) *ETACalculator {
 	return &ETACalculator{store: store}
+}
+
+// SetMasterTapeProbe 注入统一的母带可用性探针（覆盖 local + S3）；未设置时回退 store.HasMasterTape。
+func (e *ETACalculator) SetMasterTapeProbe(fn func(matchID, steam32ID int64) bool) {
+	if e == nil {
+		return
+	}
+	e.mu.Lock()
+	e.masterTapeProb = fn
+	e.mu.Unlock()
+}
+
+func (e *ETACalculator) hasMasterTape(matchID, steam32ID int64) bool {
+	if e == nil {
+		return false
+	}
+	e.mu.Lock()
+	probe := e.masterTapeProb
+	e.mu.Unlock()
+	if probe != nil {
+		return probe(matchID, steam32ID)
+	}
+	if e.store != nil {
+		return e.store.HasMasterTape(matchID, steam32ID)
+	}
+	return false
 }
 
 // SetTemplatesDir 绑定声明式模板目录，供 ETACalculator 基于 template.yaml 的 editing.mode 判定混剪模板。
@@ -516,7 +543,7 @@ func (e *ETACalculator) PopulateJobs(list []*Job, workers *WorkerRegistry, offli
 		if v, ok := diskMaster[k]; ok {
 			return v
 		}
-		v := e.store.HasMasterTape(m, s32)
+		v := e.hasMasterTape(m, s32)
 		diskMaster[k] = v
 		return v
 	}
@@ -708,7 +735,7 @@ func (e *ETACalculator) EstimateBeforeSubmit(
 		}
 		sched := newDualPoolScheduler(
 			gpuSlots, composeSlots, rendering,
-			func(r ActiveQueueJob) bool { return r.MasterReused || e.store.HasMasterTape(r.MatchID, r.Steam32ID) },
+			func(r ActiveQueueJob) bool { return r.MasterReused || e.hasMasterTape(r.MatchID, r.Steam32ID) },
 			func(r ActiveQueueJob, reused bool) int { return e.remainingRenderSec(r, reused, b, nowUnix) },
 		)
 
@@ -719,7 +746,7 @@ func (e *ETACalculator) EstimateBeforeSubmit(
 			}
 			ahead++
 			mk := matchKey{wj.MatchID, wj.Steam32ID}
-			reused := e.store.HasMasterTape(wj.MatchID, wj.Steam32ID) || willHaveMaster[mk]
+			reused := e.hasMasterTape(wj.MatchID, wj.Steam32ID) || willHaveMaster[mk]
 			willHaveMaster[mk] = true
 			estDur := e.estimateRenderSec(wj.TemplateID, reused, wj.ClipTotalSec, b)
 			sched.schedule(reused, 0, estDur)

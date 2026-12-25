@@ -249,6 +249,9 @@ func (c *Cleaner) RunOnce(ctx context.Context) (CleanupReport, error) {
 	if _, perr := c.store.PruneExpiredPreviews(now); perr != nil {
 		log.Printf("清理过期预览缓存失败: %v", perr)
 	}
+	if _, perr := c.store.PruneExpiredAnalyses(now); perr != nil {
+		log.Printf("清理过期分析快照失败: %v", perr)
+	}
 	return rep, nil
 }
 
@@ -312,7 +315,7 @@ func (c *Cleaner) cleanClipsTTL(ctx context.Context, active *ActiveResources, cu
 		if err != nil || !modTime.Before(cutoff) {
 			continue
 		}
-		if err := removePath(full, entry.IsDir()); err != nil {
+		if err := c.store.EvictLocalMasterDir(name, entry.IsDir(), "ttl"); err != nil {
 			log.Printf("清理过期母带 %s 失败: %v", full, err)
 			continue
 		}
@@ -468,7 +471,7 @@ func (c *Cleaner) cleanLowDiskLRU(ctx context.Context, active *ActiveResources, 
 				lruFreed += freed
 			}
 		} else {
-			if err := removePath(cand.path, cand.isDir); err != nil {
+			if err := c.store.EvictLocalMasterDir(filepath.Base(cand.path), cand.isDir, "lru"); err != nil {
 				log.Printf("低磁盘 LRU 清理母带 %s 失败: %v", cand.path, err)
 				continue
 			}

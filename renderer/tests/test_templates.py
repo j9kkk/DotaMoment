@@ -43,7 +43,8 @@ class ShippedTemplateSnapshotTests(unittest.TestCase):
         for tpl in loaded.values():
             self.assertEqual(tpl.spec_version, 2)
             self.assertEqual(len(tpl.template_hash), 64)
-            self.assertIn("base_v2", tpl.required_features)
+            expected_seg = "segmenter.montage" if tpl.editing.mode == "montage" else "segmenter.standard"
+            self.assertIn(expected_seg, tpl.required_features)
 
     def test_editing_mode_and_preset_contracts(self):
         editing_fields = {f.name for f in dataclasses.fields(templates.Editing)}

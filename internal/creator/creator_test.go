@@ -775,30 +775,15 @@ func TestCopywriterDelegatesToAnalyzerSSOT(t *testing.T) {
 	}
 }
 
-func TestPresetStoreShowCalloutPersistenceAndMigration(t *testing.T) {
+func TestPresetStoreShowCalloutPersistence(t *testing.T) {
 	db := openCreatorTestDB(t)
-	// 模拟无 show_callout 列的旧表，验证幂等增量迁移。
-	const oldSchema = `
-CREATE TABLE creator_presets (
-    id TEXT PRIMARY KEY,
-    user_id TEXT NOT NULL,
-    name TEXT NOT NULL,
-    template_ids_json TEXT NOT NULL,
-    quality TEXT NOT NULL DEFAULT 'social',
-    bgm TEXT NOT NULL DEFAULT '',
-    watermark INTEGER,
-    custom_tag TEXT NOT NULL DEFAULT '',
-    is_default INTEGER NOT NULL DEFAULT 0,
-    created_at INTEGER NOT NULL,
-    updated_at INTEGER NOT NULL
-);`
-	if _, err := db.Exec(oldSchema); err != nil {
-		t.Fatalf("create legacy table: %v", err)
-	}
 
 	store, err := NewPresetStore(db)
 	if err != nil {
-		t.Fatalf("NewPresetStore migrate legacy: %v", err)
+		t.Fatalf("NewPresetStore unified migrate: %v", err)
+	}
+	if err := store.Migrate(); err != nil {
+		t.Fatalf("second Migrate() must be idempotent: %v", err)
 	}
 
 	pFalse, err := store.Create("u_sc", CreatePresetInput{

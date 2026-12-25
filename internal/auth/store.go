@@ -10,6 +10,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/j9kkk/dotamoment/internal/db/migrate"
 )
 
 const (
@@ -327,123 +329,12 @@ func (s *Store) SetClock(fn func() time.Time) {
 	s.now = fn
 }
 
-// Migrate 执行 users / sessions / guest_daily_usage 幂等建表、增量加列与建索引。
+// Migrate 委托统一数据库迁移器执行建表与索引初始化。
 func (s *Store) Migrate() error {
-	const ddl = `
-CREATE TABLE IF NOT EXISTS users (
-	id TEXT PRIMARY KEY,
-	email TEXT NOT NULL DEFAULT '',
-	email_verified INTEGER NOT NULL DEFAULT 0,
-	password_hash TEXT NOT NULL DEFAULT '',
-	phone TEXT NOT NULL DEFAULT '',
-	role TEXT NOT NULL DEFAULT 'user',
-	nickname TEXT NOT NULL DEFAULT '',
-	avatar_url TEXT NOT NULL DEFAULT '',
-	wechat_unionid TEXT NOT NULL DEFAULT '',
-	wechat_web_openid TEXT NOT NULL DEFAULT '',
-	wechat_mp_openid TEXT NOT NULL DEFAULT '',
-	steam32_id INTEGER NOT NULL DEFAULT 0,
-	referral_code TEXT NOT NULL UNIQUE,
-	referred_by TEXT NOT NULL DEFAULT '',
-	status TEXT NOT NULL DEFAULT 'active',
-	created_at INTEGER NOT NULL,
-	updated_at INTEGER NOT NULL
-);
-CREATE UNIQUE INDEX IF NOT EXISTS idx_users_unionid
-	ON users(wechat_unionid) WHERE wechat_unionid != '';
-CREATE UNIQUE INDEX IF NOT EXISTS idx_users_web_openid
-	ON users(wechat_web_openid) WHERE wechat_web_openid != '';
-CREATE UNIQUE INDEX IF NOT EXISTS idx_users_mp_openid
-	ON users(wechat_mp_openid) WHERE wechat_mp_openid != '';
-CREATE INDEX IF NOT EXISTS idx_users_steam32
-	ON users(steam32_id) WHERE steam32_id > 0;
-
-CREATE TABLE IF NOT EXISTS sessions (
-	token_hash TEXT PRIMARY KEY,
-	user_id TEXT NOT NULL,
-	client_type TEXT NOT NULL DEFAULT 'web',
-	user_agent TEXT NOT NULL DEFAULT '',
-	client_ip TEXT NOT NULL DEFAULT '',
-	expires_at INTEGER NOT NULL,
-	created_at INTEGER NOT NULL,
-	last_seen_at INTEGER NOT NULL
-);
-CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id);
-CREATE INDEX IF NOT EXISTS idx_sessions_exp ON sessions(expires_at);
-
-CREATE TABLE IF NOT EXISTS guest_daily_usage (
-	guest_key TEXT NOT NULL,
-	day TEXT NOT NULL,
-	used_count INTEGER NOT NULL DEFAULT 0,
-	updated_at INTEGER NOT NULL,
-	PRIMARY KEY (guest_key, day)
-);
-CREATE INDEX IF NOT EXISTS idx_guest_daily_day ON guest_daily_usage(day);
-`
-	if _, err := s.db.Exec(ddl); err != nil {
-		return fmt.Errorf("auth migrate: %w", err)
+	if s == nil || s.db == nil {
+		return errors.New("auth: store db is nil")
 	}
-
-	// 兼容旧版 jobs.db：幂等补齐邮箱、密码哈希、手机号列。
-	addCols := []struct {
-		name string
-		spec string
-	}{
-		{name: "email", spec: "TEXT NOT NULL DEFAULT ''"},
-		{name: "email_verified", spec: "INTEGER NOT NULL DEFAULT 0"},
-		{name: "password_hash", spec: "TEXT NOT NULL DEFAULT ''"},
-		{name: "phone", spec: "TEXT NOT NULL DEFAULT ''"},
-	}
-	for _, col := range addCols {
-		exists, err := s.hasColumn("users", col.name)
-		if err != nil {
-			return fmt.Errorf("auth migrate check column %s: %w", col.name, err)
-		}
-		if !exists {
-			if _, err := s.db.Exec(`ALTER TABLE users ADD COLUMN ` + col.name + ` ` + col.spec); err != nil {
-				return fmt.Errorf("auth migrate add column %s: %w", col.name, err)
-			}
-		}
-	}
-
-	const idxDDL = `
-CREATE UNIQUE INDEX IF NOT EXISTS idx_users_email
-	ON users(email) WHERE email != '';
-CREATE UNIQUE INDEX IF NOT EXISTS idx_users_phone
-	ON users(phone) WHERE phone != '';
-`
-	if _, err := s.db.Exec(idxDDL); err != nil {
-		return fmt.Errorf("auth migrate email/phone indexes: %w", err)
-	}
-	if err := s.migrateVerifyTables(); err != nil {
-		return err
-	}
-	return nil
-}
-
-func (s *Store) hasColumn(table, column string) (bool, error) {
-	rows, err := s.db.Query(`PRAGMA table_info(` + table + `)`)
-	if err != nil {
-		return false, err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var (
-			cid       int
-			name      string
-			ctype     string
-			notNull   int
-			dfltValue sql.NullString
-			pk        int
-		)
-		if err := rows.Scan(&cid, &name, &ctype, &notNull, &dfltValue, &pk); err != nil {
-			return false, err
-		}
-		if name == column {
-			return true, nil
-		}
-	}
-	return false, rows.Err()
+	return migrate.Apply(s.db)
 }
 
 func (s *Store) hydrateUser(u *User) {

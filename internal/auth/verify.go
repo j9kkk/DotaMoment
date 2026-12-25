@@ -45,32 +45,6 @@ func isValidVerifyPurpose(purpose string) bool {
 	}
 }
 
-func (s *Store) migrateVerifyTables() error {
-	const ddl = `
-CREATE TABLE IF NOT EXISTS email_verification_codes (
-	id INTEGER PRIMARY KEY AUTOINCREMENT,
-	email TEXT NOT NULL,
-	purpose TEXT NOT NULL,
-	code_hash TEXT NOT NULL,
-	expires_at INTEGER NOT NULL,
-	attempts INTEGER NOT NULL DEFAULT 0,
-	used_at INTEGER NOT NULL DEFAULT 0,
-	client_ip TEXT NOT NULL DEFAULT '',
-	created_at INTEGER NOT NULL
-);
-CREATE INDEX IF NOT EXISTS idx_evc_email_purpose_created
-	ON email_verification_codes(email, purpose, created_at DESC);
-CREATE INDEX IF NOT EXISTS idx_evc_ip_created
-	ON email_verification_codes(client_ip, created_at DESC);
-CREATE INDEX IF NOT EXISTS idx_evc_expires
-	ON email_verification_codes(expires_at);
-`
-	if _, err := s.db.Exec(ddl); err != nil {
-		return fmt.Errorf("auth migrate verify tables: %w", err)
-	}
-	return nil
-}
-
 func generateSixDigitCode() (string, error) {
 	n, err := rand.Int(rand.Reader, big.NewInt(1_000_000))
 	if err != nil {

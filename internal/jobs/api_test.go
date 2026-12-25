@@ -205,8 +205,8 @@ func TestWorkerFullFlow(t *testing.T) {
 		t.Fatalf("replay_download_url 不符: %v", got["replay_download_url"])
 	}
 	hl, ok := got["highlights"].(map[string]any)
-	if !ok || hl["hero_name"] != "npc_dota_hero_monkey_king" {
-		t.Fatalf("领取时应带 highlights: %v", got["highlights"])
+	if !ok || hl["hero_slug"] != "monkey_king" || hl["schema_version"].(float64) != 2 {
+		t.Fatalf("领取时应带 v2 highlights: %v", got["highlights"])
 	}
 
 	// 心跳更新进度

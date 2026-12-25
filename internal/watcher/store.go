@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	"github.com/j9kkk/dotamoment/internal/db/migrate"
 )
 
 var beijingLoc = time.FixedZone("CST", 8*3600)
@@ -65,92 +67,12 @@ func NewStore(db *sql.DB) (*Store, error) {
 	return s, nil
 }
 
-// Migrate 幂等创建 match_watches 与 watch_alerts 表及索引（对齐 docs/phase4-spec.md §2.4.2）。
+// Migrate 委托统一数据库迁移器初始化 match_watches 与 watch_alerts 表及索引。
 func (s *Store) Migrate() error {
-	const schema = `
-CREATE TABLE IF NOT EXISTS match_watches (
-    user_id TEXT PRIMARY KEY,
-    steam32_id INTEGER NOT NULL,
-    enabled INTEGER NOT NULL DEFAULT 1,
-    min_kills INTEGER NOT NULL DEFAULT 10,
-    notify_wechat INTEGER NOT NULL DEFAULT 0,
-    last_seen_match_id INTEGER NOT NULL DEFAULT 0,
-    last_checked_at INTEGER NOT NULL DEFAULT 0,
-    created_at INTEGER NOT NULL,
-    updated_at INTEGER NOT NULL
-);
-CREATE INDEX IF NOT EXISTS idx_match_watches_enabled
-    ON match_watches(enabled, last_checked_at ASC);
-
-CREATE TABLE IF NOT EXISTS watch_alerts (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    user_id TEXT NOT NULL,
-    match_id INTEGER NOT NULL,
-    steam32_id INTEGER NOT NULL,
-    hero_cn TEXT NOT NULL DEFAULT '',
-    kills INTEGER NOT NULL DEFAULT 0,
-    deaths INTEGER NOT NULL DEFAULT 0,
-    assists INTEGER NOT NULL DEFAULT 0,
-    win INTEGER NOT NULL DEFAULT 0,
-    reason TEXT NOT NULL DEFAULT '',
-    status TEXT NOT NULL DEFAULT 'unread',
-    created_at INTEGER NOT NULL
-);
-CREATE UNIQUE INDEX IF NOT EXISTS idx_watch_alerts_user_match
-    ON watch_alerts(user_id, match_id);
-CREATE INDEX IF NOT EXISTS idx_watch_alerts_user_status
-    ON watch_alerts(user_id, status, created_at DESC);
-`
-	if _, err := s.db.Exec(schema); err != nil {
-		return fmt.Errorf("watcher: migrate tables failed: %w", err)
+	if s == nil || s.db == nil {
+		return errors.New("watcher: store requires non-nil *sql.DB")
 	}
-	colMigrations := []struct {
-		table  string
-		column string
-		ddl    string
-	}{
-		{"match_watches", "auto_render", `ALTER TABLE match_watches ADD COLUMN auto_render INTEGER NOT NULL DEFAULT 0`},
-		{"match_watches", "auto_render_daily_limit", `ALTER TABLE match_watches ADD COLUMN auto_render_daily_limit INTEGER NOT NULL DEFAULT 2`},
-		{"match_watches", "email_notify", `ALTER TABLE match_watches ADD COLUMN email_notify INTEGER NOT NULL DEFAULT 0`},
-		{"watch_alerts", "auto_job_id", `ALTER TABLE watch_alerts ADD COLUMN auto_job_id TEXT NOT NULL DEFAULT ''`},
-	}
-	for _, m := range colMigrations {
-		has, err := s.hasColumn(m.table, m.column)
-		if err != nil {
-			return fmt.Errorf("watcher: check column %s.%s: %w", m.table, m.column, err)
-		}
-		if !has {
-			if _, err := s.db.Exec(m.ddl); err != nil {
-				return fmt.Errorf("watcher: migrate column %s.%s: %w", m.table, m.column, err)
-			}
-		}
-	}
-	return nil
-}
-
-func (s *Store) hasColumn(table, column string) (bool, error) {
-	rows, err := s.db.Query(`PRAGMA table_info(` + table + `)`)
-	if err != nil {
-		return false, err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var (
-			cid       int
-			name      string
-			ctype     string
-			notNull   int
-			dfltValue sql.NullString
-			pk        int
-		)
-		if err := rows.Scan(&cid, &name, &ctype, &notNull, &dfltValue, &pk); err != nil {
-			return false, err
-		}
-		if name == column {
-			return true, nil
-		}
-	}
-	return false, rows.Err()
+	return migrate.Apply(s.db)
 }
 
 // SetClock 覆盖当前时间源（单测用）。

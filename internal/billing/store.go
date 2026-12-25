@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	"github.com/j9kkk/dotamoment/internal/db/migrate"
 )
 
 const (
@@ -146,110 +148,12 @@ func (s *Store) Pricing() PricingConfig {
 	return s.pricing
 }
 
-// Migrate 执行 credit_accounts / credit_ledger / subscriptions / referrals 幂等建表与建索引。
+// Migrate 委托统一数据库迁移器初始化计费相关表与索引。
 func (s *Store) Migrate() error {
-	const ddl = `
-CREATE TABLE IF NOT EXISTS credit_accounts (
-	user_id TEXT PRIMARY KEY,
-	balance INTEGER NOT NULL DEFAULT 0 CHECK (balance >= 0),
-	frozen  INTEGER NOT NULL DEFAULT 0 CHECK (frozen >= 0),
-	total_earned INTEGER NOT NULL DEFAULT 0,
-	total_spent  INTEGER NOT NULL DEFAULT 0,
-	updated_at INTEGER NOT NULL
-);
-
-CREATE TABLE IF NOT EXISTS credit_ledger (
-	id INTEGER PRIMARY KEY AUTOINCREMENT,
-	user_id TEXT NOT NULL,
-	kind TEXT NOT NULL,
-	delta_balance INTEGER NOT NULL,
-	delta_frozen  INTEGER NOT NULL,
-	balance_after INTEGER NOT NULL,
-	frozen_after  INTEGER NOT NULL,
-	ref_type TEXT NOT NULL DEFAULT '',
-	ref_id   TEXT NOT NULL DEFAULT '',
-	idempotency_key TEXT NOT NULL UNIQUE,
-	note TEXT NOT NULL DEFAULT '',
-	created_at INTEGER NOT NULL
-);
-CREATE INDEX IF NOT EXISTS idx_ledger_user_created ON credit_ledger(user_id, created_at DESC, id DESC);
-CREATE INDEX IF NOT EXISTS idx_ledger_ref ON credit_ledger(ref_type, ref_id);
-
-CREATE TABLE IF NOT EXISTS subscriptions (
-	id TEXT PRIMARY KEY,
-	user_id TEXT NOT NULL,
-	plan_code TEXT NOT NULL,
-	status TEXT NOT NULL DEFAULT 'active',
-	started_at INTEGER NOT NULL,
-	expires_at INTEGER NOT NULL,
-	monthly_quota INTEGER NOT NULL DEFAULT 60,
-	used_quota INTEGER NOT NULL DEFAULT 0,
-	quota_reset_at INTEGER NOT NULL,
-	source_order_no TEXT NOT NULL DEFAULT '',
-	created_at INTEGER NOT NULL,
-	updated_at INTEGER NOT NULL
-);
-CREATE INDEX IF NOT EXISTS idx_subs_user_exp ON subscriptions(user_id, expires_at DESC);
-
-CREATE TABLE IF NOT EXISTS referrals (
-	id INTEGER PRIMARY KEY AUTOINCREMENT,
-	inviter_user_id TEXT NOT NULL,
-	invitee_user_id TEXT NOT NULL UNIQUE,
-	status TEXT NOT NULL DEFAULT 'bound',
-	inviter_credits INTEGER NOT NULL DEFAULT 0,
-	invitee_credits INTEGER NOT NULL DEFAULT 0,
-	trigger_job_id TEXT NOT NULL DEFAULT '',
-	rewarded_at INTEGER NOT NULL DEFAULT 0,
-	created_at INTEGER NOT NULL
-);
-CREATE INDEX IF NOT EXISTS idx_referrals_inviter ON referrals(inviter_user_id);
-
-CREATE TABLE IF NOT EXISTS referral_milestones (
-	inviter_user_id TEXT NOT NULL,
-	milestone_key TEXT NOT NULL,
-	reward_kind TEXT NOT NULL,
-	reward_value INTEGER NOT NULL DEFAULT 0,
-	granted_at INTEGER NOT NULL,
-	PRIMARY KEY (inviter_user_id, milestone_key)
-);
-
-CREATE TABLE IF NOT EXISTS promo_codes (
-	id TEXT PRIMARY KEY,
-	code TEXT NOT NULL UNIQUE,
-	reward_kind TEXT NOT NULL,
-	credits_amount INTEGER NOT NULL DEFAULT 0,
-	trial_days INTEGER NOT NULL DEFAULT 0,
-	trial_quota INTEGER NOT NULL DEFAULT 0,
-	max_uses INTEGER NOT NULL DEFAULT 1,
-	used_count INTEGER NOT NULL DEFAULT 0,
-	per_user_limit INTEGER NOT NULL DEFAULT 1,
-	campaign TEXT NOT NULL DEFAULT '',
-	status TEXT NOT NULL DEFAULT 'active',
-	expires_at INTEGER NOT NULL DEFAULT 0,
-	note TEXT NOT NULL DEFAULT '',
-	created_at INTEGER NOT NULL,
-	updated_at INTEGER NOT NULL
-);
-CREATE INDEX IF NOT EXISTS idx_promo_codes_created ON promo_codes(created_at DESC);
-
-CREATE TABLE IF NOT EXISTS promo_redemptions (
-	id INTEGER PRIMARY KEY AUTOINCREMENT,
-	promo_id TEXT NOT NULL,
-	code TEXT NOT NULL,
-	user_id TEXT NOT NULL,
-	reward_kind TEXT NOT NULL,
-	credits_granted INTEGER NOT NULL DEFAULT 0,
-	trial_days INTEGER NOT NULL DEFAULT 0,
-	trial_quota INTEGER NOT NULL DEFAULT 0,
-	redeemed_at INTEGER NOT NULL
-);
-CREATE INDEX IF NOT EXISTS idx_promo_redemptions_promo_user ON promo_redemptions(promo_id, user_id);
-CREATE INDEX IF NOT EXISTS idx_promo_redemptions_user ON promo_redemptions(user_id, redeemed_at DESC);
-`
-	if _, err := s.db.Exec(ddl); err != nil {
-		return fmt.Errorf("billing migrate: %w", err)
+	if s == nil || s.db == nil {
+		return errors.New("billing: db is nil")
 	}
-	return nil
+	return migrate.Apply(s.db)
 }
 
 func (s *Store) ensureAccountTx(tx *sql.Tx, userID string, nowUnix int64) (balance, frozen, totalEarned, totalSpent int, err error) {

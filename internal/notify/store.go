@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	"github.com/j9kkk/dotamoment/internal/db/migrate"
 )
 
 const maxSubscriptionErrorRunes = 256
@@ -45,30 +47,12 @@ func NewStore(db *sql.DB) (*Store, error) {
 	return s, nil
 }
 
-// Migrate 幂等创建 job_subscriptions 表与索引（对齐 docs/phase3-spec.md §2.1.2）。
+// Migrate 委托统一数据库迁移器初始化 job_subscriptions 表与索引。
 func (s *Store) Migrate() error {
-	const schema = `
-CREATE TABLE IF NOT EXISTS job_subscriptions (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    job_id TEXT NOT NULL,
-    user_id TEXT NOT NULL,
-    mp_openid TEXT NOT NULL,
-    template_id TEXT NOT NULL,
-    page_path TEXT NOT NULL DEFAULT '',
-    status TEXT NOT NULL DEFAULT 'pending',
-    error TEXT NOT NULL DEFAULT '',
-    sent_at INTEGER NOT NULL DEFAULT 0,
-    created_at INTEGER NOT NULL
-);
-CREATE UNIQUE INDEX IF NOT EXISTS idx_job_subs_unique
-    ON job_subscriptions(job_id, user_id, template_id);
-CREATE INDEX IF NOT EXISTS idx_job_subs_job_status
-    ON job_subscriptions(job_id, status);
-`
-	if _, err := s.db.Exec(schema); err != nil {
-		return fmt.Errorf("notify: migrate job_subscriptions failed: %w", err)
+	if s == nil || s.db == nil {
+		return errors.New("notify: store requires non-nil *sql.DB")
 	}
-	return nil
+	return migrate.Apply(s.db)
 }
 
 func (s *Store) now() time.Time {

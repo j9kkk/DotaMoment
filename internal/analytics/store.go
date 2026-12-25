@@ -10,6 +10,8 @@ import (
 	"math"
 	"strings"
 	"time"
+
+	"github.com/j9kkk/dotamoment/internal/db/migrate"
 )
 
 const (
@@ -139,31 +141,12 @@ func NewStore(db *sql.DB, cfg Config) (*Store, error) {
 	return s, nil
 }
 
-// Migrate 幂等创建 analytics_events 表与索引（对齐 docs/phase3-spec.md §2.2.2）。
+// Migrate 委托统一数据库迁移器初始化 analytics_events 表与索引。
 func (s *Store) Migrate() error {
-	const schema = `
-CREATE TABLE IF NOT EXISTS analytics_events (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    event_name TEXT NOT NULL,
-    user_id TEXT NOT NULL DEFAULT '',
-    session_key TEXT NOT NULL DEFAULT '',
-    source TEXT NOT NULL DEFAULT 'web',
-    template_id TEXT NOT NULL DEFAULT '',
-    job_id TEXT NOT NULL DEFAULT '',
-    meta_json TEXT NOT NULL DEFAULT '',
-    created_at INTEGER NOT NULL
-);
-CREATE INDEX IF NOT EXISTS idx_analytics_event_created
-    ON analytics_events(event_name, created_at);
-CREATE INDEX IF NOT EXISTS idx_analytics_tpl_created
-    ON analytics_events(template_id, created_at);
-CREATE INDEX IF NOT EXISTS idx_analytics_created
-    ON analytics_events(created_at);
-`
-	if _, err := s.db.Exec(schema); err != nil {
-		return fmt.Errorf("analytics: migrate analytics_events failed: %w", err)
+	if s == nil || s.db == nil {
+		return errors.New("analytics: store requires non-nil *sql.DB")
 	}
-	return nil
+	return migrate.Apply(s.db)
 }
 
 func (s *Store) now() time.Time {

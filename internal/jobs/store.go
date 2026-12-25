@@ -3,7 +3,9 @@ package jobs
 
 import (
 	"context"
+	"crypto/rand"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -20,6 +22,7 @@ import (
 
 	"github.com/j9kkk/dotamoment/internal/analyzer"
 	"github.com/j9kkk/dotamoment/internal/billing"
+	"github.com/j9kkk/dotamoment/internal/db/migrate"
 )
 
 // 任务状态机：analyzing → ready_to_render → rendering → done，任一阶段可 → failed 或用户主动 → cancelled。
@@ -318,19 +321,21 @@ type LifecycleHooks struct {
 	OnJobFailedTx func(tx *sql.Tx, info JobBillingInfo) (newBillingState string, err error)
 }
 
-// CreateParams 描述单事务创建任务所需的完整参数（含 Phase 2/4 归属、批次、计费与分享令牌）。
+// CreateParams 描述单事务创建任务所需的完整参数（含 Phase 2/4 归属、批次、计费、分享令牌与母带复用报价快照）。
 type CreateParams struct {
 	ID           string
 	BatchID      string
 	MatchID      int64
 	Steam32ID    int64
 	TemplateID   string
+	TemplateHash string
 	Priority     int
 	Options      *RenderOptions
 	ClientIP     string
 	UserID       string
 	CostCredits  int
 	BillingState string
+	ReuseQuoted  bool
 	ShareToken   string
 }
 
@@ -342,12 +347,16 @@ type BatchCreateItem struct {
 
 // MatchPreview 表示缓存于 SQLite match_previews 表的对局高光预览结果。
 type MatchPreview struct {
-	MatchID    int64
-	Steam32ID  int64
-	Highlights *analyzer.Highlights
-	ReplayPath string
-	CreatedAt  time.Time
-	ExpiresAt  time.Time
+	MatchID          int64
+	Steam32ID        int64
+	Source           string
+	AnalyzerVersion  string
+	AnalysisID       string
+	MatchDurationSec float64
+	Highlights       *analyzer.Highlights
+	ReplayPath       string
+	CreatedAt        time.Time
+	ExpiresAt        time.Time
 }
 
 const maxMatchPreviews = 500
@@ -358,10 +367,11 @@ type Job struct {
 	BatchID       string               `json:"batch_id,omitempty"`
 	MatchID       int64                `json:"match_id"`
 	Steam32ID     int64                `json:"steam32_id"`
-	TemplateID    string               `json:"template_id"`
-	Priority      int                  `json:"priority"`
-	RenderOptions *RenderOptions       `json:"render_options,omitempty"`
-	QueuePosition int                  `json:"queue_position"`
+	TemplateID      string               `json:"template_id"`
+	TemplateHash    string               `json:"template_hash,omitempty"`
+	Priority        int                  `json:"priority"`
+	RenderOptions   *RenderOptions       `json:"render_options,omitempty"`
+	QueuePosition   int                  `json:"queue_position"`
 	Status          string               `json:"status"`
 	Stage           string               `json:"stage"`
 	StageDetail     string               `json:"stage_detail,omitempty"`
@@ -369,14 +379,19 @@ type Job struct {
 	QueueInfo       *QueueInfo           `json:"queue_info,omitempty"`
 	Error           string               `json:"error,omitempty"`
 	Highlights      *analyzer.Highlights `json:"highlights,omitempty"`
+	AnalysisID      string               `json:"analysis_id,omitempty"`
+	AnalyzerVersion string               `json:"analyzer_version,omitempty"`
 	VideoURL        string               `json:"video_url,omitempty"`
 	PosterURL       string               `json:"poster_url,omitempty"`
 	CoverURL        string               `json:"cover_url,omitempty"`
 	RetryCount      int                  `json:"retry_count,omitempty"`
 	WorkerID        string               `json:"worker_id,omitempty"`
+	LeaseToken      string               `json:"-"`
+	LeaseExpiresAt  *time.Time           `json:"-"`
 	UserID          string               `json:"user_id,omitempty"`
 	CostCredits     int                  `json:"cost_credits,omitempty"`
 	BillingState    string               `json:"billing_state,omitempty"`
+	ReuseQuoted     bool                 `json:"reuse_quoted,omitempty"`
 	ShareToken      string               `json:"share_token,omitempty"`
 	MediaExpired    bool                 `json:"media_expired,omitempty"`
 	MediaExpiredAt  string               `json:"media_expired_at,omitempty"`
@@ -509,200 +524,19 @@ func (s *Store) CoverPath(jobID string) string {
 	return filepath.Join(s.OutputDir(), jobID+"-cover.jpg")
 }
 
-// HasMasterTape 检查 data/clips/{match_id}_{steam32_id} 是否已存在干净母带（timeline.json 或非空 .mp4）。
+// HasMasterTape 使用统一 MasterTapeService.Probe 粗查本地干净母带是否可用。
 func (s *Store) HasMasterTape(matchID, steam32ID int64) bool {
 	if s == nil || matchID <= 0 || steam32ID <= 0 {
 		return false
 	}
-	dir := filepath.Join(s.ClipsDir(), fmt.Sprintf("%d_%d", matchID, steam32ID))
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		return false
-	}
-	for _, e := range entries {
-		if e.IsDir() {
-			continue
-		}
-		name := e.Name()
-		if name == "timeline.json" || strings.HasSuffix(name, ".mp4") {
-			if info, serr := e.Info(); serr == nil && info.Size() > 0 {
-				return true
-			}
-		}
-	}
-	return false
+	return s.DefaultMasterTapeService().Probe(matchID, steam32ID).Available
 }
 
 func (s *Store) migrate() error {
-	const schema = `
-CREATE TABLE IF NOT EXISTS jobs (
-	id TEXT PRIMARY KEY,
-	match_id INTEGER NOT NULL,
-	steam32_id INTEGER NOT NULL,
-	template_id TEXT NOT NULL DEFAULT 'cinema-combat-16x9',
-	priority INTEGER NOT NULL DEFAULT 0,
-	options_json TEXT NOT NULL DEFAULT '',
-	status TEXT NOT NULL,
-	stage TEXT NOT NULL DEFAULT '',
-	progress INTEGER NOT NULL DEFAULT 0,
-	error TEXT NOT NULL DEFAULT '',
-	highlights TEXT NOT NULL DEFAULT '',
-	replay_path TEXT NOT NULL DEFAULT '',
-	created_at INTEGER NOT NULL,
-	updated_at INTEGER NOT NULL
-);
-CREATE INDEX IF NOT EXISTS idx_jobs_status ON jobs(status);
-CREATE INDEX IF NOT EXISTS idx_jobs_created ON jobs(created_at DESC);
-`
-	if _, err := s.db.Exec(schema); err != nil {
+	if err := migrate.Apply(s.db); err != nil {
 		return fmt.Errorf("初始化数据库失败: %w", err)
 	}
-
-	// 旧库兼容：幂等补缺列，绝不破坏已有 jobs.db。
-	migrations := []struct {
-		column string
-		ddl    string
-	}{
-		{"template_id", `ALTER TABLE jobs ADD COLUMN template_id TEXT NOT NULL DEFAULT 'cinema-combat-16x9'`},
-		{"priority", `ALTER TABLE jobs ADD COLUMN priority INTEGER NOT NULL DEFAULT 0`},
-		{"options_json", `ALTER TABLE jobs ADD COLUMN options_json TEXT NOT NULL DEFAULT ''`},
-		{"retry_count", `ALTER TABLE jobs ADD COLUMN retry_count INTEGER NOT NULL DEFAULT 0`},
-		{"worker_id", `ALTER TABLE jobs ADD COLUMN worker_id TEXT NOT NULL DEFAULT ''`},
-		{"client_ip", `ALTER TABLE jobs ADD COLUMN client_ip TEXT NOT NULL DEFAULT ''`},
-		{"video_key", `ALTER TABLE jobs ADD COLUMN video_key TEXT NOT NULL DEFAULT ''`},
-		{"poster_key", `ALTER TABLE jobs ADD COLUMN poster_key TEXT NOT NULL DEFAULT ''`},
-		{"user_id", `ALTER TABLE jobs ADD COLUMN user_id TEXT NOT NULL DEFAULT ''`},
-		{"cost_credits", `ALTER TABLE jobs ADD COLUMN cost_credits INTEGER NOT NULL DEFAULT 0`},
-		{"billing_state", `ALTER TABLE jobs ADD COLUMN billing_state TEXT NOT NULL DEFAULT 'none'`},
-		{"share_token", `ALTER TABLE jobs ADD COLUMN share_token TEXT NOT NULL DEFAULT ''`},
-		{"batch_id", `ALTER TABLE jobs ADD COLUMN batch_id TEXT NOT NULL DEFAULT ''`},
-		{"cover_key", `ALTER TABLE jobs ADD COLUMN cover_key TEXT NOT NULL DEFAULT ''`},
-		{"media_expired_at", `ALTER TABLE jobs ADD COLUMN media_expired_at TEXT NOT NULL DEFAULT ''`},
-		{"stage_detail", `ALTER TABLE jobs ADD COLUMN stage_detail TEXT NOT NULL DEFAULT ''`},
-		{"ready_at", `ALTER TABLE jobs ADD COLUMN ready_at INTEGER NOT NULL DEFAULT 0`},
-		{"render_started_at", `ALTER TABLE jobs ADD COLUMN render_started_at INTEGER NOT NULL DEFAULT 0`},
-		{"finished_at", `ALTER TABLE jobs ADD COLUMN finished_at INTEGER NOT NULL DEFAULT 0`},
-		{"master_reused", `ALTER TABLE jobs ADD COLUMN master_reused INTEGER NOT NULL DEFAULT 0`},
-		{"needs_record", `ALTER TABLE jobs ADD COLUMN needs_record INTEGER NOT NULL DEFAULT 0`},
-		{"is_public", `ALTER TABLE jobs ADD COLUMN is_public INTEGER NOT NULL DEFAULT 0`},
-		{"is_featured", `ALTER TABLE jobs ADD COLUMN is_featured INTEGER NOT NULL DEFAULT 0`},
-		{"view_count", `ALTER TABLE jobs ADD COLUMN view_count INTEGER NOT NULL DEFAULT 0`},
-		{"like_count", `ALTER TABLE jobs ADD COLUMN like_count INTEGER NOT NULL DEFAULT 0`},
-	}
-	for _, m := range migrations {
-		has, err := s.hasColumn("jobs", m.column)
-		if err != nil {
-			return fmt.Errorf("检查 jobs.%s 表结构失败: %w", m.column, err)
-		}
-		if !has {
-			if _, err := s.db.Exec(m.ddl); err != nil {
-				return fmt.Errorf("迁移 jobs.%s 失败: %w", m.column, err)
-			}
-		}
-	}
-
-	if _, err := s.db.Exec(`CREATE INDEX IF NOT EXISTS idx_jobs_queue ON jobs(status, priority DESC, created_at ASC)`); err != nil {
-		return fmt.Errorf("创建队列索引失败: %w", err)
-	}
-	if _, err := s.db.Exec(`CREATE INDEX IF NOT EXISTS idx_jobs_client_ip ON jobs(client_ip, status)`); err != nil {
-		return fmt.Errorf("创建 IP 在途索引失败: %w", err)
-	}
-	if _, err := s.db.Exec(`CREATE INDEX IF NOT EXISTS idx_jobs_user_created ON jobs(user_id, created_at DESC)`); err != nil {
-		return fmt.Errorf("创建用户任务索引失败: %w", err)
-	}
-	if _, err := s.db.Exec(`CREATE INDEX IF NOT EXISTS idx_jobs_billing_frozen ON jobs(billing_state) WHERE billing_state = 'frozen'`); err != nil {
-		return fmt.Errorf("创建冻结计费索引失败: %w", err)
-	}
-	if _, err := s.db.Exec(`CREATE INDEX IF NOT EXISTS idx_jobs_share_token ON jobs(share_token) WHERE share_token != ''`); err != nil {
-		return fmt.Errorf("创建分享令牌索引失败: %w", err)
-	}
-	if _, err := s.db.Exec(`CREATE INDEX IF NOT EXISTS idx_jobs_batch_id ON jobs(batch_id) WHERE batch_id != ''`); err != nil {
-		return fmt.Errorf("创建批次索引失败: %w", err)
-	}
-	const previewSchema = `
-CREATE TABLE IF NOT EXISTS match_previews (
-	match_id INTEGER NOT NULL,
-	steam32_id INTEGER NOT NULL,
-	highlights_json TEXT NOT NULL,
-	replay_path TEXT NOT NULL DEFAULT '',
-	created_at INTEGER NOT NULL,
-	expires_at INTEGER NOT NULL,
-	PRIMARY KEY (match_id, steam32_id)
-);
-CREATE INDEX IF NOT EXISTS idx_match_previews_exp ON match_previews(expires_at);
-`
-	if _, err := s.db.Exec(previewSchema); err != nil {
-		return fmt.Errorf("初始化 match_previews 表失败: %w", err)
-	}
-	const masterTapeSchema = `
-CREATE TABLE IF NOT EXISTS master_tapes (
-	tape_key TEXT PRIMARY KEY,
-	match_id INTEGER NOT NULL,
-	steam32_id INTEGER NOT NULL,
-	hud_mode TEXT NOT NULL,
-	size TEXT NOT NULL,
-	fps INTEGER NOT NULL,
-	clips_hash TEXT NOT NULL,
-	storage_prefix TEXT NOT NULL,
-	manifest_json TEXT NOT NULL,
-	total_bytes INTEGER NOT NULL DEFAULT 0,
-	created_at INTEGER NOT NULL,
-	expires_at INTEGER NOT NULL
-);
-CREATE INDEX IF NOT EXISTS idx_master_tapes_exp ON master_tapes(expires_at);
-`
-	if _, err := s.db.Exec(masterTapeSchema); err != nil {
-		return fmt.Errorf("初始化 master_tapes 表失败: %w", err)
-	}
-	const showcaseSchema = `
-CREATE INDEX IF NOT EXISTS idx_jobs_public_showcase ON jobs(is_public, is_featured DESC, created_at DESC);
-
-CREATE TABLE IF NOT EXISTS job_likes (
-	job_id TEXT NOT NULL,
-	actor_key TEXT NOT NULL,
-	created_at INTEGER NOT NULL,
-	PRIMARY KEY (job_id, actor_key)
-);
-CREATE INDEX IF NOT EXISTS idx_job_likes_actor ON job_likes(actor_key);
-
-CREATE TABLE IF NOT EXISTS job_views (
-	job_id TEXT NOT NULL,
-	actor_key TEXT NOT NULL,
-	bucket_hour INTEGER NOT NULL,
-	created_at INTEGER NOT NULL,
-	PRIMARY KEY (job_id, actor_key, bucket_hour)
-);
-CREATE INDEX IF NOT EXISTS idx_job_views_job ON job_views(job_id);
-`
-	if _, err := s.db.Exec(showcaseSchema); err != nil {
-		return fmt.Errorf("初始化 showcase 互动表失败: %w", err)
-	}
 	return nil
-}
-
-func (s *Store) hasColumn(table, column string) (bool, error) {
-	rows, err := s.db.Query(`PRAGMA table_info(` + table + `)`)
-	if err != nil {
-		return false, err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var (
-			cid       int
-			name      string
-			ctype     string
-			notNull   int
-			dfltValue sql.NullString
-			pk        int
-		)
-		if err := rows.Scan(&cid, &name, &ctype, &notNull, &dfltValue, &pk); err != nil {
-			return false, err
-		}
-		if name == column {
-			return true, nil
-		}
-	}
-	return false, rows.Err()
 }
 
 // Create 新建一条 analyzing 任务（默认优先级 0、默认渲染选项）；templateID 为空时落到默认模板。
@@ -747,13 +581,17 @@ func (s *Store) CreateInTx(tx *sql.Tx, p CreateParams) error {
 	if billingState == "" {
 		billingState = BillingStateNone
 	}
+	reuseQuotedInt := 0
+	if p.ReuseQuoted {
+		reuseQuotedInt = 1
+	}
 	now := time.Now().Unix()
 	_, err = tx.Exec(
-		`INSERT INTO jobs (id, batch_id, match_id, steam32_id, template_id, priority, options_json, status, stage, client_ip, user_id, cost_credits, billing_state, share_token, created_at, updated_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		p.ID, strings.TrimSpace(p.BatchID), p.MatchID, p.Steam32ID, templateID, p.Priority, string(optRaw),
+		`INSERT INTO jobs (id, batch_id, match_id, steam32_id, template_id, template_hash, priority, options_json, status, stage, client_ip, user_id, cost_credits, billing_state, reuse_quoted, share_token, created_at, updated_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		p.ID, strings.TrimSpace(p.BatchID), p.MatchID, p.Steam32ID, templateID, strings.TrimSpace(p.TemplateHash), p.Priority, string(optRaw),
 		StatusAnalyzing, "queued", strings.TrimSpace(p.ClientIP),
-		strings.TrimSpace(p.UserID), p.CostCredits, billingState, strings.TrimSpace(p.ShareToken),
+		strings.TrimSpace(p.UserID), p.CostCredits, billingState, reuseQuotedInt, strings.TrimSpace(p.ShareToken),
 		now, now,
 	)
 	return err
@@ -827,15 +665,19 @@ func (s *Store) GetValidPreview(matchID, steam32ID int64, now time.Time) (*Match
 		now = time.Now()
 	}
 	var (
-		raw        string
-		replayPath string
-		createdAt  int64
-		expiresAt  int64
+		source          string
+		analyzerVersion string
+		analysisID      string
+		matchDurSec     float64
+		raw             string
+		replayPath      string
+		createdAt       int64
+		expiresAt       int64
 	)
 	err := s.db.QueryRow(
-		`SELECT highlights_json, replay_path, created_at, expires_at FROM match_previews WHERE match_id = ? AND steam32_id = ? AND expires_at > ?`,
+		`SELECT source, analyzer_version, analysis_id, match_duration_sec, highlights_json, replay_path, created_at, expires_at FROM match_previews WHERE match_id = ? AND steam32_id = ? AND expires_at > ?`,
 		matchID, steam32ID, now.Unix(),
-	).Scan(&raw, &replayPath, &createdAt, &expiresAt)
+	).Scan(&source, &analyzerVersion, &analysisID, &matchDurSec, &raw, &replayPath, &createdAt, &expiresAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -847,13 +689,20 @@ func (s *Store) GetValidPreview(matchID, steam32ID int64, now time.Time) (*Match
 		return nil, fmt.Errorf("解析 match_previews.highlights_json 失败: %w", err)
 	}
 	analyzer.NormalizeHighlightsCameras(&h)
+	if matchDurSec <= 0 {
+		matchDurSec = h.MatchDurationSec
+	}
 	return &MatchPreview{
-		MatchID:    matchID,
-		Steam32ID:  steam32ID,
-		Highlights: &h,
-		ReplayPath: replayPath,
-		CreatedAt:  time.Unix(createdAt, 0).UTC(),
-		ExpiresAt:  time.Unix(expiresAt, 0).UTC(),
+		MatchID:          matchID,
+		Steam32ID:        steam32ID,
+		Source:           source,
+		AnalyzerVersion:  analyzerVersion,
+		AnalysisID:       analysisID,
+		MatchDurationSec: matchDurSec,
+		Highlights:       &h,
+		ReplayPath:       replayPath,
+		CreatedAt:        time.Unix(createdAt, 0).UTC(),
+		ExpiresAt:        time.Unix(expiresAt, 0).UTC(),
 	}, nil
 }
 
@@ -892,7 +741,7 @@ func (s *Store) LookupPreviewMeta(matchID, steam32ID int64) (billing.MatchPrevie
 	}, true
 }
 
-// MarkMediaExpired 幂等标记指定任务的本地成片已过期被清理（写入 RFC3339 时间戳）。
+// MarkMediaExpired 幂等标记指定任务的本地成片已过期被清理（写入 Unix 秒整数时间戳）。
 // 任务不存在或已删除时静默返回 nil，避免孤儿文件清理报错。
 func (s *Store) MarkMediaExpired(jobID string, at time.Time) error {
 	if s == nil {
@@ -905,16 +754,28 @@ func (s *Store) MarkMediaExpired(jobID string, at time.Time) error {
 	if at.IsZero() {
 		at = time.Now()
 	}
-	ts := at.UTC().Format(time.RFC3339)
+	ts := at.UTC().Unix()
+	if ts <= 0 {
+		ts = 1
+	}
 	_, err := s.db.Exec(
-		`UPDATE jobs SET media_expired_at = ? WHERE id = ? AND media_expired_at = ''`,
+		`UPDATE jobs SET media_expired_at = ? WHERE id = ? AND media_expired_at = 0`,
 		ts, id,
 	)
 	return err
 }
 
-// UpsertPreview 写入或刷新对局预览缓存：先清理过期记录，再按 500 条上限淘汰最旧记录。
+// UpsertPreview 写入或刷新对局预览缓存（默认 source="preview"）。
 func (s *Store) UpsertPreview(matchID, steam32ID int64, h *analyzer.Highlights, replayPath string, now, expiresAt time.Time) error {
+	ver := ""
+	if h != nil {
+		ver = h.AnalyzerVersion
+	}
+	return s.UpsertPreviewWithMeta(matchID, steam32ID, h, replayPath, AnalysisSourcePreview, ver, "", now, expiresAt)
+}
+
+// UpsertPreviewWithMeta 写入或刷新带来源与版本元数据的对局预览缓存：先清理过期记录，再按 500 条上限淘汰最旧记录。
+func (s *Store) UpsertPreviewWithMeta(matchID, steam32ID int64, h *analyzer.Highlights, replayPath, source, analyzerVersion, analysisID string, now, expiresAt time.Time) error {
 	if s == nil || matchID <= 0 || steam32ID <= 0 || h == nil {
 		return errors.New("jobs: invalid match preview arguments")
 	}
@@ -924,7 +785,19 @@ func (s *Store) UpsertPreview(matchID, steam32ID int64, h *analyzer.Highlights, 
 	if !expiresAt.After(now) {
 		expiresAt = now.Add(24 * time.Hour)
 	}
+	if strings.TrimSpace(source) == "" {
+		source = AnalysisSourcePreview
+	}
 	norm := normalizeHighlightsCopy(h)
+	ver := strings.TrimSpace(analyzerVersion)
+	if ver == "" {
+		ver = strings.TrimSpace(norm.AnalyzerVersion)
+	}
+	if ver == "" {
+		ver = analyzer.AnalyzerVersion()
+	}
+	norm.AnalyzerVersion = ver
+
 	raw, err := json.Marshal(norm)
 	if err != nil {
 		return fmt.Errorf("序列化预览高光失败: %w", err)
@@ -943,14 +816,18 @@ func (s *Store) UpsertPreview(matchID, steam32ID int64, h *analyzer.Highlights, 
 		return err
 	}
 	if _, err := tx.Exec(`
-		INSERT INTO match_previews (match_id, steam32_id, highlights_json, replay_path, created_at, expires_at)
-		VALUES (?, ?, ?, ?, ?, ?)
+		INSERT INTO match_previews (match_id, steam32_id, source, analyzer_version, analysis_id, match_duration_sec, highlights_json, replay_path, created_at, expires_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(match_id, steam32_id) DO UPDATE SET
+			source = excluded.source,
+			analyzer_version = excluded.analyzer_version,
+			analysis_id = excluded.analysis_id,
+			match_duration_sec = excluded.match_duration_sec,
 			highlights_json = excluded.highlights_json,
 			replay_path = excluded.replay_path,
 			created_at = excluded.created_at,
 			expires_at = excluded.expires_at
-	`, matchID, steam32ID, string(raw), strings.TrimSpace(replayPath), nowUnix, expUnix); err != nil {
+	`, matchID, steam32ID, strings.TrimSpace(source), ver, strings.TrimSpace(analysisID), norm.MatchDurationSec, string(raw), strings.TrimSpace(replayPath), nowUnix, expUnix); err != nil {
 		return err
 	}
 
@@ -1040,13 +917,16 @@ func (s *Store) SetPriority(id string, priority int) error {
 	return nil
 }
 
-const jobColumns = `id, batch_id, match_id, steam32_id, template_id, priority, options_json, status, stage, stage_detail, progress, error, highlights, replay_path, retry_count, worker_id, client_ip, video_key, poster_key, cover_key, user_id, cost_credits, billing_state, share_token, media_expired_at, master_reused, needs_record, is_public, is_featured, view_count, like_count, ready_at, render_started_at, finished_at, created_at, updated_at`
+const jobColumns = `id, batch_id, match_id, steam32_id, template_id, template_hash, priority, options_json, status, stage, stage_detail, progress, error, highlights, analysis_id, analyzer_version, replay_path, retry_count, worker_id, lease_token, lease_expires_at, client_ip, video_key, poster_key, cover_key, user_id, cost_credits, billing_state, reuse_quoted, share_token, media_expired_at, master_reused, needs_record, is_public, is_featured, view_count, like_count, ready_at, render_started_at, finished_at, created_at, updated_at`
 
 func scanJob(sc interface{ Scan(...any) error }) (*Job, error) {
 	var (
 		j               Job
 		optionsJSON     string
 		highlights      string
+		leaseExpUnix    int64
+		reuseQuotedInt  int
+		mediaExpUnix    int64
 		masterReusedInt int
 		needsRecordInt  int
 		isPublicInt     int
@@ -1057,19 +937,24 @@ func scanJob(sc interface{ Scan(...any) error }) (*Job, error) {
 		created         int64
 		updated         int64
 	)
-	if err := sc.Scan(&j.ID, &j.BatchID, &j.MatchID, &j.Steam32ID, &j.TemplateID, &j.Priority, &optionsJSON,
-		&j.Status, &j.Stage, &j.StageDetail, &j.Progress, &j.Error, &highlights, &j.ReplayPath,
-		&j.RetryCount, &j.WorkerID, &j.ClientIP, &j.VideoKey, &j.PosterKey, &j.CoverKey,
-		&j.UserID, &j.CostCredits, &j.BillingState, &j.ShareToken, &j.MediaExpiredAt,
+	if err := sc.Scan(&j.ID, &j.BatchID, &j.MatchID, &j.Steam32ID, &j.TemplateID, &j.TemplateHash, &j.Priority, &optionsJSON,
+		&j.Status, &j.Stage, &j.StageDetail, &j.Progress, &j.Error, &highlights, &j.AnalysisID, &j.AnalyzerVersion, &j.ReplayPath,
+		&j.RetryCount, &j.WorkerID, &j.LeaseToken, &leaseExpUnix, &j.ClientIP, &j.VideoKey, &j.PosterKey, &j.CoverKey,
+		&j.UserID, &j.CostCredits, &j.BillingState, &reuseQuotedInt, &j.ShareToken, &mediaExpUnix,
 		&masterReusedInt, &needsRecordInt, &isPublicInt, &isFeaturedInt, &j.ViewCount, &j.LikeCount,
 		&readyUnix, &renderStartUnix, &finishedUnix,
 		&created, &updated); err != nil {
 		return nil, err
 	}
+	j.ReuseQuoted = reuseQuotedInt != 0
 	j.MasterReused = masterReusedInt != 0
 	j.NeedsRecord = needsRecordInt != 0
 	j.IsPublic = isPublicInt != 0
 	j.IsFeatured = isFeaturedInt != 0
+	if leaseExpUnix > 0 {
+		t := time.Unix(leaseExpUnix, 0).UTC()
+		j.LeaseExpiresAt = &t
+	}
 	if readyUnix > 0 {
 		t := time.Unix(readyUnix, 0)
 		j.ReadyAt = &t
@@ -1082,9 +967,9 @@ func scanJob(sc interface{ Scan(...any) error }) (*Job, error) {
 		t := time.Unix(finishedUnix, 0)
 		j.FinishedAt = &t
 	}
-	j.MediaExpiredAt = strings.TrimSpace(j.MediaExpiredAt)
-	if j.MediaExpiredAt != "" {
+	if mediaExpUnix > 0 {
 		j.MediaExpired = true
+		j.MediaExpiredAt = time.Unix(mediaExpUnix, 0).UTC().Format(time.RFC3339)
 	}
 	j.CreatedAt = time.Unix(created, 0)
 	j.UpdatedAt = time.Unix(updated, 0)
@@ -1196,7 +1081,7 @@ func (s *Store) FindReusableWithOptions(matchID, steam32ID int64, templateID str
 		templateID = DefaultTemplateID
 	}
 	rows, err := s.db.Query(`SELECT `+jobColumns+` FROM jobs
-		WHERE match_id = ? AND steam32_id = ? AND template_id = ? AND status NOT IN (?, ?) AND media_expired_at = ''
+		WHERE match_id = ? AND steam32_id = ? AND template_id = ? AND status NOT IN (?, ?) AND media_expired_at = 0
 		ORDER BY created_at DESC, rowid DESC`, matchID, steam32ID, templateID, StatusFailed, StatusCancelled)
 	if err != nil {
 		return nil, err
@@ -1233,7 +1118,7 @@ func (s *Store) FindReusableWithOptionsByUser(ownerKey string, matchID, steam32I
 		templateID = DefaultTemplateID
 	}
 	rows, err := s.db.Query(`SELECT `+jobColumns+` FROM jobs
-		WHERE user_id = ? AND match_id = ? AND steam32_id = ? AND template_id = ? AND status NOT IN (?, ?) AND media_expired_at = ''
+		WHERE user_id = ? AND match_id = ? AND steam32_id = ? AND template_id = ? AND status NOT IN (?, ?) AND media_expired_at = 0
 		ORDER BY created_at DESC, rowid DESC`, strings.TrimSpace(ownerKey), matchID, steam32ID, templateID, StatusFailed, StatusCancelled)
 	if err != nil {
 		return nil, err
@@ -1815,16 +1700,45 @@ func (s *Store) SetError(id, reason string) error {
 	return tx.Commit()
 }
 
-// SetReadyToRender 保存高光并把 analyzing 任务置为 ready_to_render（不覆盖已超时任务）。
+// SetReadyToRender 保存高光并把 analyzing 任务置为 ready_to_render（自动创建 analyses 记录，不覆盖已超时任务）。
 func (s *Store) SetReadyToRender(id string, h *analyzer.Highlights, replayPath string) error {
+	return s.SetReadyToRenderWithAnalysis(id, h, replayPath, "", "")
+}
+
+// SetReadyToRenderWithAnalysis 保存高光并绑定 analysis_id / analyzer_version，把 analyzing 任务置为 ready_to_render。
+func (s *Store) SetReadyToRenderWithAnalysis(id string, h *analyzer.Highlights, replayPath, analysisID, analyzerVersion string) error {
 	norm := normalizeHighlightsCopy(h)
+	ver := strings.TrimSpace(analyzerVersion)
+	if ver == "" && norm != nil {
+		ver = strings.TrimSpace(norm.AnalyzerVersion)
+	}
+	if ver == "" {
+		ver = analyzer.AnalyzerVersion()
+	}
+	if norm != nil {
+		norm.AnalyzerVersion = ver
+	}
+	aid := strings.TrimSpace(analysisID)
+	if aid == "" && norm != nil && norm.MatchID > 0 && norm.Steam32ID > 0 {
+		if an, aerr := s.CreateAnalysis(Analysis{
+			MatchID:          norm.MatchID,
+			Steam32ID:        norm.Steam32ID,
+			Source:           AnalysisSourceJob,
+			AnalyzerVersion:  ver,
+			Highlights:       norm,
+			MatchDurationSec: norm.MatchDurationSec,
+			ReplayPath:       replayPath,
+		}); aerr == nil && an != nil {
+			aid = an.ID
+		}
+	}
 	raw, err := json.Marshal(norm)
 	if err != nil {
 		return err
 	}
 	now := time.Now().Unix()
-	res, err := s.db.Exec(`UPDATE jobs SET status = ?, stage = ?, stage_detail = '', progress = 100, highlights = ?, replay_path = ?, ready_at = ?, updated_at = ? WHERE id = ? AND status = ?`,
-		StatusReadyToRender, "highlights_ready", string(raw), replayPath, now, now, id, StatusAnalyzing)
+	res, err := s.db.Exec(`UPDATE jobs SET status = ?, stage = ?, stage_detail = '', progress = 100, highlights = ?, analysis_id = ?, analyzer_version = ?, replay_path = ?, ready_at = ?, updated_at = ? WHERE id = ? AND status = ?`,
+		StatusReadyToRender, "highlights_ready", string(raw), aid, ver, replayPath, now, now, id, StatusAnalyzing)
 	if err != nil {
 		return err
 	}
@@ -2033,18 +1947,49 @@ func (s *Store) ClaimNextWithWorkerID(workerID string) (*Job, error) {
 	return s.ClaimNextWithCapability(workerID, WorkerCapFull, true, false, false, nil)
 }
 
-// ClaimNextWithCapability 按 Worker 能力角色原子领取最合适的 ready_to_render 任务：
-//   - compose_only: 仅领取 matcher(j, remoteHashes)==true（命中本地或远端母带且非 needs_record）的任务；
-//   - gpu_record: 优先领取冷录任务；若 acceptReuseOnGPU 为真且无冷录任务，可兜底领取复用任务；
-//   - full: 若 preferColdOnFull 为真（例如已有在线 compose_only 节点），优先冷录任务，否则按队首优先级直接领取。
-//
-// 严守 SetMaxOpenConns(1) 纪律：事务内先读完所有候选与远端母带哈希并关闭 rows，matcher 绝不发起任何 DB 查询。
+// ClaimNextWithCapability 按 Worker 能力角色原子领取最合适的 ready_to_render 任务。
 func (s *Store) ClaimNextWithCapability(
 	workerID, capability string,
 	acceptReuseOnGPU bool,
 	preferColdOnFull bool,
 	checkRemoteMaster bool,
 	matcher func(j *Job, remoteHashes map[string]string) bool,
+) (*Job, error) {
+	var wrapped func(j *Job, remoteSet map[string]struct{}) bool
+	if matcher != nil {
+		wrapped = func(j *Job, remoteSet map[string]struct{}) bool {
+			latest := make(map[string]string, len(remoteSet))
+			for key := range remoteSet {
+				parts := strings.Split(key, "|")
+				if len(parts) >= 2 {
+					latest[parts[0]] = parts[1]
+				}
+			}
+			return matcher(j, latest)
+		}
+	}
+	return s.ClaimNextWithFilter(workerID, capability, acceptReuseOnGPU, preferColdOnFull, checkRemoteMaster, nil, wrapped)
+}
+
+// RemoteMasterIndexKey builds the composite lookup key for multi-version S3 master matching inside ClaimNextWithFilter.
+func RemoteMasterIndexKey(tapeKey, clipsHash, profileHash string) string {
+	return tapeKey + "|" + clipsHash + "|" + profileHash
+}
+
+// ClaimNextWithFilter 按 Worker 能力角色与特性过滤器（canClaim）原子领取最合适的 ready_to_render 任务：
+//   - canClaim: 校验 Worker features 是否覆盖目标模板的 required_features（不满足时严格跳过，杜绝静默降级）；
+//   - compose_only: 仅领取 matcher(j, remoteSet)==true（命中本地同节点或远端母带且非 needs_record）的任务；
+//   - gpu_record: 优先领取冷录任务；若 acceptReuseOnGPU 为真且无冷录任务，可兜底领取复用任务；
+//   - full: 若 preferColdOnFull 为真（例如已有在线 compose_only 节点），优先冷录任务，否则按队首优先级直接领取。
+//
+// 严守 SetMaxOpenConns(1) 纪律：事务内先读完所有候选与全部活跃远端母带集合并关闭 rows，canClaim 与 matcher 绝不发起任何 DB 查询。
+func (s *Store) ClaimNextWithFilter(
+	workerID, capability string,
+	acceptReuseOnGPU bool,
+	preferColdOnFull bool,
+	checkRemoteMaster bool,
+	canClaim func(j *Job) bool,
+	matcher func(j *Job, remoteSet map[string]struct{}) bool,
 ) (*Job, error) {
 	capNorm := NormalizeWorkerCapability(capability)
 	tx, err := s.db.Begin()
@@ -2053,8 +1998,8 @@ func (s *Store) ClaimNextWithCapability(
 	}
 	defer tx.Rollback()
 
-	// 兼容默认快路径：full 且无需按母带分流时只取队首 1 条。
-	if capNorm == WorkerCapFull && (!preferColdOnFull || matcher == nil) {
+	// 兼容默认快路径：full 且无需按母带分流且无特性过滤时只取队首 1 条。
+	if capNorm == WorkerCapFull && canClaim == nil && (!preferColdOnFull || matcher == nil) {
 		row := tx.QueryRow(`SELECT `+jobColumns+` FROM jobs WHERE status = ? ORDER BY priority DESC, created_at ASC, rowid ASC LIMIT 1`, StatusReadyToRender)
 		j, err := scanJob(row)
 		if errors.Is(err, sql.ErrNoRows) {
@@ -2091,15 +2036,31 @@ func (s *Store) ClaimNextWithCapability(
 		return nil, nil
 	}
 
-	var remoteHashes map[string]string
+	if canClaim != nil {
+		filtered := candidates[:0]
+		for _, c := range candidates {
+			if canClaim(c) {
+				filtered = append(filtered, c)
+			}
+		}
+		candidates = filtered
+		if len(candidates) == 0 {
+			return nil, nil
+		}
+	}
+
+	var remoteSet map[string]struct{}
 	if checkRemoteMaster {
-		mrows, merr := tx.Query(`SELECT tape_key, clips_hash FROM master_tapes WHERE expires_at > ?`, time.Now().Unix())
+		mrows, merr := tx.Query(
+			`SELECT tape_key, clips_hash, recorder_profile_hash FROM master_tapes WHERE storage_backend = ? AND status = ? AND expires_at > ?`,
+			MasterBackendS3, MasterStatusActive, time.Now().Unix(),
+		)
 		if merr == nil {
-			remoteHashes = make(map[string]string)
+			remoteSet = make(map[string]struct{})
 			for mrows.Next() {
-				var k, h string
-				if serr := mrows.Scan(&k, &h); serr == nil {
-					remoteHashes[k] = h
+				var k, h, p string
+				if serr := mrows.Scan(&k, &h, &p); serr == nil {
+					remoteSet[RemoteMasterIndexKey(k, h, p)] = struct{}{}
 				}
 			}
 			mrows.Close()
@@ -2110,7 +2071,7 @@ func (s *Store) ClaimNextWithCapability(
 		if j == nil || j.NeedsRecord || matcher == nil {
 			return false
 		}
-		return matcher(j, remoteHashes)
+		return matcher(j, remoteSet)
 	}
 
 	var chosen *Job
@@ -2136,19 +2097,23 @@ func (s *Store) ClaimNextWithCapability(
 		if chosen == nil && acceptReuseOnGPU {
 			chosen = firstReuse
 		}
-	default: // full with preferColdOnFull
-		var firstReuse *Job
-		for _, c := range candidates {
-			if !isReuse(c) {
-				chosen = c
-				break
+	default: // full
+		if preferColdOnFull && matcher != nil {
+			var firstReuse *Job
+			for _, c := range candidates {
+				if !isReuse(c) {
+					chosen = c
+					break
+				}
+				if firstReuse == nil {
+					firstReuse = c
+				}
 			}
-			if firstReuse == nil {
-				firstReuse = c
+			if chosen == nil {
+				chosen = firstReuse
 			}
-		}
-		if chosen == nil {
-			chosen = firstReuse
+		} else {
+			chosen = candidates[0]
 		}
 	}
 
@@ -2158,8 +2123,20 @@ func (s *Store) ClaimNextWithCapability(
 	return s.commitClaimTx(tx, chosen, workerID)
 }
 
+func newLeaseToken() string {
+	var b [16]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return fmt.Sprintf("lease_%d", time.Now().UnixNano())
+	}
+	return hex.EncodeToString(b[:])
+}
+
+const defaultClaimLeaseDuration = 15 * time.Minute
+
 func (s *Store) commitClaimTx(tx *sql.Tx, j *Job, workerID string) (*Job, error) {
 	now := time.Now().Unix()
+	leaseToken := newLeaseToken()
+	leaseExpUnix := now + int64(defaultClaimLeaseDuration.Seconds())
 	var (
 		res sql.Result
 		err error
@@ -2170,11 +2147,11 @@ func (s *Store) commitClaimTx(tx *sql.Tx, j *Job, workerID string) (*Job, error)
 		if merr != nil {
 			return nil, merr
 		}
-		res, err = tx.Exec(`UPDATE jobs SET status = ?, stage = ?, stage_detail = '', progress = ?, worker_id = ?, highlights = ?, render_started_at = ?, updated_at = ? WHERE id = ? AND status = ?`,
-			StatusRendering, "claimed", 0, workerID, string(raw), now, now, j.ID, StatusReadyToRender)
+		res, err = tx.Exec(`UPDATE jobs SET status = ?, stage = ?, stage_detail = '', progress = ?, worker_id = ?, lease_token = ?, lease_expires_at = ?, highlights = ?, render_started_at = ?, updated_at = ? WHERE id = ? AND status = ?`,
+			StatusRendering, "claimed", 0, workerID, leaseToken, leaseExpUnix, string(raw), now, now, j.ID, StatusReadyToRender)
 	} else {
-		res, err = tx.Exec(`UPDATE jobs SET status = ?, stage = ?, stage_detail = '', progress = ?, worker_id = ?, render_started_at = ?, updated_at = ? WHERE id = ? AND status = ?`,
-			StatusRendering, "claimed", 0, workerID, now, now, j.ID, StatusReadyToRender)
+		res, err = tx.Exec(`UPDATE jobs SET status = ?, stage = ?, stage_detail = '', progress = ?, worker_id = ?, lease_token = ?, lease_expires_at = ?, render_started_at = ?, updated_at = ? WHERE id = ? AND status = ?`,
+			StatusRendering, "claimed", 0, workerID, leaseToken, leaseExpUnix, now, now, j.ID, StatusReadyToRender)
 	}
 	if err != nil {
 		return nil, err
@@ -2186,11 +2163,14 @@ func (s *Store) commitClaimTx(tx *sql.Tx, j *Job, workerID string) (*Job, error)
 		return nil, err
 	}
 	started := time.Unix(now, 0)
+	leaseExp := time.Unix(leaseExpUnix, 0).UTC()
 	j.Status = StatusRendering
 	j.Stage = "claimed"
 	j.StageDetail = ""
 	j.Progress = 0
 	j.WorkerID = workerID
+	j.LeaseToken = leaseToken
+	j.LeaseExpiresAt = &leaseExp
 	j.QueuePosition = 0
 	j.RenderStartedAt = &started
 	j.UpdatedAt = started
@@ -2224,7 +2204,7 @@ func (s *Store) ReleaseClaimedJob(id, workerID string, needsRecord bool) error {
 		nr = 1
 	}
 	now := time.Now().Unix()
-	res, err := tx.Exec(`UPDATE jobs SET status = ?, stage = 'requeued_needs_record', stage_detail = '', progress = 0, worker_id = '', render_started_at = 0, needs_record = CASE WHEN ? = 1 THEN 1 ELSE needs_record END, updated_at = ? WHERE id = ? AND status = ?`,
+	res, err := tx.Exec(`UPDATE jobs SET status = ?, stage = 'requeued_needs_record', stage_detail = '', progress = 0, worker_id = '', lease_token = '', lease_expires_at = 0, render_started_at = 0, needs_record = CASE WHEN ? = 1 THEN 1 ELSE needs_record END, updated_at = ? WHERE id = ? AND status = ?`,
 		StatusReadyToRender, nr, now, id, StatusRendering)
 	if err != nil {
 		return err
@@ -2293,7 +2273,7 @@ func (s *Store) ReapStale(now time.Time, renderTimeout, analyzeTimeout time.Dura
 		for _, item := range stale {
 			if item.retryCount < maxRetries {
 				res, err := tx.Exec(
-					`UPDATE jobs SET status = ?, stage = ?, stage_detail = '', progress = 0, retry_count = retry_count + 1, worker_id = '', render_started_at = 0, updated_at = ?
+					`UPDATE jobs SET status = ?, stage = ?, stage_detail = '', progress = 0, retry_count = retry_count + 1, worker_id = '', lease_token = '', lease_expires_at = 0, render_started_at = 0, updated_at = ?
 					 WHERE id = ? AND status = ?`,
 					StatusReadyToRender, "requeued_lease_timeout", nowSec, item.info.JobID, StatusRendering,
 				)

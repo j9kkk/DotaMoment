@@ -126,7 +126,7 @@ func (s *Server) simulateBatchDecisions(
 	}
 
 	now := time.Now()
-	masterAvailable := matchID > 0 && steam32ID > 0 && s.Store.HasMasterTape(matchID, steam32ID)
+	masterAvailable := matchID > 0 && steam32ID > 0 && s.HasMasterTape(matchID, steam32ID)
 
 	var (
 		initialBalance int
@@ -361,7 +361,7 @@ func (s *Server) handleEstimateBatch(w http.ResponseWriter, r *http.Request) {
 	var queueEst *billing.QueueEstimate
 	if calc := s.etaCalc(); calc != nil && len(sim.items) > 0 {
 		prio := sim.items[0].decision.Priority
-		hasMaster := req.MatchID > 0 && req.Steam32ID > 0 && s.Store.HasMasterTape(req.MatchID, req.Steam32ID)
+		hasMaster := req.MatchID > 0 && req.Steam32ID > 0 && s.HasMasterTape(req.MatchID, req.Steam32ID)
 		queueEst = calc.EstimateBeforeSubmit(prio, req.MatchID, req.Steam32ID, tplIDs, hasMaster, s.Workers, s.workerOfflineWindow(), s.ReadyRequireWorker)
 	}
 	writeJSON(w, http.StatusOK, BatchEstimateResponse{
@@ -580,12 +580,14 @@ func (s *Server) handleCreateBatch(w http.ResponseWriter, r *http.Request) {
 				MatchID:      req.MatchID,
 				Steam32ID:    req.Steam32ID,
 				TemplateID:   it.templateID,
+				TemplateHash: s.templateHashFor(it.templateID),
 				Priority:     priority,
 				Options:      it.effectiveOpts,
 				ClientIP:     clientIP,
 				UserID:       userID,
 				CostCredits:  costCredits,
 				BillingState: billingState,
+				ReuseQuoted:  dec.HasMasterTape,
 				ShareToken:   shareToken,
 			},
 			BeforeInsert: beforeInsert,

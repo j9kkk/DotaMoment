@@ -135,6 +135,8 @@ type Server struct {
 	AdminDevOpen bool
 	// MasterSyncEnabled 控制是否开启跨节点 S3 母带预签名同步（需 STORAGE_BACKEND=s3）。
 	MasterSyncEnabled bool
+	// LocalNodeID 标识控制面共享卷对应的本地节点 ID（用于 local 母带亲和匹配，默认 "local"）。
+	LocalNodeID string
 	// ClipsTTLDays 控制远端母带索引 master_tapes 的过期天数（默认 7）。
 	ClipsTTLDays int
 	// ShowcaseRequireApproval 控制投稿作品是否需管理员设为精选后才在公开广场展示（默认 false）。
@@ -270,6 +272,7 @@ func (s *Server) etaCalc() *ETACalculator {
 			dir = TemplatesDirFromEnv()
 		}
 		s.ETA.SetTemplatesDir(dir)
+		s.ETA.SetMasterTapeProbe(s.HasMasterTape)
 	}
 	return s.ETA
 }
@@ -843,7 +846,7 @@ func (s *Server) handleRecentMatches(w http.ResponseWriter, r *http.Request) {
 			mid := matches[i].MatchID
 			if ok, _ := replay.IsCompleteDem(s.Store.DemPath(mid)); ok ||
 				s.Store.HasValidPreview(mid, steam32ID) ||
-				s.Store.HasMasterTape(mid, steam32ID) {
+				s.HasMasterTape(mid, steam32ID) {
 				matches[i].ReplayExpired = false
 			}
 		}
@@ -1200,11 +1203,32 @@ func (s *Server) createJob(matchID, steam32ID int64, templateID string, opts *Re
 	if err != nil {
 		return nil, http.StatusInternalServerError, "生成任务 ID 失败"
 	}
-	job, err := s.Store.CreateWithOptionsAndIP(id, matchID, steam32ID, templateID, 0, opts, clientIP)
+	job, err := s.Store.CreateWithBillingTx(CreateParams{
+		ID:           id,
+		MatchID:      matchID,
+		Steam32ID:    steam32ID,
+		TemplateID:   templateID,
+		TemplateHash: s.templateHashFor(templateID),
+		Priority:     0,
+		Options:      opts,
+		ClientIP:     clientIP,
+		BillingState: BillingStateNone,
+		ReuseQuoted:  s.HasMasterTape(matchID, steam32ID),
+	}, nil)
 	if err != nil {
 		return nil, http.StatusInternalServerError, "创建任务失败: " + err.Error()
 	}
 	return job, 0, ""
+}
+
+func (s *Server) templateHashFor(templateID string) string {
+	snap, err := s.templateSnapshot()
+	if err == nil && snap != nil {
+		if sp, ok := snap.Get(templateID); ok {
+			return sp.TemplateHash
+		}
+	}
+	return ""
 }
 
 func (s *Server) evaluateCreatePolicy(
@@ -1230,7 +1254,7 @@ func (s *Server) evaluateCreatePolicy(
 		CustomTag:     opts.CustomTag,
 		CustomClips:   len(opts.CustomClips),
 		ClipSource:    effectiveClipSource,
-		HasMasterTape: s.Store.HasMasterTape(matchID, steam32ID),
+		HasMasterTape: s.HasMasterTape(matchID, steam32ID),
 	}
 	var activeSub *billing.Subscription
 	if id.Authenticated && id.User != nil {
@@ -1391,12 +1415,14 @@ func (s *Server) handleCreateJobAuthed(
 		MatchID:      req.MatchID,
 		Steam32ID:    req.Steam32ID,
 		TemplateID:   templateID,
+		TemplateHash: s.templateHashFor(templateID),
 		Priority:     decision.Priority,
 		Options:      effectiveOpts,
 		ClientIP:     clientIP,
 		UserID:       ownerKey,
 		CostCredits:  decision.CostCredits,
 		BillingState: billingState,
+		ReuseQuoted:  decision.HasMasterTape,
 		ShareToken:   shareToken,
 	}, func(tx *sql.Tx) error {
 		switch decision.BillingMode {
@@ -1822,11 +1848,144 @@ func (s *Server) handleCover(w http.ResponseWriter, r *http.Request) {
 	writeErr(w, http.StatusNotFound, "封面文件不存在")
 }
 
+// ClaimPayloadV2 strictly conforms to docs/schemas/claim_payload.v2.schema.json (Draft 2020-12).
+type ClaimPayloadV2 struct {
+	ProtocolVersion   int                   `json:"protocol_version"`
+	JobID             string                `json:"job_id"`
+	LeaseToken        string                `json:"lease_token"`
+	LeaseExpiresAt    int64                 `json:"lease_expires_at"`
+	MatchID           int64                 `json:"match_id"`
+	Steam32ID         int64                 `json:"steam32_id"`
+	AnalysisID        string                `json:"analysis_id"`
+	ReplayLocalPath   string                `json:"replay_local_path,omitempty"`
+	ReplayDownloadURL string                `json:"replay_download_url,omitempty"`
+	Highlights        analyzer.HighlightsV2 `json:"highlights"`
+	TemplateSnapshot  templatespec.Spec     `json:"template_snapshot"`
+	Master            MasterDirective       `json:"master"`
+	RenderOptions     WorkerRenderOptions   `json:"render_options"`
+}
+
+type claimRequestBody struct {
+	WorkerID        string   `json:"worker_id"`
+	NodeID          string   `json:"node_id"`
+	ProtocolVersion int      `json:"protocol_version"`
+	Capability      string   `json:"capability"`
+	Capabilities    []string `json:"capabilities"`
+	Features        []string `json:"features"`
+}
+
+func defaultLegacyWorkerFeatures() []string {
+	return []string{"segmenter.standard", "segmenter.montage"}
+}
+
+func deriveCapabilityFromList(caps []string, fallback string) string {
+	if len(caps) == 0 {
+		return NormalizeWorkerCapability(fallback)
+	}
+	var hasRecord, hasCompose bool
+	for _, c := range caps {
+		switch strings.ToLower(strings.TrimSpace(c)) {
+		case "record", "gpu", WorkerCapGPURecord:
+			hasRecord = true
+		case "compose", "cpu", WorkerCapComposeOnly:
+			hasCompose = true
+		case "full":
+			hasRecord = true
+			hasCompose = true
+		}
+	}
+	switch {
+	case hasRecord && hasCompose:
+		return WorkerCapFull
+	case hasCompose:
+		return WorkerCapComposeOnly
+	case hasRecord:
+		return WorkerCapGPURecord
+	default:
+		return NormalizeWorkerCapability(fallback)
+	}
+}
+
+func (s *Server) resolveClaimTemplateSpec(templateID string) templatespec.Spec {
+	snap, err := s.templateSnapshot()
+	if err == nil && snap != nil {
+		if sp, ok := snap.Get(templateID); ok {
+			return sp
+		}
+	}
+	return templatespec.FallbackSpec(templateID)
+}
+
 func (s *Server) handleClaim(w http.ResponseWriter, r *http.Request) {
-	workerID := WorkerIDFromRequest(r)
-	capability := WorkerCapabilityFromRequest(r)
+	var body claimRequestBody
+	var featuresExplicit bool
+	var protoExplicit bool
+	if r.Body != nil {
+		raw, rerr := io.ReadAll(io.LimitReader(r.Body, 16<<10))
+		if rerr == nil && len(bytes.TrimSpace(raw)) > 0 {
+			if err := json.Unmarshal(raw, &body); err != nil {
+				writeErr(w, http.StatusBadRequest, "claim 请求体不是合法 JSON")
+				return
+			}
+			var rawMap map[string]json.RawMessage
+			if json.Unmarshal(raw, &rawMap) == nil {
+				_, featuresExplicit = rawMap["features"]
+				_, protoExplicit = rawMap["protocol_version"]
+			}
+		}
+	}
+
+	// 1. 协议版本握手（docs/contracts.md §2）：请求体或请求头任意一侧显式上报非 2 版本时返回 426 Upgrade Required。
+	if hdr := strings.TrimSpace(r.Header.Get("X-Worker-Protocol-Version")); hdr != "" {
+		if parsed, err := strconv.Atoi(hdr); err != nil || parsed != 2 {
+			writeJSON(w, http.StatusUpgradeRequired, map[string]any{
+				"error":                     "unsupported worker protocol_version; expected 2",
+				"code":                      "UPGRADE_REQUIRED",
+				"required_protocol_version": 2,
+			})
+			return
+		}
+	}
+	if protoExplicit && body.ProtocolVersion != 2 {
+		writeJSON(w, http.StatusUpgradeRequired, map[string]any{
+			"error":                     "unsupported worker protocol_version; expected 2",
+			"code":                      "UPGRADE_REQUIRED",
+			"required_protocol_version": 2,
+		})
+		return
+	}
+	protoVer := 2
+
+	workerID := ValidWorkerID(body.WorkerID)
+	if workerID == "" {
+		workerID = WorkerIDFromRequest(r)
+	}
+	nodeID := strings.TrimSpace(body.NodeID)
+	if nodeID == "" {
+		nodeID = strings.TrimSpace(r.Header.Get("X-Worker-Node-ID"))
+	}
+	if nodeID == "" {
+		nodeID = strings.TrimSpace(s.LocalNodeID)
+	}
+	if nodeID == "" {
+		nodeID = DefaultLocalNodeID
+	}
+
+	capFallback := strings.TrimSpace(body.Capability)
+	if capFallback == "" {
+		capFallback = WorkerCapabilityFromRequest(r)
+	}
+	capability := deriveCapabilityFromList(body.Capabilities, capFallback)
 	acceptReuse := WorkerAcceptReuseFromRequest(r)
-	s.touchWorkerWithCapability(workerID, capability)
+
+	workerFeatures := body.Features
+	if !featuresExplicit {
+		workerFeatures = defaultLegacyWorkerFeatures()
+	}
+
+	if s.Workers != nil {
+		s.Workers.TouchWithProfile(workerID, capability, nodeID, protoVer, workerFeatures, time.Now())
+	}
 
 	hasComposeWorkers := false
 	if s.Workers != nil {
@@ -1834,21 +1993,56 @@ func (s *Server) handleClaim(w http.ResponseWriter, r *http.Request) {
 		hasComposeWorkers = byCap[WorkerCapComposeOnly] > 0
 	}
 
-	checkRemote := s.masterPresigner() != nil
-	matcher := func(j *Job, remoteHashes map[string]string) bool {
-		analyzer.NormalizeHighlightsCameras(j.Highlights)
-		if s.Store.MatchesLocalMasterTape(j) {
-			return true
+	// 预先读取模板快照（只读内存缓存，绝不在 SQLite 事务内触发慢 IO）。
+	tplSnap, _ := s.templateSnapshot()
+	canClaim := func(j *Job) bool {
+		if j == nil {
+			return false
 		}
-		if checkRemote && len(remoteHashes) > 0 {
-			if sig := ClipsSignature(j.Highlights); sig != "" && remoteHashes[masterTapeKey(j.MatchID, j.Steam32ID)] == sig {
+		var spec templatespec.Spec
+		if tplSnap != nil {
+			if sp, ok := tplSnap.Get(j.TemplateID); ok {
+				spec = sp
+			} else {
+				spec = templatespec.FallbackSpec(j.TemplateID)
+			}
+		} else {
+			spec = templatespec.FallbackSpec(j.TemplateID)
+		}
+		return WorkerHasAllFeatures(workerFeatures, spec.RequiredFeatures)
+	}
+
+	localNode := strings.TrimSpace(s.LocalNodeID)
+	if localNode == "" {
+		localNode = DefaultLocalNodeID
+	}
+	defaultProf := DefaultRecorderProfile()
+	defaultProfHash := defaultProf.Hash()
+	checkRemote := s.masterPresigner() != nil
+	mts := s.MasterTapes()
+	matcher := func(j *Job, remoteSet map[string]struct{}) bool {
+		if j == nil || j.NeedsRecord || j.Highlights == nil {
+			return false
+		}
+		analyzer.NormalizeHighlightsCameras(j.Highlights)
+		// 本地磁盘亲和匹配：仅当 worker node_id 匹配控制面本地卷时命中本地母带。
+		if nodeID == localNode {
+			dir := filepath.Join(s.Store.ClipsDir(), masterTapeKey(j.MatchID, j.Steam32ID))
+			if mts.verifyLocalMasterDir(dir, j.Highlights, defaultProf) {
 				return true
+			}
+		}
+		if checkRemote && len(remoteSet) > 0 {
+			if sig := ComputeClipsSignature(j.Highlights, defaultProf); sig != "" {
+				if _, ok := remoteSet[RemoteMasterIndexKey(masterTapeKey(j.MatchID, j.Steam32ID), sig, defaultProfHash)]; ok {
+					return true
+				}
 			}
 		}
 		return false
 	}
 
-	job, err := s.Store.ClaimNextWithCapability(workerID, capability, acceptReuse, hasComposeWorkers, checkRemote, matcher)
+	job, err := s.Store.ClaimNextWithFilter(workerID, capability, acceptReuse, hasComposeWorkers, checkRemote, canClaim, matcher)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, "领取任务失败: "+err.Error())
 		return
@@ -1857,28 +2051,78 @@ func (s *Server) handleClaim(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
-	analyzer.NormalizeHighlightsCameras(job.Highlights)
-	matchedLocal, matchedRemote := s.matchJobMasterTape(job)
-	s.recordWorkerClaimWithCapability(workerID, capability)
 
-	resp := map[string]any{
-		"job_id":                job.ID,
-		"match_id":              job.MatchID,
-		"steam32_id":            job.Steam32ID,
-		"template_id":           job.TemplateID,
-		"highlights":            job.Highlights,
-		"replay_download_url":   fmt.Sprintf("/api/worker/jobs/%s/replay", job.ID),
-		"replay_local_path":     s.Store.DemPath(job.MatchID),
-		"render_options":        job.WorkerRenderOptions(),
-		"master_expected_reuse": matchedLocal || matchedRemote != nil,
-	}
-	if matchedRemote != nil {
-		resp["remote_master"] = map[string]any{
-			"available":  true,
-			"clips_hash": matchedRemote.ClipsHash,
+	analyzer.NormalizeHighlightsCameras(job.Highlights)
+	if job.Highlights != nil {
+		if job.Highlights.MatchID == 0 {
+			job.Highlights.MatchID = job.MatchID
+		}
+		if job.Highlights.Steam32ID == 0 {
+			job.Highlights.Steam32ID = job.Steam32ID
 		}
 	}
-	writeJSON(w, http.StatusOK, resp)
+
+	directive := mts.Resolve(job, nodeID, defaultProf)
+
+	// 决策 D-06：若建单时已按复用报价（reuse_quoted=true），但 claim 时实际未命中母带（被清理或签名变化），
+	// 平台承担差价，记录指标与结构化日志，照常下发 record，绝不向用户补扣。
+	if job.ReuseQuoted && directive.Action == MasterActionRecord {
+		if s.Metrics != nil {
+			s.Metrics.IncMasterTapeEvent("quoted_reuse_missed")
+		}
+		s.logger().Warn("master reuse quoted at creation but missed at claim; platform absorbs cost delta (D-06)",
+			"master_outcome", "quoted_reuse_missed",
+			"job_id", job.ID,
+			"match_id", job.MatchID,
+			"steam32_id", job.Steam32ID,
+			"worker_id", workerID,
+			"node_id", nodeID,
+			"cost_credits", job.CostCredits,
+		)
+	}
+
+	if s.Workers != nil {
+		s.Workers.RecordClaimWithProfile(workerID, capability, nodeID, protoVer, workerFeatures, time.Now())
+	}
+
+	analysisID := strings.TrimSpace(job.AnalysisID)
+	if analysisID == "" {
+		analysisID = "an_" + job.ID
+	}
+	leaseToken := strings.TrimSpace(job.LeaseToken)
+	if leaseToken == "" {
+		leaseToken = newLeaseToken()
+	}
+	leaseExpiresAt := time.Now().Add(defaultClaimLeaseDuration).UTC().Unix()
+	if job.LeaseExpiresAt != nil && !job.LeaseExpiresAt.IsZero() {
+		leaseExpiresAt = job.LeaseExpiresAt.UTC().Unix()
+	}
+
+	spec := s.resolveClaimTemplateSpec(job.TemplateID)
+	hlV2 := job.Highlights.ToContractV2()
+	if hlV2.MatchID == 0 {
+		hlV2.MatchID = job.MatchID
+	}
+	if hlV2.Steam32ID == 0 {
+		hlV2.Steam32ID = job.Steam32ID
+	}
+
+	payload := ClaimPayloadV2{
+		ProtocolVersion:   2,
+		JobID:             job.ID,
+		LeaseToken:        leaseToken,
+		LeaseExpiresAt:    leaseExpiresAt,
+		MatchID:           job.MatchID,
+		Steam32ID:         job.Steam32ID,
+		AnalysisID:        analysisID,
+		ReplayLocalPath:   s.Store.DemPath(job.MatchID),
+		ReplayDownloadURL: fmt.Sprintf("/api/worker/jobs/%s/replay", job.ID),
+		Highlights:        hlV2,
+		TemplateSnapshot:  spec,
+		Master:            directive,
+		RenderOptions:     job.WorkerRenderOptions(),
+	}
+	writeJSON(w, http.StatusOK, payload)
 }
 
 func (s *Server) handleWorkerReplay(w http.ResponseWriter, r *http.Request) {
@@ -2564,19 +2808,51 @@ func (s *Server) analyzeWithForce(jobID string, matchID, steam32ID int64, opts *
 	var (
 		h                *analyzer.Highlights
 		demPath          string
+		analysisID       string
+		analyzerVersion  string
 		usedPreviewCache bool
 	)
 
-	// 1. 预览缓存直通加速：无需竞争 downloadSlots / analyzeSlots，毫秒级直达 ready_to_render。
+	// 1. 快照直通加速（D-05）：无需竞争 downloadSlots / analyzeSlots，毫秒级直达 ready_to_render。
+	//    优先级：活跃母带快照（隔离引擎升级，且即使 .dem 已过期仍可换模板零重录） > 有效预览缓存 > 最新分析记录。
 	if !force && (opts == nil || len(opts.CustomClips) == 0) {
-		if prev, perr := s.Store.GetValidPreview(matchID, steam32ID, time.Now()); perr == nil && prev != nil && prev.Highlights != nil {
+		if mh, mAnalysisID, mVer, ok := s.MasterTapes().FindReusableSnapshot(matchID, steam32ID); ok && mh != nil {
+			h = mh
+			demPath = s.Store.DemPath(matchID)
+			analysisID = mAnalysisID
+			analyzerVersion = mVer
+			if analysisID == "" {
+				if an, aerr := s.Store.EnsureAnalysisForSnapshot(matchID, steam32ID, mh, AnalysisSourceMaster, mVer, demPath, time.Now()); aerr == nil && an != nil {
+					analysisID = an.ID
+					if analyzerVersion == "" {
+						analyzerVersion = an.AnalyzerVersion
+					}
+					_ = s.Store.BackfillMasterTapeAnalysisID(matchID, steam32ID, an.ClipsSignature, an.ID)
+				}
+			}
+			usedPreviewCache = true
+		} else if prev, perr := s.Store.GetValidPreview(matchID, steam32ID, time.Now()); perr == nil && prev != nil && prev.Highlights != nil {
 			candDem := prev.ReplayPath
 			if candDem == "" {
 				candDem = s.Store.DemPath(matchID)
 			}
-			if ok, _ := replay.IsCompleteDem(candDem); ok {
+			if ok, _ := replay.IsCompleteDem(candDem); ok || s.HasMasterTape(matchID, steam32ID) {
 				h = prev.Highlights
 				demPath = candDem
+				analysisID = prev.AnalysisID
+				analyzerVersion = prev.AnalyzerVersion
+				usedPreviewCache = true
+			}
+		} else if latest, lerr := s.Store.LatestAnalysis(matchID, steam32ID, time.Now()); lerr == nil && latest != nil && latest.Highlights != nil {
+			candDem := latest.ReplayPath
+			if candDem == "" {
+				candDem = s.Store.DemPath(matchID)
+			}
+			if ok, _ := replay.IsCompleteDem(candDem); ok || s.HasMasterTape(matchID, steam32ID) {
+				h = latest.Highlights
+				demPath = candDem
+				analysisID = latest.ID
+				analyzerVersion = latest.AnalyzerVersion
 				usedPreviewCache = true
 			}
 		}
@@ -2661,7 +2937,25 @@ func (s *Server) analyzeWithForce(jobID string, matchID, steam32ID int64, opts *
 		}
 		return
 	}
-	if err := s.Store.SetReadyToRender(jobID, h, demPath); err != nil {
+	if analysisID == "" {
+		src := AnalysisSourceJob
+		if len(customClips) > 0 {
+			src = AnalysisSourceCustom
+		}
+		if an, aerr := s.Store.CreateAnalysis(Analysis{
+			MatchID:          matchID,
+			Steam32ID:        steam32ID,
+			Source:           src,
+			AnalyzerVersion:  analyzerVersion,
+			Highlights:       h,
+			MatchDurationSec: h.MatchDurationSec,
+			ReplayPath:       demPath,
+		}); aerr == nil && an != nil {
+			analysisID = an.ID
+			analyzerVersion = an.AnalyzerVersion
+		}
+	}
+	if err := s.Store.SetReadyToRenderWithAnalysis(jobID, h, demPath, analysisID, analyzerVersion); err != nil {
 		if errors.Is(err, ErrNotAnalyzing) {
 			s.logger().Warn("job left analyzing state before SetReadyToRender, skipping overwrite", "job_id", jobID)
 			return
@@ -3130,11 +3424,13 @@ func (s *Server) EnqueueCreatorAutoRender(ctx context.Context, userID string, ma
 			MatchID:      matchID,
 			Steam32ID:    steam32ID,
 			TemplateID:   templateID,
+			TemplateHash: s.templateHashFor(templateID),
 			Priority:     billing.PriorityCreatorSub,
 			Options:      opts,
 			UserID:       uid,
 			CostCredits:  0,
 			BillingState: BillingStateSubQuota,
+			ReuseQuoted:  s.HasMasterTape(matchID, steam32ID),
 			ShareToken:   shareToken,
 		}, func(tx *sql.Tx) error {
 			return s.BillingStore.ConsumeSubQuotaTx(tx, sub.ID)

@@ -24,7 +24,7 @@
           "combat",
           "landscape"
         ],
-        "template_hash": "9db748077ae690f9b285acc3fb3ca04ed0e06996e30805b2e32a3090cf066f2a",
+        "template_hash": "a3bbeb64a296a8a369ba765138166dd8c587ac3ba289a48e41c35074946b92f4",
         "tier": "free",
         "width": 1920
       },
@@ -50,7 +50,7 @@
           "hype",
           "portrait"
         ],
-        "template_hash": "45d7aae8895cdf5d35702943f8a940bdc188d665b27d30c3da7012b0055d6233",
+        "template_hash": "d7fbdff04c8cfcd824f8065b68db80569b0aef9a781118f9c75751be74eb80dc",
         "tier": "premium",
         "width": 1080
       },
@@ -76,7 +76,7 @@
           "hype",
           "portrait"
         ],
-        "template_hash": "173174d2a9b060064f344ef0a74154f5e4604d170772602b03ea27be16191bf2",
+        "template_hash": "5a8e89f1b135a072456aa03231c526684da305dc7f90234abfb654fc5f8b82c1",
         "tier": "premium",
         "width": 1080
       },
@@ -102,7 +102,7 @@
           "clean",
           "landscape"
         ],
-        "template_hash": "b06a0acb6e2d0ad5fe0cdf17e646aba62b04087fd99ab63a4e963c64789021ad",
+        "template_hash": "87b6dfacf7788ffbac5b2b9aa4a4609adf440d22781ee8d673ad67e120b3bb84",
         "tier": "free",
         "width": 1920
       },
@@ -127,7 +127,7 @@
           "clean",
           "portrait"
         ],
-        "template_hash": "7a640b3b239e248ad7d62df45e3cf3d731990a9b209b900fbfc7640ffeb68582",
+        "template_hash": "9719f5b501de6a8d63c77680e9f88890b90fad893e72a33524879d98f18b7789",
         "tier": "free",
         "width": 1080
       }

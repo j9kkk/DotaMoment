@@ -10,6 +10,8 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	"github.com/j9kkk/dotamoment/internal/db/migrate"
 )
 
 // 支付通道、订单状态与角色常量。
@@ -119,35 +121,12 @@ func NewStore(db *sql.DB) (*Store, error) {
 // DB 返回底层共享数据库连接，供事务编排使用。
 func (s *Store) DB() *sql.DB { return s.db }
 
-// Migrate 幂等创建 orders 表与索引。
+// Migrate 委托统一数据库迁移器初始化 orders 表与索引。
 func (s *Store) Migrate() error {
-	const schema = `
-CREATE TABLE IF NOT EXISTS orders (
-	order_no TEXT PRIMARY KEY,
-	user_id TEXT NOT NULL,
-	sku TEXT NOT NULL,
-	title TEXT NOT NULL,
-	amount_fen INTEGER NOT NULL,
-	currency TEXT NOT NULL DEFAULT 'CNY',
-	channel TEXT NOT NULL DEFAULT 'native',
-	provider TEXT NOT NULL,
-	status TEXT NOT NULL DEFAULT 'pending',
-	pay_url TEXT NOT NULL DEFAULT '',
-	prepay_params_json TEXT NOT NULL DEFAULT '',
-	provider_trade_no TEXT NOT NULL DEFAULT '',
-	raw_notify TEXT NOT NULL DEFAULT '',
-	paid_at INTEGER NOT NULL DEFAULT 0,
-	expires_at INTEGER NOT NULL,
-	created_at INTEGER NOT NULL,
-	updated_at INTEGER NOT NULL
-);
-CREATE INDEX IF NOT EXISTS idx_orders_user_created ON orders(user_id, created_at DESC);
-CREATE INDEX IF NOT EXISTS idx_orders_status_exp ON orders(status, expires_at);
-`
-	if _, err := s.db.Exec(schema); err != nil {
-		return fmt.Errorf("migrate orders table failed: %w", err)
+	if s == nil || s.db == nil {
+		return errors.New("payment store requires non-nil *sql.DB")
 	}
-	return nil
+	return migrate.Apply(s.db)
 }
 
 // Create 插入一条新的支付订单记录。

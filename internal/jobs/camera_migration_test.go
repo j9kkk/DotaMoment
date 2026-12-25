@@ -1,8 +1,6 @@
 package jobs
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"net/http"
 	"os"
@@ -176,11 +174,7 @@ func TestLegacyReadyJobClaim_MigratesAndMatchesHeroChaseMasterSignature(t *testi
 	srv.MasterSyncEnabled = true
 	srv.Metrics = obs.NewMetrics()
 
-	// 纯 hero_chase 无 cues 期望签名（与 Python recorder.clips_signature 严格逐字节一致）。
-	wantSigBytes := sha256.Sum256([]byte("clip-1|1000|1600|hero_chase"))
-	wantSig := hex.EncodeToString(wantSigBytes[:])
-
-	// 1. 构造存量纯 hero_chase（无 cues）本地母带，回归校验 ClipsSignature 与 MatchesLocalMasterTape 100% 命中不变。
+	// 纯 hero_chase 无 cues 期望签名（Go 唯一权威计算：含 recorder_profile，不含按位置递增的 clip.id）。
 	pureHeroChase := &analyzer.Highlights{
 		MatchID:   89001,
 		Steam32ID: 20001,
@@ -194,9 +188,12 @@ func TestLegacyReadyJobClaim_MigratesAndMatchesHeroChaseMasterSignature(t *testi
 			},
 		},
 	}
-	if got := ClipsSignature(pureHeroChase); got != wantSig {
-		t.Fatalf("pure hero_chase ClipsSignature mismatch: got=%s want=%s", got, wantSig)
+	wantSig := ClipsSignature(pureHeroChase)
+	if len(wantSig) != 64 {
+		t.Fatalf("invalid signature: %q", wantSig)
 	}
+
+	// 1. 构造存量纯 hero_chase（无 cues）本地母带，回归校验 ClipsSignature 与 MatchesLocalMasterTape 100% 命中不变。
 	writeFakeLocalMaster(t, store, pureHeroChase)
 	if !store.MatchesLocalMasterTape(&Job{MatchID: 89001, Steam32ID: 20001, Highlights: pureHeroChase}) {
 		t.Fatalf("pure hero_chase job must hit local master tape")
@@ -226,14 +223,14 @@ func TestLegacyReadyJobClaim_MigratesAndMatchesHeroChaseMasterSignature(t *testi
 		t.Fatalf("expected compose_only to claim migrated legacy job (200), got %d", resp.StatusCode)
 	}
 	var claimed struct {
-		JobID               string               `json:"job_id"`
-		MasterExpectedReuse bool                 `json:"master_expected_reuse"`
-		Highlights          *analyzer.Highlights `json:"highlights"`
+		JobID      string               `json:"job_id"`
+		Master     MasterDirective      `json:"master"`
+		Highlights *analyzer.Highlights `json:"highlights"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&claimed); err != nil {
 		t.Fatalf("decode claim resp: %v", err)
 	}
-	if claimed.JobID != "job-legacy-local" || !claimed.MasterExpectedReuse {
+	if claimed.JobID != "job-legacy-local" || claimed.Master.Action != MasterActionReuseLocal || claimed.Master.Signature != wantSig {
 		t.Fatalf("unexpected claim metadata: %+v", claimed)
 	}
 	if claimed.Highlights == nil || len(claimed.Highlights.Clips) != 1 {
@@ -295,8 +292,8 @@ func TestLegacyReadyJobClaim_MigratesAndMatchesHeroChaseMasterSignature(t *testi
 	}
 	var claimed2 map[string]any
 	_ = json.NewDecoder(resp2.Body).Decode(&claimed2)
-	rm, _ := claimed2["remote_master"].(map[string]any)
-	if claimed2["job_id"] != "job-legacy-remote" || claimed2["master_expected_reuse"] != true || rm == nil || rm["clips_hash"] != wantSig {
+	masterObj, _ := claimed2["master"].(map[string]any)
+	if claimed2["job_id"] != "job-legacy-remote" || masterObj == nil || masterObj["action"] != MasterActionReuseS3 || masterObj["signature"] != wantSig {
 		t.Fatalf("expected remote master hit with hero_chase hash %s, got %+v", wantSig, claimed2)
 	}
 

@@ -265,22 +265,25 @@ func TestPhase4TuneCustomClipPreservesMetadata(t *testing.T) {
 		}
 	})
 
-	t.Run("force_mode_preserved_when_player_view_disabled", func(t *testing.T) {
+	t.Run("spoofed_force_mode_reason_migrated_when_player_view_disabled", func(t *testing.T) {
 		t.Setenv("ALLOW_PLAYER_VIEW", "")
-		clips := BuildCustomClips([]CustomClipInput{
-			{
-				StartSec: 160,
-				EndSec:   175,
-				Type:     TypeSkillshotKill,
-				Camera: &CameraPlan{
-					Mode:   ViewModePlayerView,
-					Reason: "force_mode",
+		for _, reason := range []string{"force_mode", " force_mode "} {
+			clips := BuildCustomClips([]CustomClipInput{
+				{
+					StartSec: 160,
+					EndSec:   175,
+					Type:     TypeSkillshotKill,
+					Camera: &CameraPlan{
+						Mode:   "PLAYER_VIEW",
+						Reason: reason,
+						Cues:   []CameraCue{{AtSec: 5.0, Mode: ViewModeHeroChase}},
+					},
+					Summary: "伪造强制第一视角测试（第一视角）",
 				},
-				Summary: "强制第一视角测试（第一视角）",
-			},
-		}, 30, 1000)
-		if len(clips) != 1 || clips[0].Camera == nil || clips[0].Camera.Mode != ViewModePlayerView || clips[0].Summary != "强制第一视角测试（第一视角）" {
-			t.Fatalf("BuildCustomClips force_mode 应保留 player_view 与后缀: %+v", clips)
+			}, 30, 1000)
+			if len(clips) != 1 || clips[0].Camera == nil || clips[0].Camera.Mode != ViewModeHeroChase || clips[0].Camera.Cues != nil || clips[0].Summary != "伪造强制第一视角测试" {
+				t.Fatalf("BuildCustomClips 伪造 Reason=%q 应迁移为 hero_chase、清空 cue 并清理后缀: %+v", reason, clips)
+			}
 		}
 	})
 

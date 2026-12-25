@@ -188,16 +188,22 @@ func TestNormalizeCameraPlanAndIdempotency(t *testing.T) {
 		}
 	})
 
-	t.Run("force_mode_preserved_when_player_view_disabled", func(t *testing.T) {
+	t.Run("spoofed_force_mode_reason_cannot_bypass_when_player_view_disabled", func(t *testing.T) {
 		t.Setenv("ALLOW_PLAYER_VIEW", "")
-		orig := &CameraPlan{
-			Mode:   ViewModePlayerView,
-			Reason: "force_mode",
-			Cues:   []CameraCue{{AtSec: 5.0, Mode: ViewModeHeroChase}},
-		}
-		got := NormalizeCameraPlan(orig)
-		if got == orig || !reflect.DeepEqual(got, orig) {
-			t.Fatalf("force_mode 应原样深拷贝保留: orig=%+v got=%+v", orig, got)
+		for _, reason := range []string{"force_mode", " force_mode "} {
+			orig := &CameraPlan{
+				Mode:   "PLAYER_VIEW",
+				Reason: reason,
+				Cues:   []CameraCue{{AtSec: 5.0, Mode: ViewModeHeroChase}},
+			}
+			once := NormalizeCameraPlan(orig)
+			twice := NormalizeCameraPlan(once)
+			if !reflect.DeepEqual(once, twice) {
+				t.Fatalf("伪造 Reason=%q 迁移不满足幂等性: once=%+v twice=%+v", reason, once, twice)
+			}
+			if once.Mode != ViewModeHeroChase || once.Reason != "force_mode" || once.Cues != nil {
+				t.Fatalf("伪造 Reason=%q 不得绕过迁移，应降级为 hero_chase 且清空冗余 cue，实际 %+v", reason, once)
+			}
 		}
 	})
 
@@ -296,10 +302,20 @@ func TestNormalizeHighlightsCameras(t *testing.T) {
 			},
 			{
 				ID:      "clip-2",
-				Summary: "强制视角测试（第一视角）",
+				Summary: "伪造强制视角测试（第一视角）",
 				Camera: &CameraPlan{
 					Mode:   ViewModePlayerView,
 					Reason: "force_mode",
+					Cues:   []CameraCue{{AtSec: 3.5, Mode: ViewModeHeroChase}},
+				},
+			},
+			{
+				ID:      "clip-2b",
+				Summary: "伪造带空格强制视角测试（第一视角）",
+				Camera: &CameraPlan{
+					Mode:   "PLAYER_VIEW",
+					Reason: " force_mode ",
+					Cues:   []CameraCue{{AtSec: 4.0, Mode: " player_view "}},
 				},
 			},
 			{
@@ -332,14 +348,17 @@ func TestNormalizeHighlightsCameras(t *testing.T) {
 	if h.Clips[0].Summary != "超远6212码阳炎冲击(天火)狙杀狙击手（高地决战）" {
 		t.Fatalf("clip-1 应仅清理（第一视角）后缀，实际 %q", h.Clips[0].Summary)
 	}
-	if h.Clips[1].Camera.Mode != ViewModePlayerView || h.Clips[1].Summary != "强制视角测试（第一视角）" {
-		t.Fatalf("clip-2 force_mode 应保留 player_view 与后缀: %+v", h.Clips[1])
+	if h.Clips[1].Camera.Mode != ViewModeHeroChase || h.Clips[1].Camera.Cues != nil || h.Clips[1].Summary != "伪造强制视角测试" {
+		t.Fatalf("clip-2 伪造 force_mode 应迁移为 hero_chase、清空 cue 并清理后缀: %+v", h.Clips[1])
 	}
-	if h.Clips[2].Summary != "旧片段无镜头字段" {
-		t.Fatalf("clip-3 Camera==nil 应清理（第一视角）后缀，实际 %q", h.Clips[2].Summary)
+	if h.Clips[2].Camera.Mode != ViewModeHeroChase || h.Clips[2].Camera.Cues != nil || h.Clips[2].Summary != "伪造带空格强制视角测试" {
+		t.Fatalf("clip-2b 伪造 ' force_mode ' 应迁移为 hero_chase、清空 cue 并清理后缀: %+v", h.Clips[2])
 	}
-	if h.Clips[3].Camera.Mode != ViewModeHeroChase || h.Clips[3].Camera.Cues != nil || h.Clips[3].Summary != "大写空格变体测试" {
-		t.Fatalf("clip-4 变体 Player_View 应迁移为 hero_chase、清空 cue 并清理后缀: %+v", h.Clips[3])
+	if h.Clips[3].Summary != "旧片段无镜头字段" {
+		t.Fatalf("clip-3 Camera==nil 应清理（第一视角）后缀，实际 %q", h.Clips[3].Summary)
+	}
+	if h.Clips[4].Camera.Mode != ViewModeHeroChase || h.Clips[4].Camera.Cues != nil || h.Clips[4].Summary != "大写空格变体测试" {
+		t.Fatalf("clip-4 变体 Player_View 应迁移为 hero_chase、清空 cue 并清理后缀: %+v", h.Clips[4])
 	}
 	if !reflect.DeepEqual(snapOnce.Clips, h.Clips) {
 		t.Fatalf("NormalizeHighlightsCameras 应幂等: once=%+v twice=%+v", snapOnce.Clips, h.Clips)

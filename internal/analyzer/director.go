@@ -65,10 +65,11 @@ func canonicalViewMode(raw ViewMode) ViewMode {
 
 // NormalizeCameraPlan 对单段 CameraPlan 执行幂等迁移，返回深拷贝后的新指针（plan == nil 时返回 nil）。
 // 会先对 Reason 做 TrimSpace、对 Mode 与各 Cue.Mode 做 TrimSpace+ToLower 规范化（空或未知模式归为 hero_chase）；
-// 当 AllowPlayerViewEnabled() 为 false 且 plan.Reason != "force_mode" 时：
+// 当 AllowPlayerViewEnabled() 为 false 时（不信任任何外部序列化传入的 Reason，包括 "force_mode"）：
 //   - 将 player_view 迁移为 hero_chase；
 //   - 将 cues 中的 player_view 迁移为 hero_chase；
 //   - 若最终 plan.Mode == hero_chase，过滤掉无意义的纯切回兜底 cue（Mode==hero_chase && SubjectSlot==nil && !ShoulderView）。
+// 说明：显式配置的 L1 DirectorConfig.ForceMode 在 CameraDirector.Plan 中直接生效，不经过本函数。
 func NormalizeCameraPlan(plan *CameraPlan) *CameraPlan {
 	if plan == nil {
 		return nil
@@ -79,7 +80,7 @@ func NormalizeCameraPlan(plan *CameraPlan) *CameraPlan {
 	for i := range out.Cues {
 		out.Cues[i].Mode = canonicalViewMode(out.Cues[i].Mode)
 	}
-	if AllowPlayerViewEnabled() || out.Reason == "force_mode" {
+	if AllowPlayerViewEnabled() {
 		return out
 	}
 	if out.Mode == ViewModePlayerView {

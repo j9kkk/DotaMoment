@@ -25,7 +25,12 @@ func TestIndexHTMLPreservesClassicSinglePage(t *testing.T) {
 func TestDistFSAndSPAIndexHTML(t *testing.T) {
 	fsys, ok := web.DistFS()
 	if !ok || fsys == nil {
-		t.Fatal("web.DistFS() expected ok=true with built React bundle in web/dist")
+		// D-13: web/dist/* build artifacts are not committed to git (only .keep is tracked).
+		// Without a local frontend build, SPAIndexHTML must gracefully fall back to classic IndexHTML.
+		if !bytes.Equal(web.SPAIndexHTML(), web.IndexHTML()) {
+			t.Errorf("web.SPAIndexHTML() must fall back to web.IndexHTML() when dist/index.html is absent")
+		}
+		return
 	}
 
 	// 验证 all:dist 嵌入包含点文件 .keep

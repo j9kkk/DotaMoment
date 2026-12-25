@@ -1,7 +1,7 @@
 # DotaMoment Phase 2（`v0.3-beta`）技术细化方案与验收目标
 
 > **阶段定位**：账号体系、积分/月卡变现闭环与 React 前端工程化重构（Week 3–5）  
-> **前置基线**：Phase 1（`v0.3-alpha`）公测安全底座与单机生产稳态已验收交付（见 [`docs/product-strategy.md`](product-strategy.md)、[`docs/phase1-spec.md`](phase1-spec.md)）  
+> **前置基线**：Phase 1（`v0.3-alpha`）公测安全底座与单机生产稳态已验收交付（见 [`docs/product-strategy.md`](../product-strategy.md)、[`docs/phase1-spec.md`](phase1-spec.md)）  
 > **已确认决策**：
 > 1. 前端技术栈：**Vite + React + TypeScript**，生产构建产物输出至 `web/dist/` 并通过 Go `web/embed.go` 嵌入，保持单二进制部署与 `docker/Dockerfile.server`（`FROM scratch`）完整可用；
 > 2. 鉴权与支付范围：**访客免费配额 + 微信网页扫码 / 小程序登录 API + Sandbox/Mock 支付通道 + 真实微信支付 V3 适配层**（支持本地与预发环境完整端到端闭环验收，同时与 ICP 备案/商户号审批并行推进）。
@@ -370,7 +370,7 @@ func (p *PolicyEngine) EvaluatePolicy(in PolicyInput) PolicyDecision
    - 全部模板与高级选项均可通过积分按项解锁；`Watermark == nil` 时默认 `true`（不加收去水印积分）；`Priority = 5`；
    - 计算 `CostCredits`：若 `Balance < CostCredits` → `Allowed=false, HTTPStatus=402, DenialCode="INSUFFICIENT_CREDITS"`（仍填充 `EffectiveQuality`/`EffectiveWatermark`）；否则 `BillingMode = "credits"`。
 6. **`POST /api/jobs`（`AUTH_ENABLED=1`）规范化 → 去重 → 扣费严格执行顺序（修复 `Watermark: nil != &true` 去重穿透漏洞）**：
-   - 既有 [`internal/jobs/store.go`](../internal/jobs/store.go#L150-L155) 中 `RenderOptions.Equal` 严格区分 `Watermark == nil` 与 `&true`。为避免首次 `watermark: nil` 落盘为 `&true` 后，二次相同提交因 `nil != &true` 穿透去重导致重复扣点，**必须严格按以下 4 步执行**：
+   - 既有 [`internal/jobs/store.go`](../../internal/jobs/store.go#L150-L155) 中 `RenderOptions.Equal` 严格区分 `Watermark == nil` 与 `&true`。为避免首次 `watermark: nil` 落盘为 `&true` 后，二次相同提交因 `nil != &true` 穿透去重导致重复扣点，**必须严格按以下 4 步执行**：
      1. 校验请求体基础字段与模板合法性后，**先调用 `EvaluatePolicy(in)`**：若因权限越权返回 `HTTPStatus == 403`（`FEATURE_REQUIRES_LOGIN`），立即返回 `403`；否则基于 `decision` 构造规范化 `effectiveOpts`（`effectiveOpts.Quality = decision.EffectiveQuality`，显式设置 `wm := decision.EffectiveWatermark; effectiveOpts.Watermark = &wm`）；
      2. 持有 `s.createMu` 后，若 `!req.Force`，使用 **`effectiveOpts`** 调用 `FindReusableWithOptionsByUser(ownerKey, matchID, steam32ID, templateID, effectiveOpts)`：若命中已有非 `failed` 任务，**直接释放锁并返回 `200 reused: true`（0 扣点、0 配额消耗，即使当前余额或访客配额已为 0）**；
      3. 去重未命中（或 `req.Force == true`）时，先校验 `MaxInFlightPerIP`（`429`），再校验 `!decision.Allowed`（`402 INSUFFICIENT_CREDITS` / `GUEST_QUOTA_EXCEEDED`）；
@@ -632,7 +632,7 @@ frontend/
 ```
 
 #### 2.4.2 关键兼容性设计：既有 `api_test.go` Web 断言 100% 保持绿灯
-经代码核查，[`internal/jobs/api_test.go`](../internal/jobs/api_test.go#L1054-L1123) 存在 3 个 Web 契约测试：
+经代码核查，[`internal/jobs/api_test.go`](../../internal/jobs/api_test.go#L1054-L1123) 存在 3 个 Web 契约测试：
 1. `TestIndexHasForceAndDeleteControls`：调用 `NewServer(store, web.IndexHTML)`，断言 `GET /` 包含 `id="force"`、`强制重录`、`删除`、`DELETE`、`reused`；
 2. `TestIndexPollErrorDoesNotPolluteNotice`：调用 `NewServer(store, web.IndexHTML)`，断言 `GET /` 包含既有单页的 `let notice = '';` / `let loadError = '';` 源码片段；
 3. `TestSharePageServesHTML`：调用 `newTestServer(t)`，断言 `GET /share/abc123` 返回 `200 text/html` 且含 `DotaMoment`。

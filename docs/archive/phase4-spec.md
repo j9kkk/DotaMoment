@@ -1,7 +1,7 @@
 # DotaMoment Phase 4（`v0.4`）技术细化方案与验收目标
 
 > **阶段定位**：创作者效率套件与高光智能（Week 9–12：交互式「先解析、后选片」预览、一键横竖屏双出与预设管理、自动电竞封面图 / 爆款文案 / 纯 Go 剪映草稿导出、高光算法深化与月卡赛后自动监测）  
-> **前置基线**：Phase 1（`v0.3-alpha`）单机稳态底座、Phase 2（`v0.3-beta`）账号与原子积分商业化闭环、Phase 3（`v0.3 GA`）微信小程序 + 订阅消息 + 内容安全审核 + 漏斗埋点已全部验收交付（见 [`docs/product-strategy.md`](product-strategy.md)、[`docs/phase1-spec.md`](phase1-spec.md)、[`docs/phase2-spec.md`](phase2-spec.md)、[`docs/phase3-spec.md`](phase3-spec.md)）。  
+> **前置基线**：Phase 1（`v0.3-alpha`）单机稳态底座、Phase 2（`v0.3-beta`）账号与原子积分商业化闭环、Phase 3（`v0.3 GA`）微信小程序 + 订阅消息 + 内容安全审核 + 漏斗埋点已全部验收交付（见 [`docs/product-strategy.md`](../product-strategy.md)、[`docs/phase1-spec.md`](phase1-spec.md)、[`docs/phase2-spec.md`](phase2-spec.md)、[`docs/phase3-spec.md`](phase3-spec.md)）。  
 > **适用范围**：本文档是 Phase 4 全部 Wave 1 并行开发与 Wave 2 总装集成的**唯一冻结契约基线**。所有开发与验收 Worker 必须严格遵守本文档定义的目录边界、DDL、Go/Python/TS 接口、REST JSON 字段、错误码、锁序纪律、环境变量与测试矩阵。
 
 ---

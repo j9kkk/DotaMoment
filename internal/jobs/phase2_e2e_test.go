@@ -19,6 +19,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/fstest"
 	"time"
 
 	"github.com/j9kkk/dotamoment/internal/analyzer"
@@ -236,10 +237,20 @@ func newPhase2TestEnv(t *testing.T, parseFn func(string, analyzer.Options) (*ana
 
 	store.SetLifecycleHooks(NewBillingLifecycleHooks(authStore, billingStore))
 
-	srv := NewServer(store, web.SPAIndexHTML)
-	if distFS, ok := web.DistFS(); ok {
-		srv.WebFS = distFS
+	spaHTML := web.SPAIndexHTML
+	distFS, ok := web.DistFS()
+	if !ok {
+		// D-13: web/dist/* 构建产物不入 git，测试环境无构建时使用内存 SPA 夹具完整验证路由与资源缓存。
+		mockIndex := []byte(`<!doctype html><html><head><title>DotaMoment</title></head><body><div id="root"></div></body></html>`)
+		distFS = fstest.MapFS{
+			"index.html":            &fstest.MapFile{Data: mockIndex},
+			"assets/index-test.js":  &fstest.MapFile{Data: []byte("console.log('ok');")},
+			"assets/index-test.css": &fstest.MapFile{Data: []byte("body{margin:0}")},
+		}
+		spaHTML = func() []byte { return mockIndex }
 	}
+	srv := NewServer(store, spaHTML)
+	srv.WebFS = distFS
 	srv.OpenDota = &replay.Client{BaseURL: "http://127.0.0.1:1/api"}
 	srv.TemplatesDir = filepath.Join("..", "..", "templates")
 	srv.WirePolicyTemplates(policy)

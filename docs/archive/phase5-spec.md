@@ -12,27 +12,27 @@
 
 1. **WS1 — P0 配置漂移修复、CI 门禁与 SQLite 在线热备**：
    - 修复精简模板（`0e84d0c`）遗留的旧默认模板（`esports-clean-16x9`）与旧收费高级模板（`douyin-headline-9x16`）漂移，统一对齐为现存默认模板 `cinema-combat-16x9` 与默认高级模板 `combat-rush-9x16,phonk-montage-9x16`；
-   - 冻结 [web/index.html](../web/index.html)（仅保留为极端无 `web/dist` 回退），更新 [README.md](../README.md) 至当前架构与模板矩阵；
+   - 冻结 [web/index.html](../../web/index.html)（仅保留为极端无 `web/dist` 回退），更新 [README.md](../../README.md) 至当前架构与模板矩阵；
    - 落地 `.github/workflows/ci.yml`（Go / Renderer Python / React Frontend / MiniProgram 4 轨并行门禁）；
    - 在 Go 控制面内置零依赖 SQLite 在线热备（`internal/jobs/backup.go`，基于 `VACUUM INTO` + gzip + 本地轮转 + 可选 S3 上传）与恢复演练脚本 `scripts/restore-db.sh`。
 2. **WS2 — 单机 GPU 锁拆离 + `gpu_record` / `compose_only` 能力分流与双池 ETA**：
-   - 缩窄 [renderer/worker.py](../renderer/worker.py) / [renderer/recorder.py](../renderer/recorder.py) 的 `GpuRenderLock` 临界区，仅包裹 Dota 2 冷录与母带落盘；命中母带、FFmpeg 合成、封面提取与 HTTP 上传全部移出锁外，配合 per-match `MasterDirLock` 与 Double-Check 杜绝同局重复冷录；
+   - 缩窄 [renderer/worker.py](../../renderer/worker.py) / [renderer/recorder.py](../../renderer/recorder.py) 的 `GpuRenderLock` 临界区，仅包裹 Dota 2 冷录与母带落盘；命中母带、FFmpeg 合成、封面提取与 HTTP 上传全部移出锁外，配合 per-match `MasterDirLock` 与 Double-Check 杜绝同局重复冷录；
    - 扩展 `POST /api/worker/claim` 支持可选请求头 `X-Worker-Capability: full | gpu_record | compose_only`（缺省 `full`，向后兼容）；新增 `Store.MatchesMasterTape` 精确校验 `timeline.json`（含 `clips` 的 `id/start_tick/end_tick/camera_mode` 与文件存在性）；
    - 新增 `POST /api/worker/jobs/{id}/release` 无损回队接口（不递增 `retry_count`、不退款、标记 `jobs.needs_record=1` 防 `compose_only` 死循环）；
-   - 升级 `ETACalculator` 支持 GPU 池 + Compose 池双堆仿真；在 [docker-compose.prod.yml](../docker-compose.prod.yml) 新增可选 `compose-worker` 服务（`profiles: ["multi-worker"]`）。
+   - 升级 `ETACalculator` 支持 GPU 池 + Compose 池双堆仿真；在 [docker-compose.prod.yml](../../docker-compose.prod.yml) 新增可选 `compose-worker` 服务（`profiles: ["multi-worker"]`）。
 3. **WS3 — 跨节点母带 S3 共享同步（默认 `MASTER_SYNC_ENABLED=0`）**：
-   - 在 [internal/storage/s3.go](../internal/storage/s3.go) 扩展 AWS SigV4 `PresignPut` / `PresignGet` 能力；
+   - 在 [internal/storage/s3.go](../../internal/storage/s3.go) 扩展 AWS SigV4 `PresignPut` / `PresignGet` 能力；
    - 新增 `master_tapes` SQLite 表记录远端母带指纹、清单与过期时间，并与 `Cleaner` 联动清理过期 S3 母带对象；
    - 新增 `POST /api/worker/masters/presign-upload`、`POST /api/worker/masters/commit` 与 `GET /api/worker/masters/{match_id}/{steam32_id}/presign-download` 三个内部接口，支持 Worker 预签名直传/直拉，不经过控制面中转大流量。
 4. **WS4 — 可观测性升级（零依赖 Prometheus `/metrics` + Admin 性能摘要 + 告警增强）**：
    - 新增 `internal/obs/metrics.go`：零外部依赖实现线程安全 `Counter` / `Gauge` / `Histogram` 及标准 Prometheus Text 0.0.4 输出；
-   - 暴露 `GET /metrics`（支持可选 `METRICS_TOKEN` Bearer 鉴权，[docker/Caddyfile](../docker/Caddyfile) 外网返回 `403`）；
+   - 暴露 `GET /metrics`（支持可选 `METRICS_TOKEN` Bearer 鉴权，[docker/Caddyfile](../../docker/Caddyfile) 外网返回 `403`）；
    - 新增 `GET /api/admin/metrics/summary` 提供过去 24h 母带命中率、冷录/复用中位耗时、失败分类 Top、OpenDota 429 统计与最近备份状态，接入 Admin 面板；
    - 告警通道接入 SQLite 备份失败与 OpenDota 连续 429 冷却告警。
 5. **WS5 — 热点大文件模块化重构（纯结构重构，0 行为变更）**：
-   - 拆分 [renderer/compositor.py](../renderer/compositor.py) 为 `compositor_assets.py` + `compositor_filters.py` + `compositor.py`（保留全量导出 re-export）；
-   - 拆分 [frontend/src/pages/Studio.tsx](../frontend/src/pages/Studio.tsx) 为专用 Hooks 与子组件；
-   - 拆分 [frontend/src/pages/Admin.tsx](../frontend/src/pages/Admin.tsx) 为按 Tab 组织的子组件（并在 WorkersTab 接入 WS2 能力标签与 WS4 指标摘要）。
+   - 拆分 [renderer/compositor.py](../../renderer/compositor.py) 为 `compositor_assets.py` + `compositor_filters.py` + `compositor.py`（保留全量导出 re-export）；
+   - 拆分 [frontend/src/pages/Studio.tsx](../../frontend/src/pages/Studio.tsx) 为专用 Hooks 与子组件；
+   - 拆分 [frontend/src/pages/Admin.tsx](../../frontend/src/pages/Admin.tsx) 为按 Tab 组织的子组件（并在 WorkersTab 接入 WS2 能力标签与 WS4 指标摘要）。
 
 ### 1.2 硬性工程约束（Non-Negotiable）
 

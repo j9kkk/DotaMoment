@@ -1,7 +1,7 @@
 # DotaMoment Phase 3（`v0.3 GA`）技术细化方案与验收目标
 
 > **阶段定位**：原生微信小程序裂变入口、微信订阅消息异步推送、内容安全审核与转化漏斗埋点（Week 6–8）  
-> **前置基线**：Phase 1（`v0.3-alpha`）单机生产稳态底座与 Phase 2（`v0.3-beta`）账号、服务端权益、原子积分账本、双通道支付及 React 前端已验收交付（见 [`docs/product-strategy.md`](product-strategy.md)、[`docs/phase1-spec.md`](phase1-spec.md)、[`docs/phase2-spec.md`](phase2-spec.md)）。  
+> **前置基线**：Phase 1（`v0.3-alpha`）单机生产稳态底座与 Phase 2（`v0.3-beta`）账号、服务端权益、原子积分账本、双通道支付及 React 前端已验收交付（见 [`docs/product-strategy.md`](../product-strategy.md)、[`docs/phase1-spec.md`](phase1-spec.md)、[`docs/phase2-spec.md`](phase2-spec.md)）。  
 > **用户已确认架构决策**：
 > 1. **小程序技术栈**：原生微信小程序（**TypeScript + WXML + WXSS**），独立置于仓库根目录 `miniprogram/` 下，具备轻量 TS 工程校验（`tsc --noEmit` + `vitest` 覆盖全部纯 TS 逻辑与服务层），且包含合法 `project.config.json` 可直接导入微信开发者工具调试与提审；
 > 2. **控制面后端增量**：**微信订阅消息推送引擎**（`internal/notify`，支持 `sandbox` 与真实 `wechat` 模式）+ **内容安全审核**（`custom_tag` 本地敏感词过滤 + 可选微信 `msgSecCheck` v2 适配）+ **轻量转化漏斗埋点与管理后台分析**（`internal/analytics` `analytics_events` + `GET /api/admin/funnel` + React Admin 转化漏斗视图）。
@@ -557,7 +557,7 @@ miniprogram/
      - 命中 `402 INSUFFICIENT_CREDITS` / `GUEST_QUOTA_EXCEEDED` → 弹窗引导跳转 `pages/billing/index`；
    - 建单成功且非 `reused` 且任务未完成 → 读取 `me.features.subscribe_template_id || config.subscribeTemplateId` → 上报 `subscribe_prompt` → 调用 `wx.requestSubscribeMessage({ tmplIds: [tplId] })` → 若返回 `res[tplId] === 'accept'`，上报 `subscribe_accept` 并调用 `POST /api/jobs/{id}/subscribe`（传入 `template_id` 与 `page_path: "pages/share/index?id=...&t=..."`）→ 提示「成片生成后将通过微信服务通知提醒您」并可一键前往成片库。
 3. **保存视频到系统相册权限闭环（`services/media.ts`）**：
-   - 构造绝对下载 URL（对齐 [`frontend/src/utils/format.ts`](../frontend/src/utils/format.ts) 的 `appendShareTokenToMediaURL` 语义）：
+   - 构造绝对下载 URL（对齐 [`frontend/src/utils/format.ts`](../../frontend/src/utils/format.ts) 的 `appendShareTokenToMediaURL` 语义）：
      - 若原 URL 为外链 `http://` 或 `https://`（CDN 直链），**原样返回绝不改写**；
      - 若原 URL 为相对路径（如 `/api/jobs/{id}/video`）：仅当 URL 尚不包含 `share_token=` 且不包含 `t=` 时，才按是否存在 `?` 选择 `?` 或 `&` 追加 `share_token=<encoded>`（防止与后端 `decorateJobMediaURLs` 已注入的 `?share_token=` 重复拼接），再与 `apiBaseUrl` 拼装为完整 URL；若走控制面鉴权则附带 `Authorization` 头；
    - 调用 `wx.downloadFile` 下载至本地临时文件 → 调用 `wx.saveVideoToPhotosAlbum({ filePath })`；

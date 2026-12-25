@@ -14,7 +14,7 @@
    - 激活 `MatchTimeline` 已采集的战斗事实信号（`Interrupts`、`SpellAbsorbs` / `SpellDodges`、`Teleports`、`BuildingKills`）：
      - 新增 `ClutchInterruptDetector`（`type="clutch_interrupt"`, `label="CLUTCH INTERRUPT"`, `label_cn="极限断大"`, `base_score=58`, `priority=6`）：识别打断敌方持续施法大招（黑洞、极寒领域、死亡守卫、魔爪、地震、冲击波等）或打断敌方 TP 并在 6 秒内击杀该目标。
      - 新增 `TPCountergankDetector`（`type="tp_countergank"`, `label="TP COUNTERGANK"`, `label_cn="千里支援"`, `base_score=56`, `priority=6`）：识别主角传送落地后 10 秒内取得 `>= 1` 次直接击杀，或救下队友且同时伴随敌方阵亡。
-     - 新增 `CounterplayEnricher`：消费 `tl.SpellAbsorbs`（兼容 `tl.SpellDodges`，莲花/林肯/敌法反制盾挡下或弹反致死/强控技能 → `spell_reflect` 标签、`+8` 分与 `KeyEvent`）与 `tl.BuildingKills`（高地三塔/四塔/兵营/基地摧毁前后 15s → `highground_fight` 标签、`+6` 分），并在 [summary.go](../internal/analyzer/summary.go) 生成丰富中文战况解说。
+     - 新增 `CounterplayEnricher`：消费 `tl.SpellAbsorbs`（兼容 `tl.SpellDodges`，莲花/林肯/敌法反制盾挡下或弹反致死/强控技能 → `spell_reflect` 标签、`+8` 分与 `KeyEvent`）与 `tl.BuildingKills`（高地三塔/四塔/兵营/基地摧毁前后 15s → `highground_fight` 标签、`+6` 分），并在 [summary.go](../../internal/analyzer/summary.go) 生成丰富中文战况解说。
    - **SSOT**：在 `analyzer.Clip` 新增 `label_cn` 字段（`json:"label_cn,omitempty"`），由 `ClipSynthesizer` / `BuildClips` / `BuildCustomClips` 自动基于 `analyzer.ClipLabelCN` 填充；`internal/creator/copywriter.go` 删除冗余字典直接委托 `analyzer.ClipLabelCN`；Python、Web 与小程序优先读取 `clip.label_cn`，回退各自兜底字典。
 
 2. **WS2 — `CameraDirector` 动态机位指令（`CameraPlan.Cues`）与母带签名兼容**
@@ -23,7 +23,7 @@
      - `skillshot_kill`（命中远距/盲杀标签或距离 `>= 1600`，且片段时长 `>= 4.5s`）：以 `player_view` 起手，在命中前 0.3s（或命中点）切换为 `hero_chase`。
      - `tp_countergank`：以 `player_view` 观察切屏起手，TP 落地偏移 `>= 1.8s` 时切换为 `hero_chase`。
    - Go 提供幂等迁移函数 `NormalizeCameraPlan` / `NormalizeHighlightsCameras`，并在 `BuildCustomClips` 入口自动归一化旧 `player_view` 计划与残留 `（第一视角）` 后缀。
-   - Python [recorder.py](../renderer/recorder.py) 在 `record_clip()` 中按片段已录制时长调度 VConsole2 机位切换（`dota_spectator_mode` / 可选 `dota_spectator_hero_index` / `dota_spectator_shoulder_view`）；任意 VConsole2 指令异常仅记 WARN 绝不导致录制失败。
+   - Python [recorder.py](../../renderer/recorder.py) 在 `record_clip()` 中按片段已录制时长调度 VConsole2 机位切换（`dota_spectator_mode` / 可选 `dota_spectator_hero_index` / `dota_spectator_shoulder_view`）；任意 VConsole2 指令异常仅记 WARN 绝不导致录制失败。
    - Go `ClipsSignature` 与 Python `clips_signature` 严格保持字节一致与旧母带 100% 向后兼容（详见 §2.1）。
 
 3. **WS3 — 动态混剪视听升级（Python Renderer）**
@@ -32,14 +32,14 @@
    - **智能侧链避让与响度标准化**：支持 `audio.smart_duck`（游戏音驱动 `sidechaincompress` 安全避让 BGM）、`audio.loudnorm`（单遍 `loudnorm=I=-14:TP=-1.5:LRA=11`）与 `editing.climax_speed`。
 
 4. **WS4 — 声明式模板元数据、`show_callout` 选项与模板矩阵升级**
-   - Go [templates.go](../internal/jobs/templates.go) 解析 `template.yaml` 的 `editing.mode` 与 `callout.enabled`，在 `GET /api/templates` 暴露 `editing_mode`、`is_montage`（`cinema_montage | combat_fast`）与 `callout_enabled`。
-   - Go [eta.go](../internal/jobs/eta.go) 优先依据声明式模板目录的 `IsMontage` 判定混剪模板（仅当目录未加载时回退 `isMontageTemplateID` 名称启发式）。
+   - Go [templates.go](../../internal/jobs/templates.go) 解析 `template.yaml` 的 `editing.mode` 与 `callout.enabled`，在 `GET /api/templates` 暴露 `editing_mode`、`is_montage`（`cinema_montage | combat_fast`）与 `callout_enabled`。
+   - Go [eta.go](../../internal/jobs/eta.go) 优先依据声明式模板目录的 `IsMontage` 判定混剪模板（仅当目录未加载时回退 `isMontageTemplateID` 名称启发式）。
    - 全栈透传 `show_callout?: boolean`（`RenderOptions`、`WorkerRenderOptions`、单任务/批量/预估请求、`CreatorPreset`）：纯合成项（0 额外积分、不失效母带、参与任务去重与预设保存）。
    - Python 渲染半透明电竞下三分之一 `clip.summary` 解说条，升级 `phonk-montage-9x16`、`cinema-combat-16x9`、`combat-rush-9x16`，并新增免费 16:9 模板 `pro-cast-16x9`（`natural_pro` 调色）。
 
 5. **WS5 — 高潮智能封面帧与增强剪映 Pro 草稿**
    - Python 合成器计算 `recommended_poster_sec` 供 `extract_poster()` 精准抽取高潮瞬间帧，并在电竞封面渲染 Top 片段 `summary` 副标题。
-   - Go [jianying.go](../internal/creator/jianying.go) 在片段存在 `summary` 时新增下三分之一样式次字幕轨 `track-text-commentary`（`战况解说轨`），并在 `draft_content.json` 嵌入微秒级高光打点数组 `key_events`（含中文描述）。
+   - Go [jianying.go](../../internal/creator/jianying.go) 在片段存在 `summary` 时新增下三分之一样式次字幕轨 `track-text-commentary`（`战况解说轨`），并在 `draft_content.json` 嵌入微秒级高光打点数组 `key_events`（含中文描述）。
 
 ### 1.2 硬性工程约束
 

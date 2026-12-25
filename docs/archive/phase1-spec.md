@@ -1,7 +1,7 @@
 # DotaMoment Phase 1（`v0.3-alpha`）技术细化方案与验收目标
 
 > **阶段定位**：公测安全底座与单机生产稳态（Week 1–2）  
-> **前置基线**：`v0.2+` 单机控制面 + 渲染引擎（见 [`docs/product-strategy.md`](product-strategy.md)、[`docs/roadmap.md`](roadmap.md)）  
+> **前置基线**：`v0.2+` 单机控制面 + 渲染引擎（见 [`docs/product-strategy.md`](../product-strategy.md)、[`docs/roadmap.md`](../roadmap.md)）  
 > **适用范围**：本规范为 Phase 1 全部代码开发的唯一契约基线，所有并行开发 Worker 须严格遵守本文件定义的接口、环境变量、错误码、数据迁移与文件归属边界。
 
 ---

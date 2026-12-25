@@ -79,8 +79,8 @@ docker compose -f docker-compose.yml -f docker-compose.prod.yml --profile multi-
 | 文档 | 内容 |
 | --- | --- |
 | [`docs/product-strategy.md`](docs/product-strategy.md) | 产品化演进战略目标与五阶段路线图 |
-| [`docs/phase1-spec.md`](docs/phase1-spec.md) – [`docs/phase4-spec.md`](docs/phase4-spec.md) | Phase 1–4 冻结技术规格书与验收标准 |
-| [`docs/phase5-spec.md`](docs/phase5-spec.md) | Stage C（`v0.5-infra`）单机吞吐、在线热备、Prometheus 指标、S3 母带同步与重构规格书 |
+| [`docs/archive/phase1-spec.md`](docs/archive/phase1-spec.md) – [`docs/archive/phase4-spec.md`](docs/archive/phase4-spec.md) | Phase 1–4 历史技术规格书与验收标准（已归档） |
+| [`docs/archive/phase5-spec.md`](docs/archive/phase5-spec.md) | Stage C（`v0.5-infra`）历史规格书（已归档） |
 | [`docs/templates.md`](docs/templates.md) | 声明式模板包 schema 与扩展说明 |
 | [`docs/renderer-env.md`](docs/renderer-env.md) / [`docs/renderer-worker.md`](docs/renderer-worker.md) | 渲染环境、VConsole2 协议与干净母带复用规范 |
 | [`.env.example`](.env.example) | 全量环境变量配置模板 |

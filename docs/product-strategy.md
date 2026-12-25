@@ -3,7 +3,7 @@
 本文档在既有商业化基线（[`docs/roadmap.md`](roadmap.md)）与爆款内容调研（[`docs/viral-templates-research.md`](viral-templates-research.md)）之上，结合当前代码库真实工程状态，定义 DotaMoment 从“自托管高光引擎”演进为“可公网运营、可闭环变现的商业化产品”的**战略目标、架构取舍、五阶段开发计划与风险预案**。
 
 > **阶段门控推进原则（Stage-Gated Execution）**
-> 本计划按 Phase 1 → Phase 5 渐进推进。**每个阶段正式编码前，必须先基于当时代码库与上一阶段验收结果产出该阶段的细化技术方案与验收目标**（如 Phase 1 对应 [`docs/phase1-spec.md`](phase1-spec.md)，后续 Phase 2–5 启动前依次产出 `phase2-spec.md` … `phase5-spec.md`），经评审确认无接口/文件冲突且满足向后兼容后，再启动并行实现。
+> 本计划按 Phase 1 → Phase 5 渐进推进。历史各阶段技术方案已归档于 [`docs/archive/phase1-spec.md`](archive/phase1-spec.md) … `docs/archive/phase5-spec.md`。
 
 ---
 
@@ -75,7 +75,7 @@
 
 ### Phase 1（Week 1–2）：公测安全底座与单机生产稳态（`v0.3-alpha`）
 
-详细设计与验收标准见 [`docs/phase1-spec.md`](phase1-spec.md)。
+详细设计与验收标准见 [`docs/archive/phase1-spec.md`](archive/phase1-spec.md)。
 
 - **WS1 安全、鉴权与可观测性（Go 控制面）**
   - `/api/worker/*` 增加 `Authorization: Bearer <WORKER_TOKEN>` 鉴权与 `X-Worker-ID` 标识（未配置时保持本地开发零配置兼容，配置后强制校验）。
@@ -154,5 +154,5 @@
 ## 六、立即可执行的 P0 行动清单
 
 1. **合规并行**：本周启动域名 ICP 备案、小程序主体认证及对象存储/CDN 资源准备。
-2. **锁定 Phase 1 细化方案**：评审并定稿 [`docs/phase1-spec.md`](phase1-spec.md)，明确各工作流接口契约、默认零配置兼容性与并行开发边界。
+2. **锁定 Phase 1 细化方案**：评审并定稿 [`docs/archive/phase1-spec.md`](archive/phase1-spec.md)，明确各工作流接口契约、默认零配置兼容性与并行开发边界。
 3. **推进 Phase 1（`v0.3-alpha`）落地**：按 `docs/phase1-spec.md` 的文件归属切分并行实现安全鉴权、限流日志、Lease Reaper、存储抽象、OpenDota 抗限流与 Worker 协议同步，并通过全量 Go/Python 竞态与集成测试验收。

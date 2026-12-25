@@ -13,6 +13,7 @@ import unittest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import compositor  # noqa: E402
+import montage  # noqa: E402
 import templates  # noqa: E402
 from compositor import (  # noqa: E402
     QUALITY_HIGH, QUALITY_SOCIAL, Segment, badge_windows, body_window,
@@ -919,6 +920,181 @@ class ComposeIntegrationTests(unittest.TestCase):
         self.assertEqual(len(audio), 1)
         self.assertEqual(audio[0]["codec_name"], "aac")
         self.assertAlmostEqual(float(probe["format"]["duration"]), 2.0, delta=0.5)
+
+    def test_cinema_montage_seam_zoom_and_frame_continuity(self):
+        """Real FFmpeg cinema_montage render: smooth zoom across buildup->engage & climax->exit seams."""
+        w, h, fps = 640, 360, 60
+        src = os.path.join(self.dir, "seam-src.mp4")
+        # Animated background + centered bright calibration box (tracks zoom scale)
+        # + per-frame moving cyan bar (detects any frozen/duplicate frames).
+        gen_graph = (
+            "[0:v]eq=brightness=-0.45:contrast=0.55,"
+            "drawbox=x=240:y=135:w=160:h=90:color=white:t=fill[bg];"
+            "color=c=0x00ffff:s=48x18:r=%d:d=16[bar];"
+            "[bg][bar]overlay=x='mod(n*9\\,580)':y=252[v]" % fps
+        )
+        subprocess.run([
+            "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
+            "-f", "lavfi", "-i", "testsrc2=s=%dx%d:r=%d:d=16" % (w, h, fps),
+            "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=16",
+            "-filter_complex", gen_graph, "-map", "[v]", "-map", "1:a",
+            "-c:v", "libx264", "-preset", "ultrafast", "-g", "15", "-pix_fmt", "yuv420p",
+            "-c:a", "aac", "-ar", "48000", "-ac", "2", "-shortest", src,
+        ], check=True)
+
+        root = templates.default_templates_dir()
+        base = templates.load_template("cinema-combat-16x9", root)
+        tpl = dataclasses.replace(
+            base,
+            width=w, height=h, fps=fps,
+            intro=dataclasses.replace(base.intro, enabled=False),
+            outro=dataclasses.replace(base.outro, enabled=False),
+            badge=dataclasses.replace(base.badge, enabled=False),
+            callout=dataclasses.replace(base.callout, enabled=False),
+            watermark=dataclasses.replace(base.watermark, enabled=False),
+            audio=templates.Audio(bgm_file="", bgm_volume=0.0, duck_game_volume=1.0,
+                                  smart_duck=False, loudnorm=False),
+            effects=dataclasses.replace(base.effects, progress_bar=False),
+            editing=dataclasses.replace(
+                base.editing,
+                hook_preview=False,
+                impact_sfx=False,
+                hit_stop_sec=0.0,
+            ),
+        )
+        out = os.path.join(self.dir, "cinema-seam-out.mp4")
+        compose_template(tpl, [src], ["ULTRA KILL"], out, clip_events=[[10.0]], preset="ultrafast")
+        self.assertGreater(os.path.getsize(out), 50_000)
+
+        # Recover exact phase boundaries used by the montage planner.
+        dur = compositor.probe_duration(src)
+        peak = montage.detect_clip_peak(src, dur, explicit_peaks=[10.0])
+        grid = montage.default_beat_grid(tpl.editing.mode)
+        phases = montage.plan_clip_phases(
+            dur, peak,
+            trim_dead_air=tpl.editing.trim_dead_air,
+            speed_ramp=tpl.editing.speed_ramp,
+            climax_zoom=tpl.editing.climax_zoom,
+            target_clip_sec=tpl.editing.target_clip_sec,
+            slow_speed=tpl.editing.climax_speed,
+            hit_stop_sec=0.0,
+            beat_grid=grid,
+            transition_out=0.0,
+            fps=fps,
+        )
+        self.assertEqual([p.kind for p in phases], ["buildup", "engage", "climax", "exit"])
+
+        t_be = phases[0].out_duration
+        t_ec = t_be + phases[1].out_duration
+        t_ce = t_ec + phases[2].out_duration
+        t_end = t_ce + phases[3].out_duration
+        f_be = int(round(t_be * fps))
+        f_ce = int(round(t_ce * fps))
+        f_end = int(round(t_end * fps))
+
+        frame_bytes = w * h * 3
+
+        def read_frames(start_f, end_f):
+            proc = subprocess.run([
+                "ffmpeg", "-hide_banner", "-loglevel", "error", "-i", out,
+                "-vf", "trim=start_frame=%d:end_frame=%d,setpts=PTS-STARTPTS" % (start_f, end_f),
+                "-fps_mode", "passthrough", "-f", "rawvideo", "-pix_fmt", "rgb24", "-",
+            ], capture_output=True, check=True)
+            raw = proc.stdout
+            count = len(raw) // frame_bytes
+            return [raw[i * frame_bytes:(i + 1) * frame_bytes] for i in range(count)]
+
+        def box_width(rgb):
+            # Horizontal bright white span along the vertical centerline (y = h // 2)
+            row_off = (h // 2) * w * 3
+            xs = [
+                x for x in range(w)
+                if rgb[row_off + x * 3] > 205
+                and rgb[row_off + x * 3 + 1] > 205
+                and rgb[row_off + x * 3 + 2] > 205
+            ]
+            self.assertGreater(len(xs), 80, "calibration white box missing or frame is black")
+            return xs[-1] - xs[0] + 1
+
+        def center_luma(rgb):
+            # Visible center region excluding top/bottom cinema letterbox bars
+            y0, y1 = int(h * 0.16), int(h * 0.84)
+            step = 12
+            total = 0
+            cnt = 0
+            for y in range(y0, y1, 4):
+                row = y * w * 3
+                for x in range(0, w, step):
+                    p = row + x * 3
+                    total += (rgb[p] + rgb[p + 1] + rgb[p + 2])
+                    cnt += 3
+            return total / float(max(1, cnt))
+
+        def visible_mad(a, b):
+            y0, y1 = int(h * 0.16), int(h * 0.84)
+            diff = 0
+            cnt = 0
+            for y in range(y0, y1, 2):
+                row = y * w * 3
+                for x in range(0, w, 2):
+                    p = row + x * 3
+                    diff += abs(a[p] - b[p]) + abs(a[p + 1] - b[p + 1]) + abs(a[p + 2] - b[p + 2])
+                    cnt += 3
+            return diff / float(max(1, cnt))
+
+        # 1. buildup -> engage seam: no zoom drop, no black frames, no frozen frames
+        be_frames = read_frames(max(0, f_be - 4), f_be + 5)
+        self.assertGreaterEqual(len(be_frames), 7)
+        be_widths = [box_width(fr) for fr in be_frames]
+        for idx_f, fr in enumerate(be_frames):
+            self.assertGreater(center_luma(fr), 25.0, "black frame near buildup->engage at +%d" % idx_f)
+        for i in range(len(be_widths) - 1):
+            rel_jump = abs(be_widths[i + 1] - be_widths[i]) / float(be_widths[i])
+            self.assertLess(rel_jump, 0.04,
+                            "zoom discontinuity at buildup->engage: widths=%r" % (be_widths,))
+            self.assertGreaterEqual(be_widths[i + 1], be_widths[i] - 3,
+                                    "backward zoom shrink at buildup->engage: widths=%r" % (be_widths,))
+            self.assertGreater(visible_mad(be_frames[i], be_frames[i + 1]), 0.3,
+                               "stalled/duplicate frame at buildup->engage seam i=%d" % i)
+
+        # 2. climax -> exit seam: no ~14% single-frame shrink jump, no black/frozen frames
+        ce_start = max(0, f_ce - 4)
+        ce_frames = read_frames(ce_start, f_ce + 6)
+        self.assertGreaterEqual(len(ce_frames), 8)
+        ce_widths = [box_width(fr) for fr in ce_frames]
+        for idx_f, fr in enumerate(ce_frames):
+            self.assertGreater(center_luma(fr), 25.0, "black frame near climax->exit at +%d" % idx_f)
+        for i in range(len(ce_widths) - 1):
+            rel_jump = abs(ce_widths[i + 1] - ce_widths[i]) / float(ce_widths[i])
+            self.assertLess(rel_jump, 0.05,
+                            "zoom discontinuity at climax->exit: widths=%r" % (ce_widths,))
+        # Climax is 0.5x slow-mo (advances every 2 output frames); exit (>=0.92x) advances every frame
+        for i in range(len(ce_frames) - 2):
+            self.assertGreater(visible_mad(ce_frames[i], ce_frames[i + 2]), 0.3,
+                               "stalled video across climax->exit seam at i=%d" % i)
+        seam_idx = f_ce - ce_start
+        for i in range(seam_idx, len(ce_frames) - 1):
+            self.assertGreater(visible_mad(ce_frames[i], ce_frames[i + 1]), 0.3,
+                               "stalled/duplicate frame entering exit phase at i=%d" % i)
+
+        # Verify exit eases back smoothly toward 1.0x by the end of the phase
+        tail_frames = read_frames(max(f_ce + 6, f_end - 8), max(f_ce + 10, f_end - 2))
+        self.assertTrue(tail_frames)
+        self.assertLess(
+            box_width(tail_frames[-1]), ce_widths[-1] * 0.90,
+            "exit phase did not smoothly ease out from climax zoom (%d -> %d)"
+            % (ce_widths[-1], box_width(tail_frames[-1])),
+        )
+
+        # 3. engage 1.0x interior: smooth frame-by-frame motion without stalls or jump cuts
+        eng_start = f_be + 10
+        eng_frames = read_frames(eng_start, eng_start + 24)
+        self.assertEqual(len(eng_frames), 24)
+        for i in range(len(eng_frames) - 1):
+            self.assertGreater(center_luma(eng_frames[i]), 25.0)
+            m = visible_mad(eng_frames[i], eng_frames[i + 1])
+            self.assertGreater(m, 0.4, "stalled frame in 1.0x engage at offset %d (mad=%.3f)" % (i, m))
+            self.assertLess(m, 25.0, "abrupt jump in 1.0x engage at offset %d (mad=%.3f)" % (i, m))
 
 
 if __name__ == "__main__":

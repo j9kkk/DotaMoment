@@ -351,6 +351,124 @@ class MontagePlanningTests(unittest.TestCase):
         self.assertEqual(plan_pro.callout_windows[0][0], 0)
         self.assertAlmostEqual(plan_pro.recommended_poster_sec, plan_pro.drop_times[0] + 0.14, places=2)
 
+    def test_non_climax_seam_zoom_continuity(self):
+        # Explicit 4-phase check at climax_zoom=1.30: buildup->engage and climax->exit match exactly
+        grid = montage.BeatGrid(bpm=128.0)
+        phases = montage.plan_clip_phases(
+            duration=30.0, peak_t=19.5,
+            trim_dead_air=True, speed_ramp=True, climax_zoom=1.30, target_clip_sec=10.5,
+            beat_grid=grid, transition_out=0.28, fps=60,
+        )
+        self.assertEqual([p.kind for p in phases], ["buildup", "engage", "climax", "exit"])
+        self.assertAlmostEqual(phases[0].zoom_start, 1.0, places=6)
+        self.assertAlmostEqual(phases[0].zoom_end, 1.04, places=6)
+        self.assertAlmostEqual(phases[1].zoom_start, 1.04, places=6)
+        self.assertAlmostEqual(phases[1].zoom_end, 1.10, places=6)
+        self.assertAlmostEqual(phases[2].zoom_start, 1.30, places=6)
+        self.assertAlmostEqual(phases[2].zoom_end, 1.22, places=6)
+        self.assertAlmostEqual(phases[3].zoom_start, 1.22, places=6)
+        self.assertAlmostEqual(phases[3].zoom_end, 1.0, places=6)
+
+        # Short clip without buildup keeps engage zoom 1.02 -> 1.08
+        short_phases = montage.plan_clip_phases(
+            duration=6.0, peak_t=2.5,
+            trim_dead_air=True, speed_ramp=True, climax_zoom=1.25, target_clip_sec=10.5,
+            beat_grid=grid, fps=60,
+        )
+        self.assertEqual(short_phases[0].kind, "engage")
+        self.assertAlmostEqual(short_phases[0].zoom_start, 1.02, places=6)
+        self.assertAlmostEqual(short_phases[0].zoom_end, 1.08, places=6)
+
+        # Universal invariant across short/medium/long durations, climax_zoom, trim_dead_air, BPMs
+        cases = [
+            (3.2, 1.6),
+            (5.5, 2.8),
+            (10.0, 6.2),
+            (14.5, 9.0),
+            (28.0, 19.0),
+            (36.0, 24.5),
+        ]
+        for dur, pk in cases:
+            for z in (1.0, 1.12, 1.25, 1.30):
+                for trim in (True, False):
+                    for bpm in (108.0, 128.0, 132.0, 146.0):
+                        ps = montage.plan_clip_phases(
+                            duration=dur, peak_t=pk,
+                            trim_dead_air=trim, speed_ramp=True, climax_zoom=z,
+                            target_clip_sec=10.5, beat_grid=montage.BeatGrid(bpm=bpm),
+                            transition_out=0.28, fps=60,
+                        )
+                        for i in range(len(ps) - 1):
+                            if not ps[i + 1].impact_hit:
+                                self.assertLess(
+                                    abs(ps[i].zoom_end - ps[i + 1].zoom_start), 1e-6,
+                                    f"seam zoom jump {ps[i].kind}->{ps[i+1].kind}: "
+                                    f"{ps[i].zoom_end} != {ps[i+1].zoom_start} "
+                                    f"(dur={dur}, pk={pk}, z={z}, trim={trim}, bpm={bpm})",
+                                )
+
+    def test_phase_and_hook_boundaries_align_to_frame_grid_and_stay_contiguous(self):
+        bmap = audio_beats.BeatMap(
+            bpm=146.0, beat_offset=0.526, bar_sec=1.6438,
+            drops=(10.389, 26.827, 51.484), best_drop_sec=51.484,
+            duration_sec=95.852, style="esports",
+        )
+        for fps in (30, 60):
+            for grid in (montage.BeatGrid(bpm=108.0), montage.BeatGrid(bpm=128.0), bmap):
+                for dur, pk in ((6.7, 3.3), (12.345, 7.89), (28.5, 19.23), (30.0, 19.5)):
+                    for speed_ramp in (True, False):
+                        for trim in (True, False):
+                            phases = montage.plan_clip_phases(
+                                duration=dur, peak_t=pk,
+                                trim_dead_air=trim, speed_ramp=speed_ramp,
+                                climax_zoom=1.30, target_clip_sec=10.5,
+                                beat_grid=grid, transition_out=0.28, fps=fps,
+                            )
+                            self.assertTrue(phases)
+                            for ph in phases:
+                                self.assertGreaterEqual(ph.src_start, 0.0)
+                                self.assertLess(ph.src_start, ph.src_end)
+                                self.assertLessEqual(ph.src_end, dur + 1e-6)
+                                s0_err = abs(ph.src_start * fps - round(ph.src_start * fps))
+                                s1_err = abs(ph.src_end * fps - round(ph.src_end * fps))
+                                self.assertLess(s0_err, 1e-3, f"src_start={ph.src_start} off 1/{fps} grid")
+                                self.assertLess(s1_err, 1e-3, f"src_end={ph.src_end} off 1/{fps} grid")
+                                if ph.kind == "engage":
+                                    out_err = abs(ph.out_duration * fps - round(ph.out_duration * fps))
+                                    self.assertLess(out_err, 0.05, f"engage out_duration={ph.out_duration} off 1/{fps}")
+                            # Adjacent phases must share exact source cut boundaries
+                            for i in range(len(phases) - 1):
+                                self.assertEqual(
+                                    phases[i].src_end, phases[i + 1].src_start,
+                                    f"non-contiguous phases {phases[i].kind}->{phases[i+1].kind}",
+                                )
+                            # Full 4-phase clips keep bar/drop lock precision <15ms
+                            if speed_ramp and [p.kind for p in phases] == ["buildup", "engage", "climax", "exit"]:
+                                pre_out = phases[0].out_duration + phases[1].out_duration
+                                pre_err = abs(pre_out - round(pre_out / grid.bar_sec) * grid.bar_sec)
+                                self.assertLess(pre_err, 0.015, f"fps={fps} pre_out={pre_out} err={pre_err*1000:.1f}ms")
+                                net_out = sum(p.out_duration for p in phases) - 0.28
+                                net_err = abs(net_out - round(net_out / grid.bar_sec) * grid.bar_sec)
+                                self.assertLess(net_err, 0.015, f"fps={fps} net_out={net_out} err={net_err*1000:.1f}ms")
+
+            # Hook cuts also snap source boundaries to 1/fps grid and keep bar lock <15ms
+            hooks = montage.plan_hook_cuts(
+                [28.5, 20.4, 47.2], [11.5, 15.4, 42.3],
+                max_cuts=3, beat_grid=bmap,
+                flash_transition=0.12, exit_transition=0.28, fps=fps,
+            )
+            self.assertEqual(len(hooks), 3)
+            hook_net = 0.0
+            for idx_h, (_ci, ph) in enumerate(hooks):
+                s0_err = abs(ph.src_start * fps - round(ph.src_start * fps))
+                s1_err = abs(ph.src_end * fps - round(ph.src_end * fps))
+                self.assertLess(s0_err, 1e-3, f"hook src_start={ph.src_start} off 1/{fps} grid")
+                self.assertLess(s1_err, 1e-3, f"hook src_end={ph.src_end} off 1/{fps} grid")
+                tr = 0.28 if idx_h == len(hooks) - 1 else 0.12
+                hook_net += ph.out_duration - tr
+            hook_err = abs(hook_net - round(hook_net / bmap.bar_sec) * bmap.bar_sec)
+            self.assertLess(hook_err, 0.015, f"fps={fps} hook_net={hook_net} err={hook_err*1000:.1f}ms")
+
 
 @unittest.skipUnless(HAVE_FFMPEG and HAVE_PIL, "ffmpeg/ffprobe or Pillow not installed")
 class MontageIntegrationTests(unittest.TestCase):

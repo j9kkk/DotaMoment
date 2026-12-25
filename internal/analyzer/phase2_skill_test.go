@@ -3,6 +3,7 @@ package analyzer
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -41,7 +42,7 @@ func TestFiveNewSceneLabelsAndCatalog(t *testing.T) {
 	}
 }
 
-// 经典高光场景：卡尔提前预判女王跳刀落点，盲视野天火远距离击杀 -> skillshot_kill + player_view！
+// 经典高光场景：卡尔提前预判女王跳刀落点，盲视野天火远距离击杀 -> skillshot_kill + 默认 hero_chase（保留 rule:skillshot_long_range）！
 func TestSkillshotBlinkReadInvokerSunStrikeVsQoP(t *testing.T) {
 	tl := baseTestTimeline()
 	tl.Players[5] = &Player{Index: 5, Slot: 128, Steam32: 2001, Team: TeamDire, HeroNPC: "npc_dota_hero_queenofpain"}
@@ -100,8 +101,11 @@ func TestSkillshotBlinkReadInvokerSunStrikeVsQoP(t *testing.T) {
 			t.Fatalf("缺少标签 %q: %v", tag, c.Tags)
 		}
 	}
-	if c.Camera == nil || c.Camera.Mode != ViewModePlayerView || c.Camera.Reason != "rule:skillshot_long_range" {
-		t.Fatalf("预判狙杀应切 player_view (rule:skillshot_long_range)，实际 %+v", c.Camera)
+	if c.Camera == nil || c.Camera.Mode != ViewModeHeroChase || c.Camera.Reason != "rule:skillshot_long_range" || len(c.Camera.Cues) != 0 {
+		t.Fatalf("默认配置下预判狙杀应为 hero_chase (rule:skillshot_long_range) 且无 cue，实际 %+v", c.Camera)
+	}
+	if strings.Contains(c.Summary, "第一视角") {
+		t.Fatalf("默认 hero_chase 不应附带（第一视角）后缀，实际 %q", c.Summary)
 	}
 	hasSetupCast, hasClimaxKill := false, false
 	for _, ke := range c.KeyEvents {
@@ -377,7 +381,8 @@ func TestComposableEnrichersAndCameraDirectorDistanceRule(t *testing.T) {
 		t.Fatalf("CombatBoundaryEnricher 应将平静单杀前扩收紧到 [3,5]s，实际 %.2f", mShort.PreExpandSec)
 	}
 
-	// CameraDirector: skillshot_kill 无标签但距离 >=1600 -> player_view；近距离 -> hero_chase。
+	// CameraDirector: 默认配置下 skillshot_kill 无标签但距离 >=1600 -> hero_chase + rule:skillshot_long_range（无 cue）；
+	// 近距离 -> hero_chase + default；ALLOW_PLAYER_VIEW=1 时兼容切 player_view。
 	dir := NewCameraDirector(DefaultDirectorConfig())
 	tlDist := baseTestTimeline()
 	tlDist.Kills = []KillRecord{
@@ -385,11 +390,17 @@ func TestComposableEnrichersAndCameraDirectorDistanceRule(t *testing.T) {
 		{Sec: 400, Attacker: tlDist.Target.HeroNPC, Target: "npc_dota_hero_lina", Distance: 450},
 	}
 	tlDist.Finalize()
-	if p := dir.Plan(Clip{Type: TypeSkillshotKill, StartSec: 195, EndSec: 204}, tlDist); p.Mode != ViewModePlayerView {
-		t.Fatalf("distance>=1600 的 skillshot_kill 应切 player_view，实际 %+v", p)
+	if p := dir.Plan(Clip{Type: TypeSkillshotKill, StartSec: 195, EndSec: 204}, tlDist); p.Mode != ViewModeHeroChase || p.Reason != "rule:skillshot_long_range" || len(p.Cues) != 0 {
+		t.Fatalf("默认配置下 distance>=1600 的 skillshot_kill 应为 hero_chase (rule:skillshot_long_range) 且无 cue，实际 %+v", p)
 	}
-	if p := dir.Plan(Clip{Type: TypeSkillshotKill, StartSec: 395, EndSec: 404}, tlDist); p.Mode != ViewModeHeroChase {
-		t.Fatalf("近距离无远距标签的击杀应保持 hero_chase，实际 %+v", p)
+	if p := dir.Plan(Clip{Type: TypeSkillshotKill, StartSec: 395, EndSec: 404}, tlDist); p.Mode != ViewModeHeroChase || p.Reason != "default" {
+		t.Fatalf("近距离无远距标签的击杀应保持 hero_chase (default)，实际 %+v", p)
+	}
+
+	t.Setenv("ALLOW_PLAYER_VIEW", "1")
+	dirPV := NewCameraDirector(DefaultDirectorConfig())
+	if p := dirPV.Plan(Clip{Type: TypeSkillshotKill, StartSec: 195, EndSec: 204}, tlDist); p.Mode != ViewModePlayerView || p.Reason != "rule:skillshot_long_range" {
+		t.Fatalf("ALLOW_PLAYER_VIEW=1 时 distance>=1600 的 skillshot_kill 应切 player_view，实际 %+v", p)
 	}
 }
 

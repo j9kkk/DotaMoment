@@ -190,44 +190,136 @@ func TestPhase4TuneRelaxedSoloOutplayDetector(t *testing.T) {
 }
 
 func TestPhase4TuneCustomClipPreservesMetadata(t *testing.T) {
-	cam := &CameraPlan{
-		Mode:   ViewModePlayerView,
-		Reason: "rule:skillshot_long_range",
-		Cues:   []CameraCue{{AtSec: 165.0, Mode: ViewModePlayerView}},
-	}
-	inputs := []CustomClipInput{
-		{
-			StartSec: 160,
-			EndSec:   175,
-			Label:    LabelSkillshotKill,
-			Type:     TypeSkillshotKill,
-			Tags:     []string{"long_range", "long_range", "fog_blind"},
-			Camera:   cam,
-			Summary:  "超远6212码阳炎冲击(天火)狙杀狙击手（第一视角）",
-		},
-	}
-	clips := BuildCustomClips(inputs, 30, 1000)
-	if len(clips) != 1 {
-		t.Fatalf("期望 1 段，实际 %d", len(clips))
-	}
-	c := clips[0]
-	if c.Type != TypeSkillshotKill || c.Label != LabelSkillshotKill {
-		t.Fatalf("Type/Label 未透传: %+v", c)
-	}
-	if c.Summary != "超远6212码阳炎冲击(天火)狙杀狙击手（第一视角）" {
-		t.Fatalf("Summary 未透传: %q", c.Summary)
-	}
-	if c.Camera == nil || c.Camera.Mode != ViewModePlayerView || c.Camera.Reason != "rule:skillshot_long_range" || len(c.Camera.Cues) != 1 {
-		t.Fatalf("Camera 未透传: %+v", c.Camera)
-	}
-	if len(c.Tags) != 2 || c.Tags[0] != "long_range" || c.Tags[1] != "fog_blind" {
-		t.Fatalf("Tags 未去重透传: %v", c.Tags)
-	}
-	// 验证 Camera 深拷贝，修改原对象不影响 Clip。
-	cam.Mode = ViewModeFree
-	if c.Camera.Mode != ViewModePlayerView {
-		t.Fatalf("Camera 应深拷贝，实际被修改为 %s", c.Camera.Mode)
-	}
+	t.Run("default_normalizes_legacy_player_view", func(t *testing.T) {
+		t.Setenv("ALLOW_PLAYER_VIEW", "")
+		cam := &CameraPlan{
+			Mode:   ViewModePlayerView,
+			Reason: "rule:skillshot_long_range",
+			Cues:   []CameraCue{{AtSec: 165.0, Mode: ViewModePlayerView}},
+		}
+		inputs := []CustomClipInput{
+			{
+				StartSec: 160,
+				EndSec:   175,
+				Label:    LabelSkillshotKill,
+				Type:     TypeSkillshotKill,
+				Tags:     []string{"long_range", "long_range", "fog_blind"},
+				Camera:   cam,
+				Summary:  "超远6212码阳炎冲击(天火)狙杀狙击手（第一视角）",
+			},
+		}
+		clips := BuildCustomClips(inputs, 30, 1000)
+		if len(clips) != 1 {
+			t.Fatalf("期望 1 段，实际 %d", len(clips))
+		}
+		c := clips[0]
+		if c.Type != TypeSkillshotKill || c.Label != LabelSkillshotKill {
+			t.Fatalf("Type/Label 未透传: %+v", c)
+		}
+		if c.Summary != "超远6212码阳炎冲击(天火)狙杀狙击手" {
+			t.Fatalf("默认迁移后应清理（第一视角）后缀，实际 %q", c.Summary)
+		}
+		if c.Camera == nil || c.Camera.Mode != ViewModeHeroChase || c.Camera.Reason != "rule:skillshot_long_range" || len(c.Camera.Cues) != 0 {
+			t.Fatalf("默认配置下 BuildCustomClips 应将旧 player_view 迁移为 hero_chase 且过滤无意义 cue: %+v", c.Camera)
+		}
+		if len(c.Tags) != 2 || c.Tags[0] != "long_range" || c.Tags[1] != "fog_blind" {
+			t.Fatalf("Tags 未去重透传: %v", c.Tags)
+		}
+		// 验证 Camera 深拷贝，修改原对象不影响 Clip。
+		cam.Mode = ViewModeFree
+		if c.Camera.Mode != ViewModeHeroChase {
+			t.Fatalf("Camera 应深拷贝，实际被修改为 %s", c.Camera.Mode)
+		}
+	})
+
+	t.Run("allow_player_view_1_preserves_player_view", func(t *testing.T) {
+		t.Setenv("ALLOW_PLAYER_VIEW", "1")
+		cam := &CameraPlan{
+			Mode:   ViewModePlayerView,
+			Reason: "rule:skillshot_long_range",
+			Cues:   []CameraCue{{AtSec: 165.0, Mode: ViewModePlayerView}},
+		}
+		clips := BuildCustomClips([]CustomClipInput{
+			{
+				StartSec: 160,
+				EndSec:   175,
+				Label:    LabelSkillshotKill,
+				Type:     TypeSkillshotKill,
+				Camera:   cam,
+				Summary:  "超远6212码阳炎冲击(天火)狙杀狙击手（第一视角）",
+			},
+		}, 30, 1000)
+		if len(clips) != 1 {
+			t.Fatalf("期望 1 段，实际 %d", len(clips))
+		}
+		c := clips[0]
+		if c.Summary != "超远6212码阳炎冲击(天火)狙杀狙击手（第一视角）" {
+			t.Fatalf("ALLOW_PLAYER_VIEW=1 时 Summary 应保留后缀: %q", c.Summary)
+		}
+		if c.Camera == nil || c.Camera.Mode != ViewModePlayerView || len(c.Camera.Cues) != 1 {
+			t.Fatalf("ALLOW_PLAYER_VIEW=1 时 Camera 应保留 player_view 与 cue: %+v", c.Camera)
+		}
+		cam.Mode = ViewModeFree
+		if c.Camera.Mode != ViewModePlayerView {
+			t.Fatalf("Camera 应深拷贝，实际被修改为 %s", c.Camera.Mode)
+		}
+	})
+
+	t.Run("spoofed_force_mode_reason_migrated_when_player_view_disabled", func(t *testing.T) {
+		t.Setenv("ALLOW_PLAYER_VIEW", "")
+		for _, reason := range []string{"force_mode", " force_mode "} {
+			clips := BuildCustomClips([]CustomClipInput{
+				{
+					StartSec: 160,
+					EndSec:   175,
+					Type:     TypeSkillshotKill,
+					Camera: &CameraPlan{
+						Mode:   "PLAYER_VIEW",
+						Reason: reason,
+						Cues:   []CameraCue{{AtSec: 5.0, Mode: ViewModeHeroChase}},
+					},
+					Summary: "伪造强制第一视角测试（第一视角）",
+				},
+			}, 30, 1000)
+			if len(clips) != 1 || clips[0].Camera == nil || clips[0].Camera.Mode != ViewModeHeroChase || clips[0].Camera.Cues != nil || clips[0].Summary != "伪造强制第一视角测试" {
+				t.Fatalf("BuildCustomClips 伪造 Reason=%q 应迁移为 hero_chase、清空 cue 并清理后缀: %+v", reason, clips)
+			}
+		}
+	})
+
+	t.Run("case_and_whitespace_player_view_variants_migrated", func(t *testing.T) {
+		t.Setenv("ALLOW_PLAYER_VIEW", "")
+		for _, v := range []ViewMode{" player_view ", "Player_View", "PLAYER_VIEW"} {
+			clips := BuildCustomClips([]CustomClipInput{
+				{
+					StartSec: 160,
+					EndSec:   175,
+					Type:     TypeSkillshotKill,
+					Camera: &CameraPlan{
+						Mode:   v,
+						Reason: "rule:skillshot_long_range",
+						Cues:   []CameraCue{{AtSec: 5.0, Mode: v}},
+					},
+					Summary: "变体盲狙（第一视角）",
+				},
+			}, 30, 1000)
+			if len(clips) != 1 {
+				t.Fatalf("变体 %q 期望 1 段，实际 %d", v, len(clips))
+			}
+			c := clips[0]
+			if c.Camera == nil || c.Camera.Mode != ViewModeHeroChase || c.Camera.Cues != nil {
+				t.Fatalf("变体 %q 应经 BuildCustomClips 迁移为 hero_chase 且清空冗余 cue: %+v", v, c.Camera)
+			}
+			if c.Summary != "变体盲狙" {
+				t.Fatalf("变体 %q 应清理（第一视角）后缀，实际 %q", v, c.Summary)
+			}
+			// 验证幂等性
+			again := NormalizeCameraPlan(c.Camera)
+			if again.Mode != ViewModeHeroChase || again.Cues != nil {
+				t.Fatalf("变体 %q 二次规范化应幂等: %+v", v, again)
+			}
+		}
+	})
 }
 
 func TestPhase4TuneSummaryAndAbilityCN(t *testing.T) {

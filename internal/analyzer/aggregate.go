@@ -883,13 +883,10 @@ func BuildCustomClips(inputs []CustomClipInput, tickRate float64, gameStartTick 
 		if typ == "" {
 			typ = TypeCustom
 		}
-		var cam *CameraPlan
-		if in.Camera != nil {
-			cp := *in.Camera
-			if len(in.Camera.Cues) > 0 {
-				cp.Cues = append([]CameraCue(nil), in.Camera.Cues...)
-			}
-			cam = &cp
+		cam := NormalizeCameraPlan(in.Camera)
+		summary := strings.TrimSpace(in.Summary)
+		if cam == nil || cam.Mode != ViewModePlayerView {
+			summary = stripPlayerViewSummaryTag(summary)
 		}
 		startTick := SecToTick(start, tickRate, gameStartTick)
 		endTick := SecToTick(in.EndSec, tickRate, gameStartTick)
@@ -912,7 +909,7 @@ func BuildCustomClips(inputs []CustomClipInput, tickRate float64, gameStartTick 
 			Type:      typ,
 			Label:     label,
 			LabelCN:   labelCN,
-			Summary:   strings.TrimSpace(in.Summary),
+			Summary:   summary,
 			StartTick: startTick,
 			EndTick:   endTick,
 			StartSec:  TickToSec(startTick, tickRate, gameStartTick),

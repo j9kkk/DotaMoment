@@ -146,7 +146,44 @@ func TestCounterplayEnricher_SpellReflectAndHighground(t *testing.T) {
 }
 
 func TestCameraDirectorCues_SkillshotTPCountergankAndEnvToggle(t *testing.T) {
-	t.Run("skillshot_long_range_emits_cue", func(t *testing.T) {
+	t.Run("default_disables_player_view_and_cues_for_skillshot_and_tp", func(t *testing.T) {
+		t.Setenv("ALLOW_PLAYER_VIEW", "")
+		t.Setenv("ENABLE_CAMERA_CUES", "1")
+		d := NewCameraDirector(DefaultDirectorConfig())
+
+		skillClip := Clip{
+			ID:       "clip-1",
+			Type:     TypeSkillshotKill,
+			StartSec: 100.0,
+			EndSec:   110.0,
+			Tags:     []string{"long_range"},
+			KeyEvents: []KeyEvent{
+				{Sec: 105.5, Type: "kill", Target: "npc_dota_hero_sniper"},
+			},
+		}
+		skillPlan := d.Plan(skillClip, nil)
+		if skillPlan == nil || skillPlan.Mode != ViewModeHeroChase || skillPlan.Reason != "rule:skillshot_long_range" || len(skillPlan.Cues) != 0 {
+			t.Fatalf("默认配置下远距 skillshot 应为 hero_chase (rule:skillshot_long_range) 且无 cue，实际 %+v", skillPlan)
+		}
+
+		tpClip := Clip{
+			ID:       "clip-tp",
+			Type:     TypeTPCountergank,
+			StartSec: 495.0,
+			EndSec:   510.0,
+			KeyEvents: []KeyEvent{
+				{Sec: 500.0, Type: "tp_arrival"},
+				{Sec: 505.0, Type: "kill"},
+			},
+		}
+		tpPlan := d.Plan(tpClip, nil)
+		if tpPlan == nil || tpPlan.Mode != ViewModeHeroChase || tpPlan.Reason != "default" || len(tpPlan.Cues) != 0 {
+			t.Fatalf("默认配置下 tp_countergank 应为 hero_chase (default) 且无 cue，实际 %+v", tpPlan)
+		}
+	})
+
+	t.Run("skillshot_long_range_emits_cue_when_player_view_allowed", func(t *testing.T) {
+		t.Setenv("ALLOW_PLAYER_VIEW", "1")
 		t.Setenv("ENABLE_CAMERA_CUES", "1")
 		d := NewCameraDirector(DefaultDirectorConfig())
 		clip := Clip{
@@ -161,7 +198,7 @@ func TestCameraDirectorCues_SkillshotTPCountergankAndEnvToggle(t *testing.T) {
 		}
 		plan := d.Plan(clip, nil)
 		if plan == nil || plan.Mode != ViewModePlayerView {
-			t.Fatalf("远距 skillshot 应以 player_view 起手，实际 %+v", plan)
+			t.Fatalf("ALLOW_PLAYER_VIEW=1 时远距 skillshot 应以 player_view 起手，实际 %+v", plan)
 		}
 		if len(plan.Cues) != 1 || plan.Cues[0].Mode != ViewModeHeroChase || plan.Cues[0].AtSec != 5.2 {
 			t.Fatalf("期望 1 条 @5.2s 切 hero_chase 的 cue，实际 %+v", plan.Cues)
@@ -169,6 +206,7 @@ func TestCameraDirectorCues_SkillshotTPCountergankAndEnvToggle(t *testing.T) {
 	})
 
 	t.Run("skillshot_too_short_no_cue", func(t *testing.T) {
+		t.Setenv("ALLOW_PLAYER_VIEW", "1")
 		t.Setenv("ENABLE_CAMERA_CUES", "1")
 		d := NewCameraDirector(DefaultDirectorConfig())
 		clip := Clip{
@@ -185,7 +223,8 @@ func TestCameraDirectorCues_SkillshotTPCountergankAndEnvToggle(t *testing.T) {
 		}
 	})
 
-	t.Run("tp_countergank_emits_arrival_cue", func(t *testing.T) {
+	t.Run("tp_countergank_emits_arrival_cue_when_player_view_allowed", func(t *testing.T) {
+		t.Setenv("ALLOW_PLAYER_VIEW", "1")
 		t.Setenv("ENABLE_CAMERA_CUES", "1")
 		d := NewCameraDirector(DefaultDirectorConfig())
 		clip := Clip{
@@ -199,8 +238,8 @@ func TestCameraDirectorCues_SkillshotTPCountergankAndEnvToggle(t *testing.T) {
 			},
 		}
 		plan := d.Plan(clip, nil)
-		if plan == nil || plan.Mode != ViewModePlayerView || len(plan.Cues) != 1 {
-			t.Fatalf("tp_countergank 应以 player_view 起手并在落地处发射 cue，实际 %+v", plan)
+		if plan == nil || plan.Mode != ViewModePlayerView || plan.Reason != "rule:tp_countergank" || len(plan.Cues) != 1 {
+			t.Fatalf("ALLOW_PLAYER_VIEW=1 时 tp_countergank 应以 player_view 起手并在落地处发射 cue，实际 %+v", plan)
 		}
 		if plan.Cues[0].AtSec != 5.0 || plan.Cues[0].Mode != ViewModeHeroChase {
 			t.Fatalf("期望 @5.0s 切 hero_chase，实际 %+v", plan.Cues[0])
@@ -208,6 +247,7 @@ func TestCameraDirectorCues_SkillshotTPCountergankAndEnvToggle(t *testing.T) {
 	})
 
 	t.Run("env_disable_suppresses_cues", func(t *testing.T) {
+		t.Setenv("ALLOW_PLAYER_VIEW", "1")
 		t.Setenv("ENABLE_CAMERA_CUES", "0")
 		d := NewCameraDirector(DefaultDirectorConfig())
 		clip := Clip{

@@ -1608,6 +1608,21 @@ class GraphicsProfileTests(unittest.TestCase):
         self.assertIn("fps_max 0", vc_ultra.sent)
         self.assertNotIn("r_ssao 0", vc_ultra.sent)
 
+        # Live Dota 2 VConsole2 PRNT prefixes (e.g. pc_d / cons directly preceding ConVar name)
+        parsed = recorder._parse_convar_readback(
+            "pc_dcl_globallight_shadow_mode = 1\n"
+            "consdota_cheap_water = true\n"
+            "r_ssao = false\n"
+            "fps_max = 120\n",
+            recorder.GRAPHICS_READBACK_CVARS,
+        )
+        self.assertEqual(parsed, {
+            "cl_globallight_shadow_mode": "1",
+            "dota_cheap_water": "true",
+            "r_ssao": "false",
+            "fps_max": "120",
+        })
+
         # off mode must skip VConsole entirely
         class ExplodingVC:
             def send_all(self, cmds):

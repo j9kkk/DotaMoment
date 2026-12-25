@@ -472,7 +472,7 @@ def _parse_convar_readback(output: str, cvars: Sequence[str]) -> Dict[str, str]:
             continue
         for cvar in cvars:
             match = re.search(
-                r'(?:^|[\s"\'\[\]])' + re.escape(cvar) + r'["\']?\s*=\s*["\']?([^\s"\'()]+)',
+                r'(?:^|[\s"\'\[\]]|cons|pc_d)' + re.escape(cvar) + r'["\']?\s*=\s*["\']?([^\s"\'()]+)',
                 line,
             )
             if match:

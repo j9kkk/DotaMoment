@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
-from typing import List, Optional, Sequence, Tuple
+from typing import Any, List, Optional, Sequence, Tuple
 
 from compositor_assets import _fg_band_rect
+from ffmpeg.events import append_event_overlays
 from ffmpeg.graph import GraphicAndAudioInputs, InputRegistry
 from templates import Template
 
@@ -144,6 +145,7 @@ def append_common_overlays(
     badge_win_list: Sequence[Tuple[int, float, float]],
     callout_clip_windows: Sequence[Tuple[int, float, float]],
     callout_pngs: Optional[Sequence[Optional[str]]],
+    event_overlays: Optional[Sequence[Any]] = None,
     enable_cinema_bars: bool = False,
     progress_bar_height: int = 5,
     progress_bar_fit_full_timeline: bool = False,
@@ -192,6 +194,9 @@ def append_common_overlays(
         template, registry.cmd, parts, vcur, registry.next_index,
         callout_clip_windows, callout_pngs,
     )
+
+    if event_overlays:
+        vcur = append_event_overlays(template, registry, parts, vcur, event_overlays)
 
     if template.effects.progress_bar:
         pb_hex = (template.effects.progress_bar_color or template.badge.accent_color).lstrip("#")

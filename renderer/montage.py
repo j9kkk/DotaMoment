@@ -720,22 +720,77 @@ def plan_hook_cuts(clip_durations: Sequence[float], peaks: Sequence[float],
 # --------------------------------------------------------------------------- #
 # 3. Lightweight cinema impact SFX (sub-bass drop booms + transition whooshes)
 # --------------------------------------------------------------------------- #
+def _load_wav_mono_resampled(wav_path: str, target_sr: int = SAMPLE_RATE) -> Optional[List[float]]:
+    """Load a 16-bit PCM WAV sample and linearly resample to ``target_sr`` mono floats."""
+    if not wav_path or not os.path.isfile(wav_path):
+        return None
+    try:
+        with wave.open(wav_path, "rb") as wf:
+            ch = wf.getnchannels()
+            sw = wf.getsampwidth()
+            sr = wf.getframerate()
+            raw = wf.readframes(wf.getnframes())
+        if sw != 2 or sr <= 0 or not raw:
+            return None
+        pcm = array.array("h")
+        pcm.frombytes(raw)
+        if ch > 1:
+            mono = [
+                sum(pcm[i + c] for c in range(ch)) / (ch * 32768.0)
+                for i in range(0, len(pcm) - ch + 1, ch)
+            ]
+        else:
+            mono = [s / 32768.0 for s in pcm]
+        if sr == target_sr or len(mono) < 2:
+            return mono
+        out_len = max(1, int(round(len(mono) * float(target_sr) / float(sr))))
+        ratio = float(len(mono) - 1) / float(max(1, out_len - 1))
+        out: List[float] = []
+        for i in range(out_len):
+            pos = i * ratio
+            lo = int(pos)
+            hi = min(len(mono) - 1, lo + 1)
+            frac = pos - lo
+            out.append(mono[lo] * (1.0 - frac) + mono[hi] * frac)
+        return out
+    except (OSError, wave.Error, ValueError):
+        return None
+
+
 def synthesize_impact_sfx_track(total_duration: float,
                                 hit_times: Sequence[float],
                                 whoosh_times: Sequence[float],
                                 out_wav: str,
                                 *,
-                                micro_hit_times: Sequence[float] = ()) -> str:
+                                micro_hit_times: Sequence[float] = (),
+                                sfx_pack_files: Optional[Mapping[str, str]] = None) -> str:
     """Write a stereo 48kHz WAV containing subtle cinema sub-bass booms, hit-markers, and transition whooshes.
 
-    Intentionally contains ONLY transient impact accents (silent outside hit and
-    transition windows) so it layers cleanly over real studio-mastered BGM.
+    When ``sfx_pack_files`` provides CC0 WAV assets (``hit``, ``whoosh``, ``micro_hit``),
+    those pack samples are mixed directly into the timeline; otherwise falls back to
+    built-in procedural synthesis.
     """
     n_samples = max(SAMPLE_RATE, int(round(total_duration * SAMPLE_RATE)))
     buf_l = array.array("f", [0.0]) * n_samples
     buf_r = array.array("f", [0.0]) * n_samples
 
+    pack_hit = _load_wav_mono_resampled(sfx_pack_files.get("hit", "")) if sfx_pack_files else None
+    pack_whoosh = _load_wav_mono_resampled(sfx_pack_files.get("whoosh", "")) if sfx_pack_files else None
+    pack_micro = _load_wav_mono_resampled(sfx_pack_files.get("micro_hit", "")) if sfx_pack_files else None
+
+    def mix_sample(samples: Sequence[float], t0: float, gain: float) -> None:
+        start = int(round(t0 * SAMPLE_RATE))
+        for i, val in enumerate(samples):
+            idx = start + i
+            if 0 <= idx < n_samples:
+                v = val * gain
+                buf_l[idx] += v
+                buf_r[idx] += v
+
     def add_bass_drop(t0: float, gain: float = 0.72) -> None:
+        if pack_hit is not None:
+            mix_sample(pack_hit, t0, gain)
+            return
         start = int(round(t0 * SAMPLE_RATE))
         dur_s = int(0.80 * SAMPLE_RATE)
         phase = 0.0
@@ -754,6 +809,9 @@ def synthesize_impact_sfx_track(total_duration: float,
             buf_r[idx] += val
 
     def add_micro_hit_tick(t0: float, gain: float = 0.46) -> None:
+        if pack_micro is not None:
+            mix_sample(pack_micro, t0, gain)
+            return
         start = int(round(t0 * SAMPLE_RATE))
         dur_s = int(0.068 * SAMPLE_RATE)
         hi_phase = 0.0
@@ -775,6 +833,9 @@ def synthesize_impact_sfx_track(total_duration: float,
             buf_r[idx] += val
 
     def add_whoosh(t0: float, gain: float = 0.28) -> None:
+        if pack_whoosh is not None:
+            mix_sample(pack_whoosh, max(0.0, t0 - 0.16), gain)
+            return
         start = int(round((t0 - 0.16) * SAMPLE_RATE))
         dur_s = int(0.32 * SAMPLE_RATE)
         state = (start * 1103515245 + 1234567) & 0x7FFFFFFF

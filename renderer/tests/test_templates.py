@@ -30,8 +30,11 @@ class ShippedTemplateSnapshotTests(unittest.TestCase):
         self.assertEqual(
             set(loaded.keys()),
             {
-                "cinema-combat-16x9", "combat-rush-9x16",
-                "phonk-montage-9x16", "pro-cast-16x9", "vertical-hype-9x16",
+                "cinema-combat-16x9", "clutch-cinema-16x9", "combat-rush-9x16",
+                "cyber-neon-9x16", "dnb-rampage-9x16", "douyin-viral-9x16",
+                "esports-clean-16x9", "hero-aura-16x9", "phonk-montage-9x16",
+                "pro-cast-16x9", "retro-film-16x9", "sniper-lock-16x9",
+                "support-mvp-9x16", "support-tactical-16x9", "vertical-hype-9x16",
             },
         )
         self.assertTrue(loaded["cinema-combat-16x9"].is_default)

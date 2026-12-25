@@ -24,6 +24,7 @@ except ImportError:  # pragma: no cover - host unit tests without Pillow
 
 import compositor
 import heroes
+from style_registry import COVER_LAYOUTS
 import templates
 
 log = logging.getLogger("cover")
@@ -677,6 +678,65 @@ def _render_portrait(canvas: "Image.Image", meta: Dict[str, Any],
                   font=wm_font, fill=(226, 232, 240, 175), anchor="rm")
 
 
+def resolve_cover_layout_name(template: Optional[templates.Template]) -> str:
+    """Choose a registered :data:`style_registry.COVER_LAYOUTS` name from template styling."""
+    if template is None:
+        return "esports_classic"
+    tags = {str(t).strip().lower() for t in (getattr(template, "tags", ()) or ())}
+    hl_style = str(getattr(getattr(template, "headline", None), "style", "") or "").strip().lower()
+    badge_style = str(getattr(getattr(template, "badge", None), "style", "") or "").strip().lower()
+    if hl_style == "phonk_cyber" or badge_style == "phonk_slash" or "phonk" in tags or "cyber" in tags:
+        return "phonk_neon"
+    if "support" in tags:
+        return "support_tactical"
+    if "cinematic" in tags or "film" in tags or getattr(getattr(template, "editing", None), "cinema_bars", 0.0) > 0:
+        return "cinematic_split"
+    return "esports_classic"
+
+
+@COVER_LAYOUTS.register("esports_classic")
+def _layout_esports_classic(canvas: Any, meta: Mapping[str, Any], bold_path: str, regular_path: str) -> None:
+    if meta["is_vertical"]:
+        _render_portrait(canvas, meta, bold_path, regular_path)
+    else:
+        _render_landscape(canvas, meta, bold_path, regular_path)
+
+
+@COVER_LAYOUTS.register("phonk_neon")
+def _layout_phonk_neon(canvas: Any, meta: Mapping[str, Any], bold_path: str, regular_path: str) -> None:
+    draw = ImageDraw.Draw(canvas, "RGBA")
+    w, h = canvas.size
+    accent = meta["accent_rgb"]
+    # Subtle neon scanline accents + diagonal slash framing
+    for y in range(0, h, 8):
+        draw.line((0, y, w, y), fill=(0, 0, 0, 26), width=1)
+    draw.polygon([(0, 0), (int(w * 0.28), 0), (int(w * 0.14), h), (0, h)], fill=accent + (26,))
+    _layout_esports_classic(canvas, meta, bold_path, regular_path)
+
+
+@COVER_LAYOUTS.register("cinematic_split")
+def _layout_cinematic_split(canvas: Any, meta: Mapping[str, Any], bold_path: str, regular_path: str) -> None:
+    draw = ImageDraw.Draw(canvas, "RGBA")
+    w, h = canvas.size
+    bar_h = max(24, int(round(h * 0.055)))
+    draw.rectangle((0, 0, w, bar_h), fill=(4, 6, 12, 235))
+    draw.rectangle((0, h - bar_h, w, h), fill=(4, 6, 12, 235))
+    _layout_esports_classic(canvas, meta, bold_path, regular_path)
+
+
+@COVER_LAYOUTS.register("support_tactical")
+def _layout_support_tactical(canvas: Any, meta: Mapping[str, Any], bold_path: str, regular_path: str) -> None:
+    draw = ImageDraw.Draw(canvas, "RGBA")
+    w, h = canvas.size
+    accent = meta["accent_rgb"]
+    # Clean tactical corner brackets
+    m, ln = 28, 44
+    for (x0, y0, dx, dy) in ((m, m, 1, 1), (w - m, m, -1, 1), (m, h - m, 1, -1), (w - m, h - m, -1, -1)):
+        draw.line((x0, y0, x0 + dx * ln, y0), fill=accent + (210,), width=4)
+        draw.line((x0, y0, x0, y0 + dy * ln), fill=accent + (210,), width=4)
+    _layout_esports_classic(canvas, meta, bold_path, regular_path)
+
+
 def generate_cover(
     highlights: Mapping[str, Any],
     template: templates.Template,
@@ -712,10 +772,8 @@ def generate_cover(
         canvas = _build_background(
             meta["width"], meta["height"], meta["accent_rgb"], poster_path
         )
-        if meta["is_vertical"]:
-            _render_portrait(canvas, meta, bold_path, regular_path)
-        else:
-            _render_landscape(canvas, meta, bold_path, regular_path)
+        layout_fn = COVER_LAYOUTS.resolve(resolve_cover_layout_name(template))
+        layout_fn(canvas, meta, bold_path, regular_path)
 
         parent = os.path.dirname(dest_path)
         if parent:

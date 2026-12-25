@@ -2,11 +2,16 @@
 
 from __future__ import annotations
 
+import colorsys
+import hashlib
 import logging
 import os
 import re
+import shutil
+import tempfile
+from dataclasses import replace
 from functools import lru_cache
-from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 
 try:
     from PIL import Image, ImageDraw, ImageFilter, ImageFont
@@ -604,6 +609,155 @@ def render_fg_frame_png(template: Template, out_path: str) -> str:
 
 
 
+def derive_hero_theme_colors(hero_slug: str) -> Tuple[str, str]:
+    """Deterministically derive a high-contrast (accent, secondary) hex palette from ``hero_slug``.
+
+    Uses SHA-256 + HSV color math with zero hardcoded hero tables (D-14 compliant).
+    """
+    slug = str(hero_slug or "").strip().lower()
+    if not slug:
+        return "#f59e0b", "#38bdf8"
+    digest = hashlib.sha256(slug.encode("utf-8")).digest()
+    hue = ((digest[0] << 8) | digest[1]) / 65535.0
+    sec_hue = (hue + 0.14) % 1.0
+    r1, g1, b1 = colorsys.hsv_to_rgb(hue, 0.78, 0.96)
+    r2, g2, b2 = colorsys.hsv_to_rgb(sec_hue, 0.58, 0.98)
+    accent = "#%02x%02x%02x" % (int(round(r1 * 255)), int(round(g1 * 255)), int(round(b1 * 255)))
+    secondary = "#%02x%02x%02x" % (int(round(r2 * 255)), int(round(g2 * 255)), int(round(b2 * 255)))
+    return accent, secondary
+
+
+def apply_hero_theme_override(template: Template, hero_slug: str = "") -> Template:
+    """Apply hero-specific accent palette when ``template.effects.hero_theme_inject`` is enabled."""
+    if not getattr(template.effects, "hero_theme_inject", False):
+        return template
+    slug = str(hero_slug or "").strip().lower()
+    if not slug:
+        return template
+    accent, secondary = derive_hero_theme_colors(slug)
+    return replace(
+        template,
+        badge=replace(template.badge, accent_color=accent),
+        headline=replace(template.headline, accent_color=accent, secondary_color=secondary),
+        effects=replace(
+            template.effects,
+            progress_bar_color=(accent if template.effects.progress_bar else template.effects.progress_bar_color),
+        ),
+    )
+
+
+def resolve_sfx_pack_files(template: Template) -> Optional[Dict[str, str]]:
+    """Resolve optional CC0 SFX pack WAV files (``hit``, ``whoosh``, ``micro_hit``)."""
+    pack = str(getattr(template.audio, "sfx_pack", "") or "").strip()
+    if not pack:
+        return None
+    troot = _resolve_templates_root(template)
+    out: Dict[str, str] = {}
+    for stem in ("hit", "whoosh", "micro_hit"):
+        rel = "_assets/sfx/%s/%s.wav" % (pack, stem)
+        cached = template.resolve_asset(rel)
+        if cached and os.path.isfile(cached):
+            out[stem] = cached
+            continue
+        if troot:
+            cand = os.path.join(troot, "_assets", "sfx", pack, stem + ".wav")
+            if os.path.isfile(cand):
+                out[stem] = cand
+    return out or None
+
+
+def static_overlay_cache_dir() -> str:
+    """Directory for pre-composited static PNG cache keyed by ``(template, hero, aspect)``."""
+    explicit = os.environ.get("STATIC_OVERLAY_CACHE_DIR", "").strip()
+    if explicit:
+        return explicit
+    base = os.environ.get("ASSET_CACHE_DIR", "").strip()
+    if base:
+        return os.path.join(base, "static-overlays")
+    return os.path.join(tempfile.gettempdir(), "dotamoment-static-overlays")
+
+
+def _portrait_fingerprint(template: Template, context: Mapping[str, Any]) -> str:
+    """Return a stable fingerprint of the hero portrait file (if enabled & present)."""
+    if not template.headline.show_hero_portrait:
+        return "portrait:off"
+    slug = str(context.get("hero_slug") or "").strip() or hero_slug(str(context.get("hero_name") or ""))
+    if not slug:
+        return "portrait:none"
+    p = template.resolve_hero_portrait(slug)
+    if not p:
+        p = find_hero_portrait(slug, _resolve_templates_root(template))
+    if not p or not os.path.isfile(p):
+        return "portrait:missing:" + slug
+    try:
+        st = os.stat(p)
+        return "portrait:%s:%d:%d" % (p, st.st_size, st.st_mtime_ns)
+    except OSError:
+        return "portrait:err:" + p
+
+
+def _static_overlay_cache_key(
+    template: Template,
+    hero_slug: str,
+    kind: str,
+    extra: str = "",
+) -> str:
+    payload = "|".join([
+        str(template.template_hash or template.id),
+        str(hero_slug or ""),
+        "%dx%d" % (template.width, template.height),
+        "layout:%s:%.4f:%.2f:%.4f" % (
+            template.layout.mode,
+            float(template.layout.crop_width_ratio),
+            float(template.layout.blur_sigma),
+            float(template.layout.fg_y_ratio),
+        ),
+        "badge:%s:%s" % (template.badge.style, template.badge.accent_color),
+        "hl:%s:%s:%s:%d" % (
+            template.headline.style,
+            template.headline.accent_color,
+            template.headline.secondary_color,
+            int(bool(template.headline.show_hero_portrait)),
+        ),
+        "fx:%d:%.3f" % (int(bool(template.effects.fg_frame)), float(template.effects.bg_dim)),
+        "wm:%.3f:%s" % (float(template.watermark.opacity), template.watermark.position),
+        kind,
+        extra,
+    ])
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:32]
+
+
+def _render_with_static_cache(
+    cache_key: str,
+    out_path: str,
+    render_fn: Callable[[str], str],
+) -> str:
+    """Reuse pre-composited static PNG from disk cache or render + store atomically."""
+    if os.environ.get("DISABLE_STATIC_OVERLAY_CACHE", "").strip() == "1":
+        return render_fn(out_path)
+    cdir = static_overlay_cache_dir()
+    cached_path = os.path.join(cdir, cache_key + ".png")
+    if os.path.isfile(cached_path) and os.path.getsize(cached_path) > 0:
+        os.makedirs(os.path.dirname(out_path) or ".", exist_ok=True)
+        shutil.copy2(cached_path, out_path)
+        return out_path
+    result = render_fn(out_path)
+    tmp_path = ""
+    try:
+        os.makedirs(cdir, exist_ok=True)
+        fd, tmp_path = tempfile.mkstemp(prefix=cache_key + ".", suffix=".tmp", dir=cdir)
+        os.close(fd)
+        shutil.copy2(result, tmp_path)
+        os.replace(tmp_path, cached_path)
+    except OSError:
+        if tmp_path and os.path.exists(tmp_path):
+            try:
+                os.unlink(tmp_path)
+            except OSError:
+                pass
+    return result
+
+
 def prepare_assets(template: Template, labels: Sequence[str],
                    context: Mapping[str, Any], asset_dir: str,
                    render_options: Optional[Mapping[str, Any]] = None,
@@ -614,6 +768,7 @@ def prepare_assets(template: Template, labels: Sequence[str],
     from compositor_cards import render_callout_png, render_card_png, render_headline_png
 
     os.makedirs(asset_dir, exist_ok=True)
+    hero_slug = str(context.get("hero_slug") or context.get("hero") or "").strip().lower()
     assets: Dict[str, Any] = {
         "intro": None,
         "outro": None,
@@ -661,12 +816,35 @@ def prepare_assets(template: Template, labels: Sequence[str],
         assets["callouts"] = callouts
     wm_text = resolve_watermark_text(template, context, render_options=render_options)
     if wm_text:
-        assets["watermark"] = render_watermark_png(
-            template, wm_text, os.path.join(asset_dir, "watermark.png"))
+        wm_key = _static_overlay_cache_key(template, hero_slug, "watermark", wm_text)
+        assets["watermark"] = _render_with_static_cache(
+            wm_key,
+            os.path.join(asset_dir, "watermark.png"),
+            lambda p: render_watermark_png(template, wm_text, p),
+        )
     if template.headline.enabled:
-        assets["headline"] = render_headline_png(
-            template, context, os.path.join(asset_dir, "headline.png"))
+        formatted_sub = format_text(template.headline.top_subtitle_template, context)
+        fallback_pill = format_text("{result_cn} · {kda}", context)
+        hl_sig = "|".join([
+            format_text(template.headline.top_title_template, context),
+            formatted_sub or fallback_pill,
+            format_text(template.headline.bottom_stats_template, context),
+            format_text(template.headline.cta_text, context),
+            str(context.get("hero_cn") or ""),
+            str(context.get("hero_name") or ""),
+            _portrait_fingerprint(template, context),
+        ])
+        hl_key = _static_overlay_cache_key(template, hero_slug, "headline", hl_sig)
+        assets["headline"] = _render_with_static_cache(
+            hl_key,
+            os.path.join(asset_dir, "headline.png"),
+            lambda p: render_headline_png(template, context, p),
+        )
     elif template.effects.fg_frame and template.layout.mode == "blur_pad":
-        assets["fg_frame"] = render_fg_frame_png(
-            template, os.path.join(asset_dir, "fg_frame.png"))
+        fg_key = _static_overlay_cache_key(template, hero_slug, "fg_frame")
+        assets["fg_frame"] = _render_with_static_cache(
+            fg_key,
+            os.path.join(asset_dir, "fg_frame.png"),
+            lambda p: render_fg_frame_png(template, p),
+        )
     return assets

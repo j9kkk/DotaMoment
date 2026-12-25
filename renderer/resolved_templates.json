@@ -152,6 +152,191 @@
     },
     {
       "spec_version": 2,
+      "id": "clutch-cinema-16x9",
+      "template_hash": "ebb5105df48250717a3c60f7b46a41a65d656de26b787365bd068dbc687d3dfd",
+      "name": "绝境反杀电影 (16:9)",
+      "description": "青橙电影级 3D LUT + 2.35:1 宽银幕黑边 + 最高分高潮置顶剪辑 + 影院低音冲击 SFX 包，把丝血反杀与买活翻盘拍成院线预告片。",
+      "tier": "premium",
+      "extra_credits": 5,
+      "status": "ga",
+      "is_default": false,
+      "tags": [
+        "cinematic",
+        "clutch",
+        "montage",
+        "landscape"
+      ],
+      "scene_affinity": {
+        "aegis_snatch": 1.6,
+        "buyback_turnaround": 1.8,
+        "clutch_kill": 1.7,
+        "great_escape": 1.4,
+        "rampage": 1.3,
+        "reincarnation_turn": 1.5
+      },
+      "canvas": {
+        "width": 1920,
+        "height": 1080,
+        "fps": 60
+      },
+      "layout": {
+        "mode": "fit",
+        "crop_width_ratio": 1,
+        "blur_sigma": 0,
+        "fg_y_ratio": 0.5
+      },
+      "intro": {
+        "enabled": false,
+        "duration_sec": 0,
+        "title_template": "",
+        "subtitle_template": "",
+        "style": "classic",
+        "show_hero_portrait": false,
+        "cta_text": ""
+      },
+      "outro": {
+        "enabled": true,
+        "duration_sec": 2,
+        "title_template": "{hero_cn} // 绝境翻盘",
+        "subtitle_template": "{kda} · MATCH {match_id}",
+        "style": "esports_pro",
+        "show_hero_portrait": true,
+        "cta_text": "DOTAMOMENT CINEMA EDITION"
+      },
+      "transition": {
+        "type": "fadeblack",
+        "duration_sec": 0.3
+      },
+      "badge": {
+        "enabled": true,
+        "position": "top_left",
+        "margin_x": 56,
+        "margin_y": 138,
+        "accent_color": "#f97316",
+        "style": "esports_banner",
+        "animate": "slide_in",
+        "bilingual": true
+      },
+      "audio": {
+        "bgm_file": "ambient_clutch",
+        "bgm_volume": 0.36,
+        "duck_game_volume": 0.8,
+        "smart_duck": true,
+        "loudnorm": true,
+        "sfx_pack": "cinema_boom"
+      },
+      "watermark": {
+        "enabled": false,
+        "text": "DotaMoment",
+        "position": "top_right",
+        "margin_x": 56,
+        "margin_y": 138,
+        "opacity": 0.55
+      },
+      "effects": {
+        "color_grade": "cinematic_gold",
+        "lut_file": "cinematic_teal_orange.cube",
+        "vignette": 0.42,
+        "clip_flash": "none",
+        "clip_flash_sec": 0.12,
+        "rgb_glitch": false,
+        "impact_shake": false,
+        "bg_dim": 0,
+        "fg_frame": false,
+        "progress_bar": true,
+        "progress_bar_color": "#f97316",
+        "audio_fade_sec": 0.45
+      },
+      "editing": {
+        "mode": "montage",
+        "preset": "cinema_montage",
+        "sequencing": "climax_first",
+        "hook_preview": true,
+        "trim_dead_air": true,
+        "speed_ramp": true,
+        "climax_speed": 0.5,
+        "climax_zoom": 1.32,
+        "climax_shake": true,
+        "spell_bloom": 0.42,
+        "cinema_bars": 0.105,
+        "hit_stop_sec": 0.09,
+        "impact_sfx": true,
+        "target_clip_sec": 11
+      },
+      "callout": {
+        "enabled": true,
+        "duration_sec": 3.2,
+        "delay_sec": 0.4,
+        "style": "esports_bar",
+        "position": "bottom_center"
+      },
+      "headline": {
+        "enabled": false,
+        "top_title_template": "",
+        "top_subtitle_template": "",
+        "bottom_stats_template": "",
+        "accent_color": "#ffb020",
+        "secondary_color": "#ffffff",
+        "style": "classic",
+        "show_hero_portrait": false,
+        "cta_text": ""
+      },
+      "events": [
+        {
+          "plugin": "chapter_card",
+          "params": {
+            "duration_sec": 1.8
+          }
+        }
+      ],
+      "assets": [
+        {
+          "rel_path": "_assets/bgm/ambient_clutch.beats.json",
+          "sha256": "b12c610a597950a581f3efbfbfe4faa398cd61bc70f139b2b93a295c217e3df0",
+          "size_bytes": 183,
+          "kind": "beats"
+        },
+        {
+          "rel_path": "_assets/bgm/ambient_clutch.mp3",
+          "sha256": "c7cf4fb276ace74b0d184237d83aaba9eda17bc81841f96e01f22b35a0028f8e",
+          "size_bytes": 887788,
+          "kind": "bgm"
+        },
+        {
+          "rel_path": "_assets/luts/cinematic_teal_orange.cube",
+          "sha256": "d93a9caccf6dfee65b03139bfbc8e71d8914d25b03cedd1e1098fcb45c67709c",
+          "size_bytes": 970438,
+          "kind": "lut"
+        },
+        {
+          "rel_path": "_assets/sfx/cinema_boom/hit.wav",
+          "sha256": "d530cd62aba4adbee53446122d54ef01640beb62be6051246a6b06fb663f98b5",
+          "size_bytes": 37088,
+          "kind": "sfx"
+        },
+        {
+          "rel_path": "_assets/sfx/cinema_boom/micro_hit.wav",
+          "sha256": "a326e8db3905ddf922bead065915cb337cb6d39b7c921cf5a803807fb76e443d",
+          "size_bytes": 14156,
+          "kind": "sfx"
+        },
+        {
+          "rel_path": "_assets/sfx/cinema_boom/whoosh.wav",
+          "sha256": "b7b7aece682a7ffb45b31230052d4d99a6245265fe7e3ec3bb94050aaada36ae",
+          "size_bytes": 30032,
+          "kind": "sfx"
+        }
+      ],
+      "required_features": [
+        "audio.sfx",
+        "effect.lut3d",
+        "event.chapter_card",
+        "segmenter.montage",
+        "sequencing.climax_first"
+      ]
+    },
+    {
+      "spec_version": 2,
       "id": "combat-rush-9x16",
       "template_hash": "d7fbdff04c8cfcd824f8065b68db80569b0aef9a781118f9c75751be74eb80dc",
       "name": "极速高能战斗剪辑 (9:16)",
@@ -294,6 +479,883 @@
         }
       ],
       "required_features": [
+        "segmenter.montage"
+      ]
+    },
+    {
+      "spec_version": 2,
+      "id": "cyber-neon-9x16",
+      "template_hash": "4a24e9c9e1b5027fa9904dbb69fc0f6cdd0bc21ee048ed1996db1dd5ecdfb73c",
+      "name": "赛博霓虹极限 (9:16)",
+      "description": "青紫赛博朋克 3D LUT + 高潮准星锁定 + 暗黑 Phonk 重低音 SFX 音效包 + 赛博脉冲电音卡点，极限单杀与瞬秒爆发张力拉满。",
+      "tier": "premium",
+      "extra_credits": 5,
+      "status": "ga",
+      "is_default": false,
+      "tags": [
+        "cyber",
+        "phonk",
+        "montage",
+        "portrait"
+      ],
+      "scene_affinity": {
+        "blink_initiation": 1.5,
+        "burst_delete": 1.7,
+        "skillshot_kill": 1.6,
+        "solo_outplay": 1.5,
+        "spell_counter": 1.3
+      },
+      "canvas": {
+        "width": 1080,
+        "height": 1920,
+        "fps": 60
+      },
+      "layout": {
+        "mode": "blur_pad",
+        "crop_width_ratio": 0.64,
+        "blur_sigma": 34,
+        "fg_y_ratio": 0.46
+      },
+      "intro": {
+        "enabled": false,
+        "duration_sec": 0,
+        "title_template": "",
+        "subtitle_template": "",
+        "style": "classic",
+        "show_hero_portrait": false,
+        "cta_text": ""
+      },
+      "outro": {
+        "enabled": true,
+        "duration_sec": 1.5,
+        "title_template": "{hero_cn} // CYBER OVERDRIVE",
+        "subtitle_template": "{kda} · MATCH {match_id}",
+        "style": "phonk_dark",
+        "show_hero_portrait": true,
+        "cta_text": "DOTAMOMENT CYBER EDITION"
+      },
+      "transition": {
+        "type": "hblur",
+        "duration_sec": 0.2
+      },
+      "badge": {
+        "enabled": true,
+        "position": "top_left",
+        "margin_x": 32,
+        "margin_y": 446,
+        "accent_color": "#00f5d4",
+        "style": "phonk_slash",
+        "animate": "slide_in",
+        "bilingual": true
+      },
+      "audio": {
+        "bgm_file": "cyber_pulse",
+        "bgm_volume": 0.36,
+        "duck_game_volume": 0.78,
+        "smart_duck": true,
+        "loudnorm": true,
+        "sfx_pack": "phonk_heavy"
+      },
+      "watermark": {
+        "enabled": false,
+        "text": "DotaMoment",
+        "position": "bottom_left",
+        "margin_x": 48,
+        "margin_y": 88,
+        "opacity": 0.55
+      },
+      "effects": {
+        "color_grade": "none",
+        "lut_file": "cyber_neon.cube",
+        "vignette": 0.42,
+        "clip_flash": "white",
+        "clip_flash_sec": 0.08,
+        "rgb_glitch": true,
+        "impact_shake": true,
+        "bg_dim": 0.32,
+        "fg_frame": true,
+        "progress_bar": true,
+        "progress_bar_color": "#00f5d4",
+        "audio_fade_sec": 0.3
+      },
+      "editing": {
+        "mode": "montage",
+        "preset": "combat_fast",
+        "sequencing": "chronological",
+        "hook_preview": true,
+        "trim_dead_air": true,
+        "speed_ramp": true,
+        "climax_speed": 0.5,
+        "climax_zoom": 1.28,
+        "climax_shake": true,
+        "spell_bloom": 0.4,
+        "cinema_bars": 0,
+        "hit_stop_sec": 0.09,
+        "impact_sfx": true,
+        "target_clip_sec": 8.8
+      },
+      "callout": {
+        "enabled": true,
+        "duration_sec": 2.6,
+        "delay_sec": 0.35,
+        "style": "phonk_bar",
+        "position": "bottom_center"
+      },
+      "headline": {
+        "enabled": true,
+        "top_title_template": "{hero_cn} // 极限瞬秒",
+        "top_subtitle_template": "{result_cn} · {kda} · CYBER EDIT",
+        "bottom_stats_template": "{hero_name} · KDA {kda} · MATCH {match_id}",
+        "accent_color": "#00f5d4",
+        "secondary_color": "#ff1e56",
+        "style": "phonk_cyber",
+        "show_hero_portrait": true,
+        "cta_text": "赛博霓虹高光 · 点赞收藏"
+      },
+      "events": [
+        {
+          "plugin": "crosshair",
+          "params": {
+            "duration_sec": 1.15
+          }
+        }
+      ],
+      "assets": [
+        {
+          "rel_path": "_assets/bgm/cyber_pulse.beats.json",
+          "sha256": "61f5c129f91354fbaf864937fed9affc7f353c3a68623051da61d32dd8fd5138",
+          "size_bytes": 189,
+          "kind": "beats"
+        },
+        {
+          "rel_path": "_assets/bgm/cyber_pulse.mp3",
+          "sha256": "4660f3643fda805b4218805f4a5c24396f02ff7b48fe70564eae30f4b6c67d15",
+          "size_bytes": 901581,
+          "kind": "bgm"
+        },
+        {
+          "rel_path": "_assets/luts/cyber_neon.cube",
+          "sha256": "0d695e48e6538ccbc5047ad4a3d5d4b63fe6e8096e2e6f38223dd1a45b5b30e6",
+          "size_bytes": 970434,
+          "kind": "lut"
+        },
+        {
+          "rel_path": "_assets/sfx/phonk_heavy/hit.wav",
+          "sha256": "3ef83d6d02b88c74b8f2da2622cb3ffe9a5d04fa8a5658dd31638b9b9f3fc19b",
+          "size_bytes": 37088,
+          "kind": "sfx"
+        },
+        {
+          "rel_path": "_assets/sfx/phonk_heavy/micro_hit.wav",
+          "sha256": "a4f9bacd27991f47febc4f694055dae2b7b7c83344b431527466b0fcb3d56dd0",
+          "size_bytes": 14156,
+          "kind": "sfx"
+        },
+        {
+          "rel_path": "_assets/sfx/phonk_heavy/whoosh.wav",
+          "sha256": "30448479433a35c683f0d31bd0b32b24a56772fee5e74fd22ea30c7cf94f1e9b",
+          "size_bytes": 30032,
+          "kind": "sfx"
+        }
+      ],
+      "required_features": [
+        "audio.sfx",
+        "effect.lut3d",
+        "event.crosshair",
+        "segmenter.montage"
+      ]
+    },
+    {
+      "spec_version": 2,
+      "id": "dnb-rampage-9x16",
+      "template_hash": "bb2c419023be47e7585d32dfa2a20b30e59df881a9b1abee0dc53c5b701ec5bc",
+      "name": "极速暴走鼓点 (9:16)",
+      "description": "150 BPM 高速 DnB 霓虹超频配乐 + 按高光分值降序开炸 + 实时连杀计数与远程播报双插件 + 重低音 Phonk SFX 包，暴走/超神爽感拉满。",
+      "tier": "premium",
+      "extra_credits": 5,
+      "status": "ga",
+      "is_default": false,
+      "tags": [
+        "dnb",
+        "hype",
+        "montage",
+        "combat",
+        "portrait"
+      ],
+      "scene_affinity": {
+        "godlike_streak": 1.6,
+        "rampage": 2,
+        "roshan_wipe": 1.4,
+        "triple_kill": 1.3,
+        "ultra_kill": 1.7
+      },
+      "canvas": {
+        "width": 1080,
+        "height": 1920,
+        "fps": 60
+      },
+      "layout": {
+        "mode": "blur_pad",
+        "crop_width_ratio": 0.64,
+        "blur_sigma": 34,
+        "fg_y_ratio": 0.46
+      },
+      "intro": {
+        "enabled": false,
+        "duration_sec": 0,
+        "title_template": "",
+        "subtitle_template": "",
+        "style": "classic",
+        "show_hero_portrait": false,
+        "cta_text": ""
+      },
+      "outro": {
+        "enabled": true,
+        "duration_sec": 1.5,
+        "title_template": "{hero_cn} // RAMPAGE",
+        "subtitle_template": "KDA {kda} · 150 BPM OVERDRIVE",
+        "style": "phonk_dark",
+        "show_hero_portrait": true,
+        "cta_text": "暴走时刻 · 转发给你的开黑队友"
+      },
+      "transition": {
+        "type": "slideleft",
+        "duration_sec": 0.18
+      },
+      "badge": {
+        "enabled": true,
+        "position": "top_left",
+        "margin_x": 32,
+        "margin_y": 446,
+        "accent_color": "#f43f5e",
+        "style": "phonk_slash",
+        "animate": "slide_in",
+        "bilingual": true
+      },
+      "audio": {
+        "bgm_file": "neon_overdrive",
+        "bgm_volume": 0.38,
+        "duck_game_volume": 0.76,
+        "smart_duck": true,
+        "loudnorm": true,
+        "sfx_pack": "phonk_heavy"
+      },
+      "watermark": {
+        "enabled": false,
+        "text": "DotaMoment",
+        "position": "bottom_left",
+        "margin_x": 48,
+        "margin_y": 88,
+        "opacity": 0.55
+      },
+      "effects": {
+        "color_grade": "phonk_dark",
+        "vignette": 0.38,
+        "clip_flash": "white",
+        "clip_flash_sec": 0.08,
+        "rgb_glitch": true,
+        "impact_shake": true,
+        "bg_dim": 0.3,
+        "fg_frame": true,
+        "progress_bar": true,
+        "progress_bar_color": "#f43f5e",
+        "audio_fade_sec": 0.25
+      },
+      "editing": {
+        "mode": "montage",
+        "preset": "combat_fast",
+        "sequencing": "score_desc",
+        "hook_preview": true,
+        "trim_dead_air": true,
+        "speed_ramp": true,
+        "climax_speed": 0.5,
+        "climax_zoom": 1.3,
+        "climax_shake": true,
+        "spell_bloom": 0.42,
+        "cinema_bars": 0,
+        "hit_stop_sec": 0.1,
+        "impact_sfx": true,
+        "target_clip_sec": 8.5
+      },
+      "callout": {
+        "enabled": true,
+        "duration_sec": 2.6,
+        "delay_sec": 0.35,
+        "style": "phonk_bar",
+        "position": "bottom_center"
+      },
+      "headline": {
+        "enabled": true,
+        "top_title_template": "{hero_cn} // 极速暴走",
+        "top_subtitle_template": "{result_cn} · {kda} · 150 BPM",
+        "bottom_stats_template": "{hero_name} · KDA {kda} · MATCH {match_id}",
+        "accent_color": "#f43f5e",
+        "secondary_color": "#facc15",
+        "style": "phonk_cyber",
+        "show_hero_portrait": true,
+        "cta_text": "高燃连杀 · 一键三连"
+      },
+      "events": [
+        {
+          "plugin": "kill_counter",
+          "params": {
+            "duration_sec": 1.8
+          }
+        },
+        {
+          "plugin": "distance_callout",
+          "params": {
+            "duration_sec": 2,
+            "prefix": "高能锁定"
+          }
+        }
+      ],
+      "assets": [
+        {
+          "rel_path": "_assets/bgm/neon_overdrive.beats.json",
+          "sha256": "3064e48e1deb331a057da332804c5f8b1971a619ec88a53af8eb4ff17e11177e",
+          "size_bytes": 176,
+          "kind": "beats"
+        },
+        {
+          "rel_path": "_assets/bgm/neon_overdrive.mp3",
+          "sha256": "1e9d0d3922cf3165007e88d3ed8a919bcffd113dc4517194adc955a201bcf3e6",
+          "size_bytes": 846410,
+          "kind": "bgm"
+        },
+        {
+          "rel_path": "_assets/sfx/phonk_heavy/hit.wav",
+          "sha256": "3ef83d6d02b88c74b8f2da2622cb3ffe9a5d04fa8a5658dd31638b9b9f3fc19b",
+          "size_bytes": 37088,
+          "kind": "sfx"
+        },
+        {
+          "rel_path": "_assets/sfx/phonk_heavy/micro_hit.wav",
+          "sha256": "a4f9bacd27991f47febc4f694055dae2b7b7c83344b431527466b0fcb3d56dd0",
+          "size_bytes": 14156,
+          "kind": "sfx"
+        },
+        {
+          "rel_path": "_assets/sfx/phonk_heavy/whoosh.wav",
+          "sha256": "30448479433a35c683f0d31bd0b32b24a56772fee5e74fd22ea30c7cf94f1e9b",
+          "size_bytes": 30032,
+          "kind": "sfx"
+        }
+      ],
+      "required_features": [
+        "audio.sfx",
+        "event.distance_callout",
+        "event.kill_counter",
+        "segmenter.montage",
+        "sequencing.score_desc"
+      ]
+    },
+    {
+      "spec_version": 2,
+      "id": "douyin-viral-9x16",
+      "template_hash": "0b83ebb657639d3377abe894c76cdd15d6d20c28fac6c071dcc624783bfb9f13",
+      "name": "抖音爆款大字报 (9:16)",
+      "description": "专为短视频平台打造的竖屏吸睛大字报：自动注入本局英雄专属配色 + 顶部英雄头像与战绩吸睛标题 + 实时连杀计数 HUD + 强节奏踩点混剪。",
+      "tier": "free",
+      "extra_credits": 0,
+      "status": "ga",
+      "is_default": false,
+      "tags": [
+        "viral",
+        "hero_theme",
+        "hype",
+        "portrait"
+      ],
+      "scene_affinity": {
+        "first_blood": 1.2,
+        "rampage": 1.6,
+        "solo_outplay": 1.3,
+        "triple_kill": 1.2,
+        "ultra_kill": 1.4
+      },
+      "canvas": {
+        "width": 1080,
+        "height": 1920,
+        "fps": 60
+      },
+      "layout": {
+        "mode": "blur_pad",
+        "crop_width_ratio": 0.64,
+        "blur_sigma": 34,
+        "fg_y_ratio": 0.46
+      },
+      "intro": {
+        "enabled": false,
+        "duration_sec": 0,
+        "title_template": "",
+        "subtitle_template": "",
+        "style": "classic",
+        "show_hero_portrait": false,
+        "cta_text": ""
+      },
+      "outro": {
+        "enabled": true,
+        "duration_sec": 1.6,
+        "title_template": "{hero_cn} · 这一把太秀了",
+        "subtitle_template": "KDA {kda} · MATCH {match_id}",
+        "style": "esports_pro",
+        "show_hero_portrait": true,
+        "cta_text": "点赞关注 · 评论区留下你的本命英雄"
+      },
+      "transition": {
+        "type": "wipeleft",
+        "duration_sec": 0.22
+      },
+      "badge": {
+        "enabled": true,
+        "position": "top_left",
+        "margin_x": 32,
+        "margin_y": 446,
+        "accent_color": "#ffb020",
+        "style": "douyin_fire",
+        "animate": "slide_in",
+        "bilingual": true
+      },
+      "audio": {
+        "bgm_file": "hype",
+        "bgm_volume": 0.35,
+        "duck_game_volume": 0.8,
+        "smart_duck": true,
+        "loudnorm": true,
+        "sfx_pack": "esports_clean"
+      },
+      "watermark": {
+        "enabled": false,
+        "text": "DotaMoment",
+        "position": "bottom_left",
+        "margin_x": 48,
+        "margin_y": 88,
+        "opacity": 0.55
+      },
+      "effects": {
+        "color_grade": "vivid_esports",
+        "vignette": 0.24,
+        "clip_flash": "white",
+        "clip_flash_sec": 0.08,
+        "rgb_glitch": false,
+        "impact_shake": true,
+        "bg_dim": 0.26,
+        "fg_frame": true,
+        "progress_bar": true,
+        "progress_bar_color": "#ffb020",
+        "audio_fade_sec": 0.3,
+        "hero_theme_inject": true
+      },
+      "editing": {
+        "mode": "montage",
+        "preset": "combat_fast",
+        "sequencing": "chronological",
+        "hook_preview": true,
+        "trim_dead_air": true,
+        "speed_ramp": true,
+        "climax_speed": 0.5,
+        "climax_zoom": 1.26,
+        "climax_shake": true,
+        "spell_bloom": 0.36,
+        "cinema_bars": 0,
+        "hit_stop_sec": 0.08,
+        "impact_sfx": true,
+        "target_clip_sec": 9
+      },
+      "callout": {
+        "enabled": true,
+        "duration_sec": 2.8,
+        "delay_sec": 0.35,
+        "style": "esports_bar",
+        "position": "bottom_center"
+      },
+      "headline": {
+        "enabled": true,
+        "top_title_template": "{hero_cn} // 满屏高能",
+        "top_subtitle_template": "{result_cn} · {kda} · {clip_count} 段高光",
+        "bottom_stats_template": "{hero_name} · KDA {kda} · MATCH {match_id}",
+        "accent_color": "#ffb020",
+        "secondary_color": "#ffffff",
+        "style": "douyin_viral",
+        "show_hero_portrait": true,
+        "cta_text": "同款一键生成 · DotaMoment"
+      },
+      "events": [
+        {
+          "plugin": "kill_counter",
+          "params": {
+            "duration_sec": 1.8
+          }
+        }
+      ],
+      "assets": [
+        {
+          "rel_path": "_assets/bgm/hype.beats.json",
+          "sha256": "a8e3c8518e7db77314bb8baf1bef2f8964931e6eb28f063a982a42fd28c1bc25",
+          "size_bytes": 217,
+          "kind": "beats"
+        },
+        {
+          "rel_path": "_assets/bgm/hype.mp3",
+          "sha256": "8165fc4d268bfd9cd6aa62d2d57944f7651154995b95736021b7f124e790e187",
+          "size_bytes": 4211804,
+          "kind": "bgm"
+        },
+        {
+          "rel_path": "_assets/sfx/esports_clean/hit.wav",
+          "sha256": "c9dc5f17798d4ca88d2f654d124a09c3568e10ed0ae716c5d0d48a8a11850650",
+          "size_bytes": 37088,
+          "kind": "sfx"
+        },
+        {
+          "rel_path": "_assets/sfx/esports_clean/micro_hit.wav",
+          "sha256": "774317aca042082b5d1cf2bffbe8b37e6bd759ce884adae988aba16b249e679a",
+          "size_bytes": 14156,
+          "kind": "sfx"
+        },
+        {
+          "rel_path": "_assets/sfx/esports_clean/whoosh.wav",
+          "sha256": "aec7acf4a05dc9fb2ddb16db8b09a0cb094ce01a89a3f455f3d9bfead5e07bca",
+          "size_bytes": 30032,
+          "kind": "sfx"
+        }
+      ],
+      "required_features": [
+        "audio.sfx",
+        "effect.hero_theme_inject",
+        "event.kill_counter",
+        "segmenter.montage"
+      ]
+    },
+    {
+      "spec_version": 2,
+      "id": "esports-clean-16x9",
+      "template_hash": "b8974895da77dc290dc3c0ccee18bee7f4e20c8148c9e371cd6199b490ea319c",
+      "name": "赛事极简纯享 (16:9)",
+      "description": "无多余特效干扰的标准时间线集锦：原汁原味 60fps 比赛观感 + 顶部简洁章节卡 + 轻度解说条 + 胜利凯歌轻伴奏，适合复盘与教学分享。",
+      "tier": "free",
+      "extra_credits": 0,
+      "status": "ga",
+      "is_default": false,
+      "tags": [
+        "clean",
+        "esports",
+        "tutorial",
+        "landscape"
+      ],
+      "scene_affinity": {
+        "clutch_save": 1.2,
+        "roshan_wipe": 1.3,
+        "smoke_gank": 1.3,
+        "teamfight": 1.4,
+        "tp_countergank": 1.3
+      },
+      "canvas": {
+        "width": 1920,
+        "height": 1080,
+        "fps": 60
+      },
+      "layout": {
+        "mode": "fit",
+        "crop_width_ratio": 1,
+        "blur_sigma": 0,
+        "fg_y_ratio": 0.5
+      },
+      "intro": {
+        "enabled": false,
+        "duration_sec": 0,
+        "title_template": "",
+        "subtitle_template": "",
+        "style": "classic",
+        "show_hero_portrait": false,
+        "cta_text": ""
+      },
+      "outro": {
+        "enabled": true,
+        "duration_sec": 1.6,
+        "title_template": "{hero_cn} // 完整复盘",
+        "subtitle_template": "{kda} · {clip_count} 段高光 · MATCH {match_id}",
+        "style": "classic",
+        "show_hero_portrait": true,
+        "cta_text": "DotaMoment · 60FPS 纯享高光"
+      },
+      "transition": {
+        "type": "fade",
+        "duration_sec": 0.25
+      },
+      "badge": {
+        "enabled": true,
+        "position": "top_left",
+        "margin_x": 48,
+        "margin_y": 44,
+        "accent_color": "#10b981",
+        "style": "pill",
+        "animate": "slide_in",
+        "bilingual": false
+      },
+      "audio": {
+        "bgm_file": "victory_anthem",
+        "bgm_volume": 0.2,
+        "duck_game_volume": 0.94,
+        "smart_duck": true,
+        "loudnorm": true
+      },
+      "watermark": {
+        "enabled": false,
+        "text": "DotaMoment",
+        "position": "top_right",
+        "margin_x": 56,
+        "margin_y": 48,
+        "opacity": 0.55
+      },
+      "effects": {
+        "color_grade": "natural_pro",
+        "vignette": 0.08,
+        "clip_flash": "none",
+        "clip_flash_sec": 0.12,
+        "rgb_glitch": false,
+        "impact_shake": false,
+        "bg_dim": 0,
+        "fg_frame": false,
+        "progress_bar": true,
+        "progress_bar_color": "#10b981",
+        "audio_fade_sec": 0.3
+      },
+      "editing": {
+        "mode": "none",
+        "preset": "none",
+        "sequencing": "chronological",
+        "hook_preview": false,
+        "trim_dead_air": false,
+        "speed_ramp": false,
+        "climax_speed": 0.5,
+        "climax_zoom": 1,
+        "climax_shake": false,
+        "spell_bloom": 0,
+        "cinema_bars": 0,
+        "hit_stop_sec": 0,
+        "impact_sfx": false,
+        "target_clip_sec": 12
+      },
+      "callout": {
+        "enabled": true,
+        "duration_sec": 3.2,
+        "delay_sec": 0.3,
+        "style": "minimal_caption",
+        "position": "bottom_center"
+      },
+      "headline": {
+        "enabled": false,
+        "top_title_template": "",
+        "top_subtitle_template": "",
+        "bottom_stats_template": "",
+        "accent_color": "#ffb020",
+        "secondary_color": "#ffffff",
+        "style": "classic",
+        "show_hero_portrait": false,
+        "cta_text": ""
+      },
+      "events": [
+        {
+          "plugin": "chapter_card",
+          "params": {
+            "duration_sec": 1.8
+          }
+        }
+      ],
+      "assets": [
+        {
+          "rel_path": "_assets/bgm/victory_anthem.beats.json",
+          "sha256": "1deafc365af9617783cd1f14a9d75148f9b812ee07432e6cd42917a95b2c348c",
+          "size_bytes": 190,
+          "kind": "beats"
+        },
+        {
+          "rel_path": "_assets/bgm/victory_anthem.mp3",
+          "sha256": "d9a3950efce3e747834246e19fea3870596885dd05737f45d6388d67b8dd732a",
+          "size_bytes": 930420,
+          "kind": "bgm"
+        }
+      ],
+      "required_features": [
+        "event.chapter_card",
+        "segmenter.standard"
+      ]
+    },
+    {
+      "spec_version": 2,
+      "id": "hero-aura-16x9",
+      "template_hash": "0fe50e78c9540ce420a92974d0ef47f037818f9832650f4d936d0173c1bab539",
+      "name": "英雄主题光环 (16:9)",
+      "description": "自动提取本局英雄专属配色注入徽章与进度条 + 实时连杀计数器 HUD + 冠军征途战歌踩点混剪，每位英雄都有独一无二的视觉气场。",
+      "tier": "free",
+      "extra_credits": 0,
+      "status": "ga",
+      "is_default": false,
+      "tags": [
+        "hero_theme",
+        "montage",
+        "combat",
+        "landscape"
+      ],
+      "scene_affinity": {
+        "godlike_streak": 1.4,
+        "rampage": 1.5,
+        "solo_outplay": 1.2,
+        "triple_kill": 1.1,
+        "ultra_kill": 1.3
+      },
+      "canvas": {
+        "width": 1920,
+        "height": 1080,
+        "fps": 60
+      },
+      "layout": {
+        "mode": "fit",
+        "crop_width_ratio": 1,
+        "blur_sigma": 0,
+        "fg_y_ratio": 0.5
+      },
+      "intro": {
+        "enabled": false,
+        "duration_sec": 0,
+        "title_template": "",
+        "subtitle_template": "",
+        "style": "classic",
+        "show_hero_portrait": false,
+        "cta_text": ""
+      },
+      "outro": {
+        "enabled": true,
+        "duration_sec": 1.8,
+        "title_template": "{hero_cn} // 专属高光",
+        "subtitle_template": "KDA {kda} · MATCH {match_id}",
+        "style": "esports_pro",
+        "show_hero_portrait": true,
+        "cta_text": "DOTAMOMENT · 英雄专属配色"
+      },
+      "transition": {
+        "type": "smoothleft",
+        "duration_sec": 0.24
+      },
+      "badge": {
+        "enabled": true,
+        "position": "top_left",
+        "margin_x": 56,
+        "margin_y": 48,
+        "accent_color": "#f59e0b",
+        "style": "esports_banner",
+        "animate": "slide_in",
+        "bilingual": true
+      },
+      "audio": {
+        "bgm_file": "champion_march",
+        "bgm_volume": 0.34,
+        "duck_game_volume": 0.82,
+        "smart_duck": true,
+        "loudnorm": true,
+        "sfx_pack": "esports_clean"
+      },
+      "watermark": {
+        "enabled": false,
+        "text": "DotaMoment",
+        "position": "top_right",
+        "margin_x": 56,
+        "margin_y": 48,
+        "opacity": 0.55
+      },
+      "effects": {
+        "color_grade": "vivid_esports",
+        "vignette": 0.26,
+        "clip_flash": "none",
+        "clip_flash_sec": 0.12,
+        "rgb_glitch": false,
+        "impact_shake": false,
+        "bg_dim": 0,
+        "fg_frame": false,
+        "progress_bar": true,
+        "progress_bar_color": "#f59e0b",
+        "audio_fade_sec": 0.35,
+        "hero_theme_inject": true
+      },
+      "editing": {
+        "mode": "montage",
+        "preset": "cinema_montage",
+        "sequencing": "chronological",
+        "hook_preview": true,
+        "trim_dead_air": true,
+        "speed_ramp": true,
+        "climax_speed": 0.5,
+        "climax_zoom": 1.22,
+        "climax_shake": true,
+        "spell_bloom": 0.3,
+        "cinema_bars": 0,
+        "hit_stop_sec": 0.06,
+        "impact_sfx": true,
+        "target_clip_sec": 10
+      },
+      "callout": {
+        "enabled": true,
+        "duration_sec": 2.8,
+        "delay_sec": 0.4,
+        "style": "esports_bar",
+        "position": "bottom_center"
+      },
+      "headline": {
+        "enabled": false,
+        "top_title_template": "",
+        "top_subtitle_template": "",
+        "bottom_stats_template": "",
+        "accent_color": "#ffb020",
+        "secondary_color": "#ffffff",
+        "style": "classic",
+        "show_hero_portrait": false,
+        "cta_text": ""
+      },
+      "events": [
+        {
+          "plugin": "kill_counter",
+          "params": {
+            "duration_sec": 1.8
+          }
+        }
+      ],
+      "assets": [
+        {
+          "rel_path": "_assets/bgm/champion_march.beats.json",
+          "sha256": "3c11dab1fc470827f2f37cd69eb78f04bc0d8214481eed8cd76dad84c17e931c",
+          "size_bytes": 188,
+          "kind": "beats"
+        },
+        {
+          "rel_path": "_assets/bgm/champion_march.mp3",
+          "sha256": "3fc6aec3f564639de96b6da15b13ca19caec98a32b4fd6c7e9cbf98802666562",
+          "size_bytes": 861456,
+          "kind": "bgm"
+        },
+        {
+          "rel_path": "_assets/sfx/esports_clean/hit.wav",
+          "sha256": "c9dc5f17798d4ca88d2f654d124a09c3568e10ed0ae716c5d0d48a8a11850650",
+          "size_bytes": 37088,
+          "kind": "sfx"
+        },
+        {
+          "rel_path": "_assets/sfx/esports_clean/micro_hit.wav",
+          "sha256": "774317aca042082b5d1cf2bffbe8b37e6bd759ce884adae988aba16b249e679a",
+          "size_bytes": 14156,
+          "kind": "sfx"
+        },
+        {
+          "rel_path": "_assets/sfx/esports_clean/whoosh.wav",
+          "sha256": "aec7acf4a05dc9fb2ddb16db8b09a0cb094ce01a89a3f455f3d9bfead5e07bca",
+          "size_bytes": 30032,
+          "kind": "sfx"
+        }
+      ],
+      "required_features": [
+        "audio.sfx",
+        "effect.hero_theme_inject",
+        "event.kill_counter",
         "segmenter.montage"
       ]
     },
@@ -587,6 +1649,679 @@
         }
       ],
       "required_features": [
+        "segmenter.montage"
+      ]
+    },
+    {
+      "spec_version": 2,
+      "id": "retro-film-16x9",
+      "template_hash": "26bc758a345d678c80265dd0dbb9f9d925fd039d33fd40c0a4fc99db44ff6641",
+      "name": "胶片纪实高光 (16:9)",
+      "description": "复古胶片质感 3D LUT + 柔化暗部颗粒感 + 章节序号卡片 + 舒缓氛围配乐，将难忘的一局游戏做成纪录片风格收藏。",
+      "tier": "free",
+      "extra_credits": 0,
+      "status": "ga",
+      "is_default": false,
+      "tags": [
+        "film",
+        "cinematic",
+        "clean",
+        "landscape"
+      ],
+      "scene_affinity": {
+        "aegis_snatch": 1.2,
+        "buyback_turnaround": 1.4,
+        "roshan_wipe": 1.3,
+        "teamfight": 1.2
+      },
+      "canvas": {
+        "width": 1920,
+        "height": 1080,
+        "fps": 60
+      },
+      "layout": {
+        "mode": "fit",
+        "crop_width_ratio": 1,
+        "blur_sigma": 0,
+        "fg_y_ratio": 0.5
+      },
+      "intro": {
+        "enabled": false,
+        "duration_sec": 0,
+        "title_template": "",
+        "subtitle_template": "",
+        "style": "classic",
+        "show_hero_portrait": false,
+        "cta_text": ""
+      },
+      "outro": {
+        "enabled": true,
+        "duration_sec": 2,
+        "title_template": "{hero_cn} // 纪实档案",
+        "subtitle_template": "{result_cn} · {kda} · MATCH {match_id}",
+        "style": "classic",
+        "show_hero_portrait": true,
+        "cta_text": "珍藏每一场难忘的 Dota 2"
+      },
+      "transition": {
+        "type": "fadeblack",
+        "duration_sec": 0.35
+      },
+      "badge": {
+        "enabled": true,
+        "position": "top_left",
+        "margin_x": 56,
+        "margin_y": 48,
+        "accent_color": "#eab308",
+        "style": "pill",
+        "animate": "none",
+        "bilingual": false
+      },
+      "audio": {
+        "bgm_file": "ambient_clutch",
+        "bgm_volume": 0.28,
+        "duck_game_volume": 0.88,
+        "smart_duck": true,
+        "loudnorm": true
+      },
+      "watermark": {
+        "enabled": false,
+        "text": "DotaMoment",
+        "position": "top_right",
+        "margin_x": 56,
+        "margin_y": 48,
+        "opacity": 0.55
+      },
+      "effects": {
+        "color_grade": "none",
+        "lut_file": "vintage_film.cube",
+        "vignette": 0.34,
+        "clip_flash": "none",
+        "clip_flash_sec": 0.12,
+        "rgb_glitch": false,
+        "impact_shake": false,
+        "bg_dim": 0,
+        "fg_frame": false,
+        "progress_bar": true,
+        "progress_bar_color": "#eab308",
+        "audio_fade_sec": 0.45
+      },
+      "editing": {
+        "mode": "none",
+        "preset": "none",
+        "sequencing": "chronological",
+        "hook_preview": false,
+        "trim_dead_air": false,
+        "speed_ramp": false,
+        "climax_speed": 0.5,
+        "climax_zoom": 1,
+        "climax_shake": false,
+        "spell_bloom": 0,
+        "cinema_bars": 0,
+        "hit_stop_sec": 0,
+        "impact_sfx": false,
+        "target_clip_sec": 12
+      },
+      "callout": {
+        "enabled": true,
+        "duration_sec": 3.4,
+        "delay_sec": 0.3,
+        "style": "minimal_caption",
+        "position": "bottom_center"
+      },
+      "headline": {
+        "enabled": false,
+        "top_title_template": "",
+        "top_subtitle_template": "",
+        "bottom_stats_template": "",
+        "accent_color": "#ffb020",
+        "secondary_color": "#ffffff",
+        "style": "classic",
+        "show_hero_portrait": false,
+        "cta_text": ""
+      },
+      "events": [
+        {
+          "plugin": "chapter_card",
+          "params": {
+            "duration_sec": 1.8
+          }
+        }
+      ],
+      "assets": [
+        {
+          "rel_path": "_assets/bgm/ambient_clutch.beats.json",
+          "sha256": "b12c610a597950a581f3efbfbfe4faa398cd61bc70f139b2b93a295c217e3df0",
+          "size_bytes": 183,
+          "kind": "beats"
+        },
+        {
+          "rel_path": "_assets/bgm/ambient_clutch.mp3",
+          "sha256": "c7cf4fb276ace74b0d184237d83aaba9eda17bc81841f96e01f22b35a0028f8e",
+          "size_bytes": 887788,
+          "kind": "bgm"
+        },
+        {
+          "rel_path": "_assets/luts/vintage_film.cube",
+          "sha256": "6cf9244fbc92d896fa2bd88f1f282da470abf8a0b4f4f36ef11d32762c56d483",
+          "size_bytes": 970439,
+          "kind": "lut"
+        }
+      ],
+      "required_features": [
+        "effect.lut3d",
+        "event.chapter_card",
+        "segmenter.standard"
+      ]
+    },
+    {
+      "spec_version": 2,
+      "id": "sniper-lock-16x9",
+      "template_hash": "7f0f98bbc4b60d7634e677216ccaf98d8f20ef231445db4e331789d75c6c6e2b",
+      "name": "远程狙杀锁定 (16:9)",
+      "description": "专为天火/神箭/肉钩/超远斩杀打造：高潮时刻弹出战术准星锁定 + 远程距离播报卡片 + 赛事清脆 SFX 音效包 + 赛博脉冲电音。",
+      "tier": "premium",
+      "extra_credits": 3,
+      "status": "ga",
+      "is_default": false,
+      "tags": [
+        "skillshot",
+        "cyber",
+        "montage",
+        "landscape"
+      ],
+      "scene_affinity": {
+        "burst_delete": 1.4,
+        "first_blood": 1.2,
+        "shutdown": 1.2,
+        "skillshot_kill": 2,
+        "solo_outplay": 1.3
+      },
+      "canvas": {
+        "width": 1920,
+        "height": 1080,
+        "fps": 60
+      },
+      "layout": {
+        "mode": "fit",
+        "crop_width_ratio": 1,
+        "blur_sigma": 0,
+        "fg_y_ratio": 0.5
+      },
+      "intro": {
+        "enabled": false,
+        "duration_sec": 0,
+        "title_template": "",
+        "subtitle_template": "",
+        "style": "classic",
+        "show_hero_portrait": false,
+        "cta_text": ""
+      },
+      "outro": {
+        "enabled": true,
+        "duration_sec": 1.6,
+        "title_template": "{hero_cn} // TARGET LOCKED",
+        "subtitle_template": "{kda} · MATCH {match_id}",
+        "style": "esports_pro",
+        "show_hero_portrait": true,
+        "cta_text": "百步穿杨 · 下一发锁定谁？"
+      },
+      "transition": {
+        "type": "zoomin",
+        "duration_sec": 0.22
+      },
+      "badge": {
+        "enabled": true,
+        "position": "top_left",
+        "margin_x": 56,
+        "margin_y": 48,
+        "accent_color": "#22d3ee",
+        "style": "esports_banner",
+        "animate": "slide_in",
+        "bilingual": true
+      },
+      "audio": {
+        "bgm_file": "cyber_pulse",
+        "bgm_volume": 0.35,
+        "duck_game_volume": 0.8,
+        "smart_duck": true,
+        "loudnorm": true,
+        "sfx_pack": "esports_clean"
+      },
+      "watermark": {
+        "enabled": false,
+        "text": "DotaMoment",
+        "position": "top_right",
+        "margin_x": 56,
+        "margin_y": 48,
+        "opacity": 0.55
+      },
+      "effects": {
+        "color_grade": "vivid_esports",
+        "lut_file": "esports_crisp.cube",
+        "vignette": 0.3,
+        "clip_flash": "white",
+        "clip_flash_sec": 0.08,
+        "rgb_glitch": true,
+        "impact_shake": false,
+        "bg_dim": 0,
+        "fg_frame": false,
+        "progress_bar": true,
+        "progress_bar_color": "#22d3ee",
+        "audio_fade_sec": 0.3
+      },
+      "editing": {
+        "mode": "montage",
+        "preset": "combat_fast",
+        "sequencing": "chronological",
+        "hook_preview": true,
+        "trim_dead_air": true,
+        "speed_ramp": true,
+        "climax_speed": 0.5,
+        "climax_zoom": 1.26,
+        "climax_shake": true,
+        "spell_bloom": 0.34,
+        "cinema_bars": 0,
+        "hit_stop_sec": 0.08,
+        "impact_sfx": true,
+        "target_clip_sec": 9.5
+      },
+      "callout": {
+        "enabled": true,
+        "duration_sec": 2.6,
+        "delay_sec": 0.4,
+        "style": "esports_bar",
+        "position": "bottom_center"
+      },
+      "headline": {
+        "enabled": false,
+        "top_title_template": "",
+        "top_subtitle_template": "",
+        "bottom_stats_template": "",
+        "accent_color": "#ffb020",
+        "secondary_color": "#ffffff",
+        "style": "classic",
+        "show_hero_portrait": false,
+        "cta_text": ""
+      },
+      "events": [
+        {
+          "plugin": "crosshair",
+          "params": {
+            "duration_sec": 1.15
+          }
+        },
+        {
+          "plugin": "distance_callout",
+          "params": {
+            "duration_sec": 2,
+            "prefix": "远程锁定"
+          }
+        }
+      ],
+      "assets": [
+        {
+          "rel_path": "_assets/bgm/cyber_pulse.beats.json",
+          "sha256": "61f5c129f91354fbaf864937fed9affc7f353c3a68623051da61d32dd8fd5138",
+          "size_bytes": 189,
+          "kind": "beats"
+        },
+        {
+          "rel_path": "_assets/bgm/cyber_pulse.mp3",
+          "sha256": "4660f3643fda805b4218805f4a5c24396f02ff7b48fe70564eae30f4b6c67d15",
+          "size_bytes": 901581,
+          "kind": "bgm"
+        },
+        {
+          "rel_path": "_assets/luts/esports_crisp.cube",
+          "sha256": "0b6c449bdd2a727e8fb391f9e4f2417b95cc81018bc5c6fad435dd3c461a448f",
+          "size_bytes": 970438,
+          "kind": "lut"
+        },
+        {
+          "rel_path": "_assets/sfx/esports_clean/hit.wav",
+          "sha256": "c9dc5f17798d4ca88d2f654d124a09c3568e10ed0ae716c5d0d48a8a11850650",
+          "size_bytes": 37088,
+          "kind": "sfx"
+        },
+        {
+          "rel_path": "_assets/sfx/esports_clean/micro_hit.wav",
+          "sha256": "774317aca042082b5d1cf2bffbe8b37e6bd759ce884adae988aba16b249e679a",
+          "size_bytes": 14156,
+          "kind": "sfx"
+        },
+        {
+          "rel_path": "_assets/sfx/esports_clean/whoosh.wav",
+          "sha256": "aec7acf4a05dc9fb2ddb16db8b09a0cb094ce01a89a3f455f3d9bfead5e07bca",
+          "size_bytes": 30032,
+          "kind": "sfx"
+        }
+      ],
+      "required_features": [
+        "audio.sfx",
+        "effect.lut3d",
+        "event.crosshair",
+        "event.distance_callout",
+        "segmenter.montage"
+      ]
+    },
+    {
+      "spec_version": 2,
+      "id": "support-mvp-9x16",
+      "template_hash": "d417dc5e3726b3e08f0b4b3ca7be87c37a0731cc4f2d3b3340fc0537f6b78691",
+      "name": "最佳辅助竖屏 (9:16)",
+      "description": "专为辅助与功能位高光定制的竖屏大字报：清晰的战术章节卡片 + 关键救人/断大/反蹲解说条 + 战术推演轻快配乐，让五号位也能收获满屏点赞。",
+      "tier": "free",
+      "extra_credits": 0,
+      "status": "ga",
+      "is_default": false,
+      "tags": [
+        "support",
+        "tactical",
+        "clean",
+        "portrait"
+      ],
+      "scene_affinity": {
+        "clutch_interrupt": 1.7,
+        "clutch_save": 1.9,
+        "great_escape": 1.2,
+        "smoke_gank": 1.4,
+        "teamfight": 1.4,
+        "tp_countergank": 1.6
+      },
+      "canvas": {
+        "width": 1080,
+        "height": 1920,
+        "fps": 60
+      },
+      "layout": {
+        "mode": "blur_pad",
+        "crop_width_ratio": 0.64,
+        "blur_sigma": 34,
+        "fg_y_ratio": 0.46
+      },
+      "intro": {
+        "enabled": false,
+        "duration_sec": 0,
+        "title_template": "",
+        "subtitle_template": "",
+        "style": "classic",
+        "show_hero_portrait": false,
+        "cta_text": ""
+      },
+      "outro": {
+        "enabled": true,
+        "duration_sec": 1.6,
+        "title_template": "{hero_cn} // 隐形 MVP",
+        "subtitle_template": "KDA {kda} · {clip_count} 波关键节奏",
+        "style": "esports_pro",
+        "show_hero_portrait": true,
+        "cta_text": "辅助也能 C · 点赞支持酱油位"
+      },
+      "transition": {
+        "type": "dissolve",
+        "duration_sec": 0.24
+      },
+      "badge": {
+        "enabled": true,
+        "position": "top_left",
+        "margin_x": 32,
+        "margin_y": 446,
+        "accent_color": "#38bdf8",
+        "style": "esports_banner",
+        "animate": "slide_in",
+        "bilingual": true
+      },
+      "audio": {
+        "bgm_file": "tactical_focus",
+        "bgm_volume": 0.28,
+        "duck_game_volume": 0.88,
+        "smart_duck": true,
+        "loudnorm": true
+      },
+      "watermark": {
+        "enabled": false,
+        "text": "DotaMoment",
+        "position": "bottom_left",
+        "margin_x": 48,
+        "margin_y": 88,
+        "opacity": 0.55
+      },
+      "effects": {
+        "color_grade": "natural_pro",
+        "vignette": 0.2,
+        "clip_flash": "none",
+        "clip_flash_sec": 0.12,
+        "rgb_glitch": false,
+        "impact_shake": false,
+        "bg_dim": 0.24,
+        "fg_frame": true,
+        "progress_bar": true,
+        "progress_bar_color": "#38bdf8",
+        "audio_fade_sec": 0.35
+      },
+      "editing": {
+        "mode": "montage",
+        "preset": "pro_cast",
+        "sequencing": "chronological",
+        "hook_preview": false,
+        "trim_dead_air": true,
+        "speed_ramp": false,
+        "climax_speed": 0.5,
+        "climax_zoom": 1.12,
+        "climax_shake": false,
+        "spell_bloom": 0.16,
+        "cinema_bars": 0,
+        "hit_stop_sec": 0,
+        "impact_sfx": false,
+        "target_clip_sec": 11
+      },
+      "callout": {
+        "enabled": true,
+        "duration_sec": 3.4,
+        "delay_sec": 0.3,
+        "style": "esports_bar",
+        "position": "bottom_center"
+      },
+      "headline": {
+        "enabled": true,
+        "top_title_template": "{hero_cn} // 关键节奏",
+        "top_subtitle_template": "{result_cn} · {kda} · MVP SUPPORT",
+        "bottom_stats_template": "{hero_name} · KDA {kda} · MATCH {match_id}",
+        "accent_color": "#38bdf8",
+        "secondary_color": "#ffffff",
+        "style": "douyin_viral",
+        "show_hero_portrait": true,
+        "cta_text": "每一波救场与反蹲都值得记录"
+      },
+      "events": [
+        {
+          "plugin": "chapter_card",
+          "params": {
+            "duration_sec": 1.8
+          }
+        }
+      ],
+      "assets": [
+        {
+          "rel_path": "_assets/bgm/tactical_focus.beats.json",
+          "sha256": "d1521362780a8341bd34a2e0772c9a2fddc6998aa75fb030bb97ea31e24f27e1",
+          "size_bytes": 190,
+          "kind": "beats"
+        },
+        {
+          "rel_path": "_assets/bgm/tactical_focus.mp3",
+          "sha256": "5f5554433b7f248288e4f987a69da46f18e4f23c25977122e1e5f00466e97455",
+          "size_bytes": 895311,
+          "kind": "bgm"
+        }
+      ],
+      "required_features": [
+        "event.chapter_card",
+        "segmenter.montage"
+      ]
+    },
+    {
+      "spec_version": 2,
+      "id": "support-tactical-16x9",
+      "template_hash": "1aa44f79825dfc179fb5f0325775137943d805ace4778bc61d2904d5660b0c8b",
+      "name": "辅助视野战术风 (16:9)",
+      "description": "专为辅助与节奏型玩家打造：赛事级清晰 LUT 调色 + 章节卡提示 + 解说条聚焦救人/断大/反蹲 + 战术推演纯享配乐，完整呈现团队胜利的隐形功臣。",
+      "tier": "free",
+      "extra_credits": 0,
+      "status": "ga",
+      "is_default": false,
+      "tags": [
+        "support",
+        "tactical",
+        "esports",
+        "landscape"
+      ],
+      "scene_affinity": {
+        "aegis_snatch": 1.1,
+        "big_ultimate": 1.2,
+        "clutch_interrupt": 1.6,
+        "clutch_save": 1.8,
+        "teamfight": 1.3,
+        "tp_countergank": 1.5
+      },
+      "canvas": {
+        "width": 1920,
+        "height": 1080,
+        "fps": 60
+      },
+      "layout": {
+        "mode": "fit",
+        "crop_width_ratio": 1,
+        "blur_sigma": 0,
+        "fg_y_ratio": 0.5
+      },
+      "intro": {
+        "enabled": false,
+        "duration_sec": 0,
+        "title_template": "",
+        "subtitle_template": "",
+        "style": "classic",
+        "show_hero_portrait": false,
+        "cta_text": ""
+      },
+      "outro": {
+        "enabled": true,
+        "duration_sec": 1.8,
+        "title_template": "{hero_cn} // 战术高光",
+        "subtitle_template": "{kda} · {clip_count} 波关键节奏 · MATCH {match_id}",
+        "style": "esports_pro",
+        "show_hero_portrait": true,
+        "cta_text": "关注不错过每一波关键救场"
+      },
+      "transition": {
+        "type": "dissolve",
+        "duration_sec": 0.25
+      },
+      "badge": {
+        "enabled": true,
+        "position": "top_left",
+        "margin_x": 56,
+        "margin_y": 48,
+        "accent_color": "#38bdf8",
+        "style": "esports_banner",
+        "animate": "slide_in",
+        "bilingual": true
+      },
+      "audio": {
+        "bgm_file": "tactical_focus",
+        "bgm_volume": 0.26,
+        "duck_game_volume": 0.9,
+        "smart_duck": true,
+        "loudnorm": true
+      },
+      "watermark": {
+        "enabled": false,
+        "text": "DotaMoment",
+        "position": "top_right",
+        "margin_x": 56,
+        "margin_y": 48,
+        "opacity": 0.55
+      },
+      "effects": {
+        "color_grade": "natural_pro",
+        "lut_file": "esports_crisp.cube",
+        "vignette": 0.16,
+        "clip_flash": "none",
+        "clip_flash_sec": 0.12,
+        "rgb_glitch": false,
+        "impact_shake": false,
+        "bg_dim": 0,
+        "fg_frame": false,
+        "progress_bar": true,
+        "progress_bar_color": "#38bdf8",
+        "audio_fade_sec": 0.35
+      },
+      "editing": {
+        "mode": "montage",
+        "preset": "pro_cast",
+        "sequencing": "chronological",
+        "hook_preview": false,
+        "trim_dead_air": true,
+        "speed_ramp": false,
+        "climax_speed": 0.5,
+        "climax_zoom": 1.08,
+        "climax_shake": false,
+        "spell_bloom": 0.12,
+        "cinema_bars": 0,
+        "hit_stop_sec": 0,
+        "impact_sfx": false,
+        "target_clip_sec": 12
+      },
+      "callout": {
+        "enabled": true,
+        "duration_sec": 3.4,
+        "delay_sec": 0.3,
+        "style": "esports_bar",
+        "position": "bottom_center"
+      },
+      "headline": {
+        "enabled": false,
+        "top_title_template": "",
+        "top_subtitle_template": "",
+        "bottom_stats_template": "",
+        "accent_color": "#ffb020",
+        "secondary_color": "#ffffff",
+        "style": "classic",
+        "show_hero_portrait": false,
+        "cta_text": ""
+      },
+      "events": [
+        {
+          "plugin": "chapter_card",
+          "params": {
+            "duration_sec": 1.8
+          }
+        }
+      ],
+      "assets": [
+        {
+          "rel_path": "_assets/bgm/tactical_focus.beats.json",
+          "sha256": "d1521362780a8341bd34a2e0772c9a2fddc6998aa75fb030bb97ea31e24f27e1",
+          "size_bytes": 190,
+          "kind": "beats"
+        },
+        {
+          "rel_path": "_assets/bgm/tactical_focus.mp3",
+          "sha256": "5f5554433b7f248288e4f987a69da46f18e4f23c25977122e1e5f00466e97455",
+          "size_bytes": 895311,
+          "kind": "bgm"
+        },
+        {
+          "rel_path": "_assets/luts/esports_crisp.cube",
+          "sha256": "0b6c449bdd2a727e8fb391f9e4f2417b95cc81018bc5c6fad435dd3c461a448f",
+          "size_bytes": 970438,
+          "kind": "lut"
+        }
+      ],
+      "required_features": [
+        "effect.lut3d",
+        "event.chapter_card",
         "segmenter.montage"
       ]
     },

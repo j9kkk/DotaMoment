@@ -126,6 +126,8 @@ CARD_STYLES = StyleRegistry("card", default_name="classic")
 HEADLINE_STYLES = StyleRegistry("headline", default_name="classic")
 BADGE_STYLES = StyleRegistry("badge", default_name="pill")
 CALLOUT_STYLES = StyleRegistry("callout", default_name="esports_bar")
+COVER_LAYOUTS = StyleRegistry("cover", default_name="esports_classic")
+EVENT_PLUGINS = StyleRegistry("event", default_name="chapter_card")
 
 
 def get_card_theme(style: str) -> CardTheme:

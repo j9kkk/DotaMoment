@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
-from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
+import os
+import shutil
+import tempfile
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple, Union
 
 import audio_beats
 import montage
 from catalog_loader import is_high_impact_scene
-from compositor_assets import _fg_band_rect, quality_encode_args
+from compositor_assets import _fg_band_rect, _resolve_templates_root, quality_encode_args
 from ffmpeg.audio import _audio_chain, _phase_audio_chain, append_bgm_and_sfx_filters
 from ffmpeg.encode import finalize_ffmpeg_cmd
 from ffmpeg.graph import (
@@ -64,10 +67,97 @@ def _color_grade_filters(color_grade: str) -> List[str]:
     return []
 
 
+def _ensure_cube_extension(path: str) -> str:
+    """Ensure a LUT file path ends with ``.cube`` so FFmpeg ``lut3d`` detects its format.
+
+    ``AssetCache`` stores files by extensionless SHA-256 hash; creating a sibling
+    ``<sha>.cube`` symlink (or atomic copy fallback) makes remote cache hits work
+    transparently with FFmpeg without duplicating disk usage.
+    """
+    if path.lower().endswith(".cube"):
+        return path
+    cube_path = path + ".cube"
+    if os.path.isfile(cube_path) and os.path.getsize(cube_path) > 0:
+        return cube_path
+    parent = os.path.dirname(path) or "."
+    try:
+        fd, tmp_link = tempfile.mkstemp(prefix=".lut-", suffix=".tmp", dir=parent)
+        os.close(fd)
+        os.unlink(tmp_link)
+        try:
+            os.symlink(os.path.basename(path), tmp_link)
+        except OSError:
+            shutil.copy2(path, tmp_link)
+        os.replace(tmp_link, cube_path)
+        return cube_path
+    except OSError:
+        return path
+
+
+def _resolve_lut_path(template: Template) -> Optional[str]:
+    """Resolve ``template.effects.lut_file`` via ``AssetCache`` first, then templates root."""
+    raw = str(getattr(template.effects, "lut_file", "") or "").strip()
+    if not raw:
+        return None
+    cached = template.resolve_asset(raw)
+    if cached and os.path.isfile(cached):
+        return _ensure_cube_extension(cached)
+    norm = raw.replace("\\", "/").lstrip("/")
+    if not norm.startswith("_assets/"):
+        cached_shared = template.resolve_asset("_assets/luts/" + norm)
+        if cached_shared and os.path.isfile(cached_shared):
+            return _ensure_cube_extension(cached_shared)
+    roots: List[str] = []
+    if template.directory:
+        roots.append(template.directory)
+    troot = _resolve_templates_root(template)
+    if troot:
+        roots.append(os.path.join(troot, "_assets", "luts"))
+        roots.append(troot)
+    for base in roots:
+        cand = os.path.join(base, norm)
+        if os.path.isfile(cand):
+            return _ensure_cube_extension(cand)
+    return None
+
+
+def _lut3d_filter(template: Template) -> Optional[str]:
+    lut_path = _resolve_lut_path(template)
+    if not lut_path:
+        return None
+    escaped = lut_path.replace("\\", "/").replace(":", "\\:").replace("'", "\\'")
+    return "lut3d=file='%s':interp=nearest" % escaped
+
+
+def _sequence_clip_order(
+    n_clips: int,
+    sequencing: str,
+    clip_scores: Optional[Sequence[float]],
+) -> List[int]:
+    """Return clip playback index order honoring ``template.editing.sequencing``."""
+    order = list(range(n_clips))
+    mode = str(sequencing or "chronological").strip().lower()
+    if n_clips <= 1 or mode == "chronological":
+        return order
+    scores = [
+        float(clip_scores[i]) if (clip_scores is not None and i < len(clip_scores)) else 0.0
+        for i in range(n_clips)
+    ]
+    if mode == "score_desc":
+        return sorted(order, key=lambda i: (-scores[i], i))
+    if mode == "climax_first":
+        best = max(order, key=lambda i: (scores[i], -i))
+        return [best] + [i for i in order if i != best]
+    return order
+
+
 def _clip_fx_filters(template: Template) -> List[str]:
     """Return per-clip visual FX filters inspired by viral Dota/Phonk edits."""
     fx = template.effects
     chain: List[str] = list(_color_grade_filters(fx.color_grade))
+    lut_flt = _lut3d_filter(template)
+    if lut_flt:
+        chain.append(lut_flt)
     if fx.vignette > 0:
         denom = max(2.2, 5.5 - 3.0 * float(fx.vignette))
         chain.append("vignette=angle=PI/%.2f" % denom)
@@ -155,6 +245,9 @@ def _phase_video_chain(template: Template, v_input: int, phase: montage.SubPhase
         cur = in_lbl
         steps: List[str] = []
         steps.extend(_color_grade_filters(fx.color_grade))
+        lut_flt = _lut3d_filter(template)
+        if lut_flt:
+            steps.append(lut_flt)
         if fx.vignette > 0:
             denom = max(2.2, 5.5 - 3.0 * float(fx.vignette))
             steps.append("vignette=angle=PI/%.2f" % denom)
@@ -331,6 +424,8 @@ class StandardSegmenter(Segmenter):
         bgm_path: Optional[str] = None,
         clip_scores: Optional[Sequence[float]] = None,
         clip_peaks: Optional[Sequence[Optional[float]]] = None,
+        event_overlays: Optional[Sequence[Any]] = None,
+        event_overlay_factory: Optional[Callable[[Sequence[Tuple[int, float, float]]], Sequence[Any]]] = None,
         quality: Optional[str] = None,
         crf: Optional[int] = None,
         preset: str = "veryfast",
@@ -349,9 +444,10 @@ class StandardSegmenter(Segmenter):
         if template.intro.enabled:
             v, a = registry.add_still_with_silence(intro_png, template.intro.duration_sec, fps, "片头")
             segments.append(Segment("intro", v, a, template.intro.duration_sec))
-        for i, (path, duration) in enumerate(zip(clip_paths, clip_durations)):
-            idx = registry.add_file(path)
-            segments.append(Segment("clip", idx, idx, float(duration), clip_index=i))
+        clip_order = _sequence_clip_order(len(clip_paths), template.editing.sequencing, clip_scores)
+        for i in clip_order:
+            idx = registry.add_file(clip_paths[i])
+            segments.append(Segment("clip", idx, idx, float(clip_durations[i]), clip_index=i))
         if template.outro.enabled:
             v, a = registry.add_still_with_silence(outro_png, template.outro.duration_sec, fps, "片尾")
             segments.append(Segment("outro", v, a, template.outro.duration_sec))
@@ -391,6 +487,11 @@ class StandardSegmenter(Segmenter):
         ]
         active_badge_windows = list(clip_time_windows) if template.badge.enabled else []
 
+        resolved_events = (
+            list(event_overlays)
+            if event_overlays is not None
+            else (list(event_overlay_factory(clip_time_windows)) if event_overlay_factory is not None else None)
+        )
         _vout, co_windows = append_common_overlays(
             template,
             registry,
@@ -402,6 +503,7 @@ class StandardSegmenter(Segmenter):
             badge_win_list=active_badge_windows,
             callout_clip_windows=clip_time_windows,
             callout_pngs=callout_pngs,
+            event_overlays=resolved_events,
             enable_cinema_bars=False,
             progress_bar_height=6,
             progress_bar_fit_full_timeline=True,
@@ -466,6 +568,8 @@ class MontageSegmenter(Segmenter):
         clip_events: Optional[Sequence[Sequence[Any]]] = None,
         clip_scores: Optional[Sequence[float]] = None,
         clip_types: Optional[Sequence[str]] = None,
+        event_overlays: Optional[Sequence[Any]] = None,
+        event_overlay_factory: Optional[Callable[[Sequence[Tuple[int, float, float]]], Sequence[Any]]] = None,
         quality: Optional[str] = None,
         crf: Optional[int] = None,
         preset: str = "veryfast",
@@ -525,8 +629,11 @@ class MontageSegmenter(Segmenter):
         # 3. Main speed-ramped combat fights
         main_tr = float(template.transition.duration_sec)
         buildup_speeds: List[float] = []
-        for ci, (path, dur, pk) in enumerate(zip(clip_paths, clip_durations, peaks)):
-            has_next_unit = (ci < len(clip_paths) - 1) or template.outro.enabled
+        clip_phase_map: Dict[int, List[montage.SubPhase]] = {}
+        clip_order = _sequence_clip_order(len(clip_paths), ed.sequencing, clip_scores)
+        for pos, ci in enumerate(clip_order):
+            path, dur, pk = clip_paths[ci], clip_durations[ci], peaks[ci]
+            has_next_unit = (pos < len(clip_order) - 1) or template.outro.enabled
             c_score = float(clip_scores[ci]) if (clip_scores is not None and ci < len(clip_scores)) else 0.0
             c_type = str(clip_types[ci]) if (clip_types is not None and ci < len(clip_types)) else ""
             c_hit_stop = (
@@ -546,6 +653,7 @@ class MontageSegmenter(Segmenter):
                 transition_out=(main_tr if has_next_unit else 0.0),
                 fps=fps,
             )
+            clip_phase_map[ci] = list(phases)
             ev_list = clip_events[ci] if (clip_events is not None and ci < len(clip_events)) else None
             src_micro = montage.detect_micro_hit_offsets(ev_list, pk) if ev_list else []
             phases, local_micro_hits = montage.attach_micro_hits(phases, src_micro)
@@ -664,6 +772,15 @@ class MontageSegmenter(Segmenter):
         ]
         vcur, acur = _chain_transitions(parts, v_labels, a_labels, transitions)
 
+        if event_overlays is not None:
+            resolved_events = list(event_overlays)
+        elif event_overlay_factory is not None:
+            try:
+                resolved_events = list(event_overlay_factory(clip_unit_windows, clip_phase_map))  # type: ignore[call-arg]
+            except TypeError:
+                resolved_events = list(event_overlay_factory(clip_unit_windows))
+        else:
+            resolved_events = None
         _vout, co_windows = append_common_overlays(
             template,
             registry,
@@ -675,6 +792,7 @@ class MontageSegmenter(Segmenter):
             badge_win_list=windows,
             callout_clip_windows=clip_unit_windows,
             callout_pngs=callout_pngs,
+            event_overlays=resolved_events,
             enable_cinema_bars=True,
             progress_bar_height=5,
             progress_bar_fit_full_timeline=False,

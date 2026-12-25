@@ -71,17 +71,18 @@ func TestLoadShippedTemplatesAndAssets(t *testing.T) {
 	if snap.DefaultTemplateID != "cinema-combat-16x9" {
 		t.Fatalf("DefaultTemplateID = %q, want cinema-combat-16x9", snap.DefaultTemplateID)
 	}
-	if len(snap.Templates) != 5 {
-		t.Fatalf("expected 5 shipped templates, got %d", len(snap.Templates))
+	if len(snap.Templates) != 15 {
+		t.Fatalf("expected 15 shipped templates, got %d", len(snap.Templates))
 	}
-	if len(snap.BGMCatalog) < 3 {
-		t.Fatalf("expected >= 3 BGM catalog entries, got %d", len(snap.BGMCatalog))
+	if len(snap.BGMCatalog) < 10 {
+		t.Fatalf("expected >= 10 BGM catalog entries, got %d", len(snap.BGMCatalog))
 	}
 
 	// Verify tier & extra_credits declared in YAML (zero billing hardcode).
 	prem := snap.PremiumIDs()
-	if strings.Join(prem, ",") != "combat-rush-9x16,phonk-montage-9x16" {
-		t.Fatalf("PremiumIDs = %v, want [combat-rush-9x16 phonk-montage-9x16]", prem)
+	wantPrem := "clutch-cinema-16x9,combat-rush-9x16,cyber-neon-9x16,dnb-rampage-9x16,phonk-montage-9x16,sniper-lock-16x9"
+	if strings.Join(prem, ",") != wantPrem {
+		t.Fatalf("PremiumIDs = %v, want [%s]", prem, wantPrem)
 	}
 
 	// Every template must have a 64-hex TemplateHash and valid required_features.
@@ -93,7 +94,14 @@ func TestLoadShippedTemplatesAndAssets(t *testing.T) {
 		if sp.Editing.Mode == EditingModeMontage {
 			wantSeg = "segmenter.montage"
 		}
-		if len(sp.RequiredFeatures) == 0 || sp.RequiredFeatures[0] != wantSeg {
+		foundSeg := false
+		for _, f := range sp.RequiredFeatures {
+			if f == wantSeg {
+				foundSeg = true
+				break
+			}
+		}
+		if !foundSeg {
 			t.Fatalf("%s invalid required_features: %v (want %s)", sp.ID, sp.RequiredFeatures, wantSeg)
 		}
 		for _, a := range sp.Assets {

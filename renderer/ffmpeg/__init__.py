@@ -11,6 +11,11 @@ from ffmpeg.audio import (
     append_bgm_and_sfx_filters,
 )
 from ffmpeg.encode import finalize_ffmpeg_cmd
+from ffmpeg.events import (
+    EventOverlayItem,
+    append_event_overlays,
+    prepare_event_overlays,
+)
 from ffmpeg.graph import (
     ComposePlan,
     GraphicAndAudioInputs,
@@ -39,7 +44,10 @@ from ffmpeg.segmenters import (
     _clip_fx_filters,
     _color_grade_filters,
     _impact_shake_filters,
+    _lut3d_filter,
     _phase_video_chain,
+    _resolve_lut_path,
+    _sequence_clip_order,
     _video_chain,
     build_compose_plan,
     build_montage_plan,
@@ -48,6 +56,7 @@ from ffmpeg.segmenters import (
 
 __all__ = [
     "ComposePlan",
+    "EventOverlayItem",
     "GraphicAndAudioInputs",
     "InputRegistry",
     "MontagePlan",
@@ -62,14 +71,18 @@ __all__ = [
     "_color_grade_filters",
     "_has_ffmpeg_filter",
     "_impact_shake_filters",
+    "_lut3d_filter",
     "_phase_audio_chain",
     "_phase_video_chain",
     "_pick_best_clip_index",
+    "_resolve_lut_path",
+    "_sequence_clip_order",
     "_video_chain",
     "append_audio_mix_filters",
     "append_bgm_and_sfx_filters",
     "append_callout_overlays",
     "append_common_overlays",
+    "append_event_overlays",
     "badge_overlay_xy",
     "badge_windows",
     "body_window",
@@ -80,6 +93,7 @@ __all__ = [
     "clamp_poster_sec",
     "finalize_ffmpeg_cmd",
     "overlay_xy",
+    "prepare_event_overlays",
     "select_segmenter",
     "watermark_overlay_xy",
 ]

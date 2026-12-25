@@ -1,0 +1,90 @@
+extends: landscape-16x9
+id: support-tactical-16x9
+name: "辅助视野战术风 (16:9)"
+description: "专为辅助与节奏型玩家打造：赛事级清晰 LUT 调色 + 章节卡提示 + 解说条聚焦救人/断大/反蹲 + 战术推演纯享配乐，完整呈现团队胜利的隐形功臣。"
+tier: free
+extra_credits: 0
+status: ga
+is_default: false
+tags:
+  - support
+  - tactical
+  - esports
+  - landscape
+scene_affinity:
+  clutch_save: 1.8
+  clutch_interrupt: 1.6
+  tp_countergank: 1.5
+  teamfight: 1.3
+  big_ultimate: 1.2
+  aegis_snatch: 1.1
+
+outro:
+  enabled: true
+  duration_sec: 1.8
+  title_template: "{hero_cn} // 战术高光"
+  subtitle_template: "{kda} · {clip_count} 波关键节奏 · MATCH {match_id}"
+  style: esports_pro
+  show_hero_portrait: true
+  cta_text: "关注不错过每一波关键救场"
+
+transition:
+  type: dissolve
+  duration_sec: 0.25
+
+badge:
+  enabled: true
+  position: top_left
+  margin_x: 56
+  margin_y: 48
+  accent_color: "#38bdf8"
+  style: esports_banner
+  animate: slide_in
+  bilingual: true
+
+audio:
+  bgm_file: "tactical_focus"
+  bgm_volume: 0.26
+  duck_game_volume: 0.90
+  smart_duck: true
+  loudnorm: true
+
+effects:
+  color_grade: natural_pro
+  lut_file: "esports_crisp.cube"
+  vignette: 0.16
+  clip_flash: none
+  rgb_glitch: false
+  impact_shake: false
+  bg_dim: 0.0
+  fg_frame: false
+  progress_bar: true
+  progress_bar_color: "#38bdf8"
+  audio_fade_sec: 0.35
+
+editing:
+  mode: montage
+  preset: pro_cast
+  sequencing: chronological
+  hook_preview: false
+  trim_dead_air: true
+  speed_ramp: false
+  climax_zoom: 1.08
+  climax_shake: false
+  spell_bloom: 0.12
+  cinema_bars: 0.0
+  hit_stop_sec: 0.0
+  impact_sfx: false
+  target_clip_sec: 12.0
+
+callout:
+  enabled: true
+  duration_sec: 3.4
+  delay_sec: 0.3
+  style: esports_bar
+  position: bottom_center
+
+events:
+  - plugin: chapter_card
+    params:
+      duration_sec: 1.8

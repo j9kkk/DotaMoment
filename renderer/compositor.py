@@ -26,25 +26,29 @@ from compositor_assets import (  # noqa: F401 - re-exported for callers/tests
     _ffmpeg_threads_args, _fg_band_rect, _hex_to_rgb, _load_hero_portrait,
     _paste_portrait_badge, _render_styled_badge_png, _require_pil,
     _resample_lanczos, _resolve_templates_root, _rounded_mask,
-    card_context, find_font, format_text, load_font, prepare_assets,
+    apply_hero_theme_override, card_context, derive_hero_theme_colors,
+    find_font, format_text, load_font, prepare_assets,
     quality_encode_args, render_badge_png, render_fg_frame_png,
     render_watermark_png, resolve_bgm_path, resolve_callout_enabled,
-    resolve_watermark_text, wrap_text,
+    resolve_sfx_pack_files, resolve_watermark_text, static_overlay_cache_dir,
+    wrap_text,
 )
 from compositor_cards import (  # noqa: F401 - re-exported for callers/tests
     _gradient_canvas, _render_esports_card_png, _render_viral_headline_png,
     render_callout_png, render_card_png, render_headline_png,
 )
 from ffmpeg import (  # noqa: F401 - re-exported from renderer/ffmpeg/
-    ComposePlan, InputRegistry, MontagePlan,
+    ComposePlan, EventOverlayItem, InputRegistry, MontagePlan,
     MontageSegmenter, Segment, Segmenter, StandardSegmenter,
     _atempo_chain, _audio_chain, _clip_eligible_for_hit_stop, _clip_fx_filters,
     _color_grade_filters, _has_ffmpeg_filter, _impact_shake_filters,
-    _phase_audio_chain, _phase_video_chain, _pick_best_clip_index,
-    _video_chain, append_audio_mix_filters, append_callout_overlays,
+    _lut3d_filter, _phase_audio_chain, _phase_video_chain, _pick_best_clip_index,
+    _resolve_lut_path, _sequence_clip_order, _video_chain,
+    append_audio_mix_filters, append_callout_overlays, append_event_overlays,
     badge_overlay_xy, badge_windows, body_window, build_compose_plan,
     build_montage_plan, build_timeline, callout_overlay_xy, clamp_poster_sec,
-    finalize_ffmpeg_cmd, overlay_xy, select_segmenter, watermark_overlay_xy,
+    finalize_ffmpeg_cmd, overlay_xy, prepare_event_overlays, select_segmenter,
+    watermark_overlay_xy,
 )
 
 log = logging.getLogger("compositor")
@@ -87,6 +91,7 @@ def compose_template(template: Template, clip_paths: Sequence[str], labels: Sequ
 
     durations = [probe_duration(p) for p in clip_paths]
     context = card_context(meta, len(clip_paths), render_options=opts)
+    template = apply_hero_theme_override(template, str(context.get("hero_slug") or ""))
 
     clip_label_cns: Optional[List[str]] = None
     clip_summaries: Optional[List[str]] = None
@@ -110,6 +115,18 @@ def compose_template(template: Template, clip_paths: Sequence[str], labels: Sequ
             summaries=clip_summaries,
         )
         bgm = resolve_bgm_path(template, opts.get("bgm"))
+        event_factory = None
+        if template.events:
+            def _make_events(
+                c_wins: Sequence[Tuple[int, float, float]],
+                c_phases: Optional[Mapping[int, Sequence[Any]]] = None,
+            ) -> Sequence[EventOverlayItem]:
+                return prepare_event_overlays(
+                    template, c_wins, list(labels), adir,
+                    clip_label_cns=clip_label_cns, clip_events=clip_events,
+                    clip_phases=c_phases,
+                )
+            event_factory = _make_events
         segmenter = select_segmenter(template)
         if isinstance(segmenter, MontageSegmenter):
             beats_sidecar = None
@@ -146,6 +163,7 @@ def compose_template(template: Template, clip_paths: Sequence[str], labels: Sequ
                 headline_png=assets["headline"], fg_frame_png=assets["fg_frame"],
                 bgm_path=bgm, sfx_wav_path=sfx_wav, beat_map=beat_map, beat_grid=grid,
                 clip_events=clip_events, clip_scores=clip_scores, clip_types=clip_types,
+                event_overlay_factory=event_factory,
                 quality=effective_quality, crf=crf, preset=preset,
             )
             if sfx_wav:
@@ -155,6 +173,7 @@ def compose_template(template: Template, clip_paths: Sequence[str], labels: Sequ
                     plan.whoosh_times,
                     sfx_wav,
                     micro_hit_times=plan.micro_hit_times,
+                    sfx_pack_files=resolve_sfx_pack_files(template),
                 )
             log.info(
                 "montage beat-lock: bpm=%.1f bgm=%s stitched=%s buildup_speeds=%s "
@@ -189,6 +208,7 @@ def compose_template(template: Template, clip_paths: Sequence[str], labels: Sequ
                 watermark_png=assets["watermark"],
                 headline_png=assets["headline"], fg_frame_png=assets["fg_frame"],
                 bgm_path=bgm, clip_scores=clip_scores, clip_peaks=std_peaks,
+                event_overlay_factory=event_factory,
                 quality=effective_quality, crf=crf, preset=preset,
             )
         if plan_out is not None:

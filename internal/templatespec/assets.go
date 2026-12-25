@@ -151,25 +151,34 @@ func (r *AssetRegistry) indexSharedAssets() error {
 	}
 	for _, sd := range sharedDirs {
 		absDir := filepath.Join(r.rootAbs, filepath.FromSlash(sd.subDir))
-		entries, err := os.ReadDir(absDir)
-		if err != nil {
+		if _, err := os.Stat(absDir); err != nil {
 			if os.IsNotExist(err) {
 				continue
 			}
 			return err
 		}
-		for _, ent := range entries {
-			if ent.IsDir() {
-				continue
+		err := filepath.WalkDir(absDir, func(p string, d os.DirEntry, walkErr error) error {
+			if walkErr != nil {
+				return walkErr
 			}
-			ext := strings.ToLower(filepath.Ext(ent.Name()))
+			if d.IsDir() {
+				return nil
+			}
+			ext := strings.ToLower(filepath.Ext(d.Name()))
 			if !sd.exts[ext] {
-				continue
+				return nil
 			}
-			rel := filepath.ToSlash(filepath.Join(sd.subDir, ent.Name()))
-			if _, err := r.registerFile(rel, sd.kind); err != nil {
+			rel, relErr := filepath.Rel(r.rootAbs, p)
+			if relErr != nil {
+				return relErr
+			}
+			if _, err := r.registerFile(filepath.ToSlash(rel), sd.kind); err != nil {
 				return err
 			}
+			return nil
+		})
+		if err != nil {
+			return err
 		}
 	}
 	return nil

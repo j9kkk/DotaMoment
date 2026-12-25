@@ -1,0 +1,13 @@
+{
+  "bpm": 115.94,
+  "beat_offset": 1.023,
+  "bar_sec": 2.07,
+  "drops": [
+    7.233,
+    15.513,
+    23.793
+  ],
+  "best_drop_sec": 23.793,
+  "duration_sec": 37.241,
+  "style": "esports"
+}

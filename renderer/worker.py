@@ -61,6 +61,15 @@ WORKER_PROTOCOL_VERSION = 2
 DEFAULT_WORKER_FEATURES: Tuple[str, ...] = (
     "segmenter.standard",
     "segmenter.montage",
+    "effect.lut3d",
+    "effect.hero_theme_inject",
+    "audio.sfx",
+    "sequencing.climax_first",
+    "sequencing.score_desc",
+    "event.kill_counter",
+    "event.crosshair",
+    "event.distance_callout",
+    "event.chapter_card",
 )
 
 

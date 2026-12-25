@@ -35,3 +35,87 @@ bgm_catalog:
     license: "CC0 1.0 Public Domain"
     author: "vitalezzz"
     source: "https://opengameart.org/content/a-flawless-getaway"
+
+  - id: phonk_drift
+    name: "暗黑漂移 · Phonk Drift"
+    genre: "phonk"
+    mood: "aggressive"
+    bpm: 140.0
+    duration_sec: 34.29
+    file: "_assets/bgm/phonk_drift.mp3"
+    beats_file: "_assets/bgm/phonk_drift.beats.json"
+    license: "CC0 1.0 Public Domain"
+    author: "DotaMoment Synth"
+    source: "templates/_assets/bgm/LICENSE"
+
+  - id: cyber_pulse
+    name: "赛博脉冲 · Cyber Pulse"
+    genre: "synthwave"
+    mood: "cyber"
+    bpm: 128.0
+    duration_sec: 37.50
+    file: "_assets/bgm/cyber_pulse.mp3"
+    beats_file: "_assets/bgm/cyber_pulse.beats.json"
+    license: "CC0 1.0 Public Domain"
+    author: "DotaMoment Synth"
+    source: "templates/_assets/bgm/LICENSE"
+
+  - id: tactical_focus
+    name: "战术推演 · Tactical Focus"
+    genre: "esports_ambient"
+    mood: "tactical"
+    bpm: 116.0
+    duration_sec: 37.24
+    file: "_assets/bgm/tactical_focus.mp3"
+    beats_file: "_assets/bgm/tactical_focus.beats.json"
+    license: "CC0 1.0 Public Domain"
+    author: "DotaMoment Synth"
+    source: "templates/_assets/bgm/LICENSE"
+
+  - id: champion_march
+    name: "冠军征途 · Champion March"
+    genre: "orchestral_esports"
+    mood: "heroic"
+    bpm: 134.0
+    duration_sec: 35.82
+    file: "_assets/bgm/champion_march.mp3"
+    beats_file: "_assets/bgm/champion_march.beats.json"
+    license: "CC0 1.0 Public Domain"
+    author: "DotaMoment Synth"
+    source: "templates/_assets/bgm/LICENSE"
+
+  - id: neon_overdrive
+    name: "霓虹超频 · Neon Overdrive"
+    genre: "drum_and_bass"
+    mood: "hyper"
+    bpm: 150.0
+    duration_sec: 35.20
+    file: "_assets/bgm/neon_overdrive.mp3"
+    beats_file: "_assets/bgm/neon_overdrive.beats.json"
+    license: "CC0 1.0 Public Domain"
+    author: "DotaMoment Synth"
+    source: "templates/_assets/bgm/LICENSE"
+
+  - id: ambient_clutch
+    name: "绝境氛围 · Ambient Clutch"
+    genre: "cinematic_ambient"
+    mood: "dramatic"
+    bpm: 104.0
+    duration_sec: 36.92
+    file: "_assets/bgm/ambient_clutch.mp3"
+    beats_file: "_assets/bgm/ambient_clutch.beats.json"
+    license: "CC0 1.0 Public Domain"
+    author: "DotaMoment Synth"
+    source: "templates/_assets/bgm/LICENSE"
+
+  - id: victory_anthem
+    name: "胜利凯歌 · Victory Anthem"
+    genre: "uplifting_electronic"
+    mood: "triumphant"
+    bpm: 124.0
+    duration_sec: 38.71
+    file: "_assets/bgm/victory_anthem.mp3"
+    beats_file: "_assets/bgm/victory_anthem.beats.json"
+    license: "CC0 1.0 Public Domain"
+    author: "DotaMoment Synth"
+    source: "templates/_assets/bgm/LICENSE"

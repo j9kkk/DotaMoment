@@ -1,0 +1,11 @@
+# DotaMoment 3D LUT Asset License Manifest
+
+All `.cube` files in this directory are original mathematical color transforms
+generated for DotaMoment and dedicated to the public domain under:
+CC0 1.0 Universal (https://creativecommons.org/publicdomain/zero/1.0/).
+
+Files:
+- cinematic_teal_orange.cube
+- esports_crisp.cube
+- cyber_neon.cube
+- vintage_film.cube

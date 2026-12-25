@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { useCatalog } from '../services/catalog';
 import { cn } from '../utils/cn';
 import { heroPortraitURL } from '../utils/heroes';
 
@@ -25,6 +26,7 @@ export function HeroPortrait({
   size = 'md',
   className,
 }: HeroPortraitProps) {
+  useCatalog();
   const [failed, setFailed] = useState(false);
   const src = heroPortraitURL({ heroId, heroName, heroCn, heroSlug });
 

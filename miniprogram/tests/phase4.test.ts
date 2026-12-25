@@ -1,4 +1,7 @@
-import { describe, expect, it, vi } from 'vitest';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { getCatalog, seedCatalog, type MiniCatalogPayload } from '../miniprogram/services/catalog';
 import {
   checkWatchNow,
   createBatchJobs,
@@ -15,7 +18,6 @@ import {
 } from '../miniprogram/services/api';
 import { STORAGE_KEYS } from '../miniprogram/services/config';
 import {
-  CLIP_TYPE_LABEL_CN,
   clipLabelCN,
   formatPublishKitCopy,
 } from '../miniprogram/services/format';
@@ -62,9 +64,17 @@ function createMockAdapter(handler: (opts: WxRequestOptions) => WxRequestRespons
   return { adapter, requestSpy };
 }
 
+const catalogFixture = JSON.parse(
+  readFileSync(resolve(__dirname, '../../renderer/catalog.json'), 'utf-8'),
+) as MiniCatalogPayload;
+
 describe('Phase 4 Creator Suite (Mini Program)', () => {
-  it('maps all 20 clip types and labels to Chinese consistently', () => {
-    expect(Object.keys(CLIP_TYPE_LABEL_CN)).toHaveLength(20);
+  beforeEach(() => {
+    seedCatalog(catalogFixture);
+  });
+
+  it('maps all GA clip types and labels to Chinese consistently via runtime catalog', () => {
+    expect((getCatalog()?.scenes || []).length).toBeGreaterThanOrEqual(20);
     expect(clipLabelCN('buyback_turnaround', 'BUYBACK TURNAROUND')).toBe('买活反杀');
     expect(clipLabelCN('roshan_wipe', 'ROSHAN WIPE')).toBe('肉山团灭');
     expect(clipLabelCN('clutch_kill', 'CLUTCH KILL')).toBe('残血反杀');

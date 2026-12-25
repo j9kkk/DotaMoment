@@ -2,6 +2,7 @@ package jobs
 
 import (
 	"encoding/json"
+	"path/filepath"
 	"testing"
 
 	"github.com/j9kkk/dotamoment/internal/analyzer"
@@ -223,5 +224,40 @@ func TestBuildPreviewResponsePropagatesSummaryAndKeyEventDesc(t *testing.T) {
 	inputsPV := toAnalyzerCustomClips(optsPV.CustomClips)
 	if len(inputsPV) != 1 || inputsPV[0].Camera == nil || inputsPV[0].Camera.Mode != analyzer.ViewModePlayerView {
 		t.Fatalf("toAnalyzerCustomClips should preserve player_view under ALLOW_PLAYER_VIEW=1: %+v", inputsPV)
+	}
+}
+
+func TestBuildPreviewResponseIncludesRoleProfileAndRecommendedTemplates(t *testing.T) {
+	srv := &Server{
+		TemplatesDir: filepath.Join("..", "..", "templates"),
+	}
+	h := &analyzer.Highlights{
+		MatchID:   999002,
+		Steam32ID: 170896543,
+		HeroName:  "npc_dota_hero_rubick",
+		HeroCN:    "拉比克",
+		RoleProfile: &analyzer.RoleProfile{
+			Early:      "support",
+			Late:       "support",
+			Arc:        "steady_support",
+			Confidence: 0.88,
+		},
+		Clips: []analyzer.Clip{
+			{ID: "clip-1", Type: "clutch_save", Label: "CLUTCH SAVE", Score: 75, StartSec: 300, EndSec: 315},
+			{ID: "clip-2", Type: "teamfight", Label: "TEAMFIGHT", Score: 70, StartSec: 600, EndSec: 620},
+		},
+	}
+
+	resp := srv.buildPreviewResponse(h.MatchID, h.Steam32ID, h, false)
+	if resp.RoleProfile == nil || resp.RoleProfile.Arc != "steady_support" {
+		t.Fatalf("expected RoleProfile steady_support, got %+v", resp.RoleProfile)
+	}
+	if len(resp.RecommendedTemplates) == 0 {
+		t.Fatalf("expected non-empty RecommendedTemplates from server-side recommender")
+	}
+	for _, rec := range resp.RecommendedTemplates {
+		if rec.TemplateID == "" || rec.Score <= 0 {
+			t.Fatalf("invalid recommendation entry: %+v", rec)
+		}
 	}
 }

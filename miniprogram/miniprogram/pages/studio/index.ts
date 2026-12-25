@@ -23,6 +23,7 @@ import {
   estimateJobCost,
   getPreviewStatus,
   getRecentMatches,
+  listBgmAssets,
   listPresets,
   listTemplates,
   listWatchAlerts,
@@ -39,6 +40,7 @@ import {
   saveStoredSteam32,
   updateSteam32,
 } from '../../services/auth';
+import { loadCatalog, registerTemplateNames } from '../../services/catalog';
 import {
   STORAGE_KEYS,
   getSubscribeTemplateId,
@@ -47,7 +49,6 @@ import {
 } from '../../services/config';
 import {
   BGM_TEXT,
-  FALLBACK_TEMPLATE,
   buildSharePagePath,
   buildSubscribePagePath,
   clipLabelCN,
@@ -116,7 +117,8 @@ function parseCalloutParam(val: unknown): boolean | null {
 function normalizeCloneBgm(val: unknown): string | null {
   if (typeof val !== 'string') return null;
   const trimmed = val.trim();
-  return Object.prototype.hasOwnProperty.call(BGM_TEXT, trimmed) ? trimmed : null;
+  if (!trimmed || trimmed === 'none') return trimmed;
+  return /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/.test(trimmed) ? trimmed : null;
 }
 
 let estimateDebounceTimer: ReturnType<typeof setTimeout> | null = null;
@@ -243,10 +245,10 @@ Page({
     selectedMatchId: 0,
     manualMatchId: '',
 
-    templates: [FALLBACK_TEMPLATE] as Template[],
+    templates: [] as Template[],
     templatesLoaded: false,
-    selectedTemplateId: FALLBACK_TEMPLATE.id,
-    selectedTemplateAspect: FALLBACK_TEMPLATE.aspect,
+    selectedTemplateId: '',
+    selectedTemplateAspect: '',
     dualExport: false,
     dualSecondaryTemplateId: '',
     dualTemplateSummary: '',
@@ -732,10 +734,38 @@ Page({
     if (isPlaceholderApiBaseUrl(adapter)) {
       return;
     }
+    void loadCatalog(adapter);
+    listBgmAssets(adapter)
+      .then((res) => {
+        const items = Array.isArray(res?.items) ? res.items : [];
+        if (items.length > 0) {
+          this.setData({
+            bgmOptions: [
+              { value: '', label: BGM_TEXT[''] },
+              ...items.map((item) => ({ value: item.id, label: item.name || item.id })),
+              { value: 'none', label: BGM_TEXT.none },
+            ],
+          });
+        }
+      })
+      .catch(() => {
+        // BGM catalog optional on offline/mock tests
+      });
     try {
       const res = await listTemplates(adapter);
-      const templates =
-        res.templates && res.templates.length > 0 ? res.templates : [FALLBACK_TEMPLATE];
+      const templates = Array.isArray(res.templates) ? res.templates : [];
+      if (templates.length === 0) {
+        this.setData({
+          templates: [],
+          templatesLoaded: false,
+          selectedTemplateId: '',
+          selectedTemplateAspect: '',
+          dualExport: false,
+          dualTemplateSummary: '',
+        });
+        return;
+      }
+      registerTemplateNames(templates, adapter);
       const app = getApp<DotaMomentGlobalData>();
       const pendingId = (app?.globalData?.pendingTemplateId || '').trim();
       const pendingMatch = pendingId ? templates.find((t) => t.id === pendingId) : undefined;
@@ -758,10 +788,10 @@ Page({
     } catch (err) {
       const msg = err instanceof Error ? err.message : '加载模板列表失败，请点击重试';
       this.setData({
-        templates: [FALLBACK_TEMPLATE],
+        templates: [],
         templatesLoaded: false,
-        selectedTemplateId: FALLBACK_TEMPLATE.id,
-        selectedTemplateAspect: FALLBACK_TEMPLATE.aspect,
+        selectedTemplateId: '',
+        selectedTemplateAspect: '',
         dualExport: false,
         dualTemplateSummary: '',
         bootstrapError: this.data.bootstrapError || msg,

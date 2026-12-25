@@ -7,20 +7,15 @@ import type {
   RecentMatch,
   Template,
 } from '../types/api';
+import {
+  clipLabelCNFromCatalog,
+  gameModeTextFromCatalog,
+  heroCnFromCatalog,
+  resolveTemplateName,
+} from './catalog';
 
 const STEAM64_OFFSET = 76561197960265728n;
 const MAX_STEAM32 = 4294967295;
-
-export const FALLBACK_TEMPLATE: Template = {
-  id: 'cinema-combat-16x9',
-  name: '电影级战斗混剪 (16:9)',
-  description: '16:9 电影级高燃战斗混剪',
-  aspect: '16:9',
-  width: 1920,
-  height: 1080,
-  fps: 60,
-  is_default: true,
-};
 
 export const STATUS_TEXT: Record<string, string> = {
   analyzing: '分析中',
@@ -136,25 +131,11 @@ export function friendlyPreviewError(raw: string): string {
 export const BGM_TEXT: Record<string, string> = {
   '': '跟随模板',
   none: '纯游戏原声',
-  epic: '史诗电竞',
-  edm: '电音高燃',
-  hype: '节奏卡点',
 };
 
 export const QUALITY_TEXT: Record<string, string> = {
   social: '社交版',
   high: '1080p60 原画',
-};
-
-export const GAME_MODE_TEXT: Record<number, string> = {
-  1: '全阵营选择',
-  2: '队长模式',
-  3: '随机征召',
-  4: '单一征召',
-  5: '全随机',
-  18: '技能征召',
-  22: '天梯/全选',
-  23: '快速模式',
 };
 
 export const BILLING_STATE_TEXT: Record<string, string> = {
@@ -277,82 +258,12 @@ export const PLAN_NAME_TEXT: Record<string, string> = {
   creator_trial: '创作者体验卡',
 };
 
-export const TEMPLATE_NAME_TEXT: Record<string, string> = {
-  'esports-clean-16x9': '电竞简洁风 (16:9)',
-  'cinema-combat-16x9': '电影级战斗混剪 (16:9)',
-  'pro-cast-16x9': '赛事纯享解说 (16:9)',
-  'bilibili-epic-16x9': 'B站史诗横屏 (16:9)',
-  'douyin-headline-9x16': '抖音标题风 (9:16)',
-  'vertical-hype-9x16': '竖屏高燃风 (9:16)',
-  'combat-rush-9x16': '极速高能战斗剪辑 (9:16)',
-  'phonk-montage-9x16': 'Phonk 暗黑踩点 (9:16)',
-};
-
 export function templateNameText(templateId?: string): string {
-  const clean = String(templateId || '').trim();
-  if (!clean) return '';
-  if (TEMPLATE_NAME_TEXT[clean]) return TEMPLATE_NAME_TEXT[clean];
-  if (clean.includes('9x16')) return `${clean} (9:16)`;
-  if (clean.includes('16x9')) return `${clean} (16:9)`;
-  return clean;
-}
-
-export const CLIP_TYPE_LABEL_CN: Record<string, string> = {
-  rampage: '五杀暴走',
-  ultra_kill: '四杀狂飙',
-  roshan_wipe: '肉山团灭',
-  buyback_turnaround: '买活反杀',
-  aegis_snatch: '极限抢盾',
-  clutch_kill: '残血反杀',
-  skillshot_kill: '预判狙杀',
-  big_ultimate: '完美团控',
-  clutch_save: '极限救人',
-  clutch_interrupt: '极限断大',
-  tp_countergank: '千里支援',
-  solo_outplay: '以少打多',
-  burst_delete: '瞬间秒杀',
-  skirmish: '连续收割',
-  triple_kill: '三杀收割',
-  double_kill: '双杀斩获',
-  godlike: '超越神杀',
-  teamfight: '高能团战',
-  solo_kill: '精准单杀',
-  custom: '自定义高光',
-};
-
-const CLIP_LABEL_ALIAS_CN: Record<string, string> = {
-  ...CLIP_TYPE_LABEL_CN,
-  hero_kill: '精准单杀',
-  custom_clip: '自定义高光',
-  highlight: '天秀高光',
-};
-
-function normalizeClipKey(raw?: string): string {
-  return String(raw || '')
-    .trim()
-    .toLowerCase()
-    .replace(/[\s-]+/g, '_');
+  return resolveTemplateName(templateId);
 }
 
 export function clipLabelCN(type?: string, label?: string, labelCn?: string): string {
-  const trimmedCn = String(labelCn || '').trim();
-  if (trimmedCn) {
-    return trimmedCn;
-  }
-  const normType = normalizeClipKey(type);
-  const trimmedLabel = String(label || '').trim();
-  const normLabel = normalizeClipKey(trimmedLabel);
-
-  if (normType === 'custom' && trimmedLabel && normLabel !== 'custom' && normLabel !== 'custom_clip') {
-    return trimmedLabel;
-  }
-  if (normType && CLIP_LABEL_ALIAS_CN[normType]) {
-    return CLIP_LABEL_ALIAS_CN[normType];
-  }
-  if (normLabel && CLIP_LABEL_ALIAS_CN[normLabel]) {
-    return CLIP_LABEL_ALIAS_CN[normLabel];
-  }
-  return trimmedLabel || String(type || '').trim() || '高光时刻';
+  return clipLabelCNFromCatalog(type, label, labelCn);
 }
 
 export function formatPublishKitCopy(
@@ -403,26 +314,7 @@ export function planNameText(code?: string): string {
 }
 
 export function gameModeText(mode?: number, lobbyType?: number | null): string {
-  if (mode === undefined || mode === null) return '常规对局';
-  if (mode === 23) return '快速模式';
-  if (lobbyType === 7) {
-    if (mode === 22 || mode === 1) return '天梯全选';
-    if (mode === 3) return '天梯随机征召';
-    if (mode === 2) return '天梯队长模式';
-    return '天梯对战';
-  }
-  if (lobbyType === 9) {
-    return mode === 2 ? '勇士联赛 · 队长模式' : '勇士联赛';
-  }
-  if (lobbyType === 2) {
-    return mode === 2 ? '锦标赛 · 队长模式' : '锦标赛';
-  }
-  if (lobbyType === 0) {
-    if (mode === 22 || mode === 1) return '普通全选';
-    if (mode === 3) return '普通随机征召';
-    if (mode === 2) return '普通队长模式';
-  }
-  return GAME_MODE_TEXT[mode] || `模式 #${mode}`;
+  return gameModeTextFromCatalog(mode, lobbyType);
 }
 
 export function templateOptionLabel(t: Template): string {
@@ -483,6 +375,8 @@ export function heroShort(name?: string): string {
 export function heroDisplay(h?: Highlights | null): string {
   if (!h) return '';
   if (h.hero_cn && h.hero_cn.trim()) return h.hero_cn.trim();
+  const fromCatalog = heroCnFromCatalog(h.hero_name);
+  if (fromCatalog) return fromCatalog;
   return heroShort(h.hero_name);
 }
 

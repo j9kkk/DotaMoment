@@ -7,8 +7,8 @@ import { AuthProvider } from '../context/AuthContext';
 import { Jobs } from '../pages/Jobs';
 import { Settings } from '../pages/Settings';
 import { Studio } from '../pages/Studio';
+import { getCatalog } from '../services/catalog';
 import {
-  CLIP_TYPE_LABEL_CN,
   cameraReasonCN,
   clipLabelCN,
   clipTagCN,
@@ -91,8 +91,9 @@ afterEach(() => {
 });
 
 describe('Phase 4 Creator Suite (React Web)', () => {
-  it('maps all 20 clip types and labels to Chinese consistently', () => {
-    expect(Object.keys(CLIP_TYPE_LABEL_CN)).toHaveLength(20);
+  it('maps all GA clip types and labels to Chinese consistently via runtime catalog', () => {
+    const gaScenes = (getCatalog()?.scenes || []).filter((s) => s.status === 'ga');
+    expect(gaScenes.length).toBeGreaterThanOrEqual(20);
     expect(clipLabelCN('buyback_turnaround', 'BUYBACK TURNAROUND')).toBe('买活反杀');
     expect(clipLabelCN('roshan_wipe', 'ROSHAN WIPE')).toBe('肉山团灭');
     expect(clipLabelCN('clutch_kill', 'CLUTCH KILL')).toBe('残血反杀');

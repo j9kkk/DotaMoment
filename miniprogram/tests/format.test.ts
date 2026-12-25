@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { Job, RecentMatch } from '../miniprogram/types/api';
+import { registerTemplateNames } from '../miniprogram/services/catalog';
 import {
   activePipelineStep,
   billingStateText,
@@ -178,13 +179,14 @@ describe('services/format', () => {
     expect(parseSceneParams(undefined)).toEqual({ id: '', t: '', ref: '', raw: {} });
   });
 
-  it('maps template IDs to friendly Chinese names with sensible fallback', () => {
-    expect(templateNameText('esports-clean-16x9')).toBe('电竞简洁风 (16:9)');
-    expect(templateNameText('douyin-headline-9x16')).toBe('抖音标题风 (9:16)');
+  it('maps template IDs to friendly Chinese names from runtime registry with sensible fallback', () => {
     expect(templateNameText('cinema-combat-16x9')).toBe('电影级战斗混剪 (16:9)');
     expect(templateNameText('combat-rush-9x16')).toBe('极速高能战斗剪辑 (9:16)');
     expect(templateNameText('phonk-montage-9x16')).toBe('Phonk 暗黑踩点 (9:16)');
+    expect(templateNameText('pro-cast-16x9')).toBe('赛事纯享解说 (16:9)');
     expect(templateNameText('vertical-hype-9x16')).toBe('竖屏高燃风 (9:16)');
+    registerTemplateNames([{ id: 'esports-clean-16x9', name: '电竞简洁风 (16:9)' }]);
+    expect(templateNameText('esports-clean-16x9')).toBe('电竞简洁风 (16:9)');
     expect(templateNameText('future-style-9x16')).toBe('future-style-9x16 (9:16)');
     expect(templateNameText('custom-tpl')).toBe('custom-tpl');
   });

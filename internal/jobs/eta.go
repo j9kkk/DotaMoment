@@ -194,12 +194,7 @@ func (e *ETACalculator) isMontageTemplate(tplID string) bool {
 
 func isMontageTemplateID(tplID string) bool {
 	id := strings.ToLower(strings.TrimSpace(tplID))
-	switch id {
-	case "cinema-combat-16x9", "combat-rush-9x16", "phonk-montage-9x16":
-		return true
-	default:
-		return strings.Contains(id, "montage") || strings.Contains(id, "combat") || strings.Contains(id, "rush")
-	}
+	return strings.Contains(id, "montage") || strings.Contains(id, "combat") || strings.Contains(id, "rush") || strings.Contains(id, "cinema")
 }
 
 func priorityTier(priority int) string {

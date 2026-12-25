@@ -1,19 +1,14 @@
 import type { Highlights, LedgerEntry, PreviewKeyEvent, Template } from '../types/api';
+import {
+  gameModeNameFromCatalog,
+  keyEventVerbCnFromCatalog,
+  sceneLabelCnFromCatalog,
+  tagLabelCnFromCatalog,
+} from '../services/catalog';
 import { heroCnByName } from './heroes';
 
 export const STORAGE_STEAM_KEY = 'dotamoment.steam32_id';
 export const STORAGE_PENDING_REF_KEY = 'dotamoment.pending_ref';
-
-export const FALLBACK_TEMPLATE: Template = {
-  id: 'cinema-combat-16x9',
-  name: '电影级战斗混剪 (16:9)',
-  description: '16:9 电影级高燃战斗混剪：非线性变速、节奏踩点与宽银幕视觉',
-  aspect: '16:9',
-  width: 1920,
-  height: 1080,
-  fps: 60,
-  is_default: true,
-};
 
 export const STATUS_TEXT: Record<string, string> = {
   analyzing: '分析中',
@@ -153,57 +148,13 @@ export function friendlyJobError(raw?: string | null): string {
   return msg;
 }
 
-export const BGM_TEXT: Record<string, string> = {
-  '': '跟随模板',
-  none: '纯游戏原声',
-  epic: '史诗电竞',
-  edm: '电音高燃',
-  hype: '节奏卡点',
-};
-
 export const QUALITY_TEXT: Record<string, string> = {
   social: '社交版',
   high: '1080p60 原画',
 };
 
-export const GAME_MODE_TEXT: Record<number, string> = {
-  1: '全阵营选择',
-  2: '队长模式',
-  3: '随机征召',
-  4: '单一征召',
-  5: '全随机',
-  18: '技能征召',
-  22: '天梯/全选',
-  23: '快速模式',
-};
-
-export const LOBBY_TYPE_TEXT: Record<number, string> = {
-  0: '普通匹配',
-  2: '锦标赛',
-  7: '天梯',
-  9: '勇士联赛',
-};
-
 export function formatMatchMode(gameMode: number, lobbyType?: number | null): string {
-  if (gameMode === 23) return '快速模式';
-  if (lobbyType === 7) {
-    if (gameMode === 22 || gameMode === 1) return '天梯全选';
-    if (gameMode === 3) return '天梯随机征召';
-    if (gameMode === 2) return '天梯队长模式';
-    return '天梯对战';
-  }
-  if (lobbyType === 9) {
-    return gameMode === 2 ? '勇士联赛 · 队长模式' : '勇士联赛';
-  }
-  if (lobbyType === 2) {
-    return gameMode === 2 ? '锦标赛 · 队长模式' : '锦标赛';
-  }
-  if (lobbyType === 0) {
-    if (gameMode === 22 || gameMode === 1) return '普通全选';
-    if (gameMode === 3) return '普通随机征召';
-    if (gameMode === 2) return '普通队长模式';
-  }
-  return GAME_MODE_TEXT[gameMode] || '';
+  return gameModeNameFromCatalog(gameMode, lobbyType);
 }
 
 export const BILLING_STATE_TEXT: Record<string, string> = {
@@ -358,132 +309,19 @@ export const PLAN_NAME_TEXT: Record<string, string> = {
   creator_trial: '创作者体验卡',
 };
 
-export const CLIP_TYPE_LABEL_CN: Record<string, string> = {
-  rampage: '五杀暴走',
-  ultra_kill: '四杀狂飙',
-  roshan_wipe: '肉山团灭',
-  buyback_turnaround: '买活反杀',
-  aegis_snatch: '极限抢盾',
-  clutch_kill: '残血反杀',
-  skillshot_kill: '预判狙杀',
-  big_ultimate: '完美团控',
-  clutch_save: '极限救人',
-  clutch_interrupt: '极限断大',
-  tp_countergank: '千里支援',
-  solo_outplay: '以少打多',
-  burst_delete: '瞬间秒杀',
-  skirmish: '连续收割',
-  triple_kill: '三杀收割',
-  double_kill: '双杀斩获',
-  godlike: '超越神杀',
-  teamfight: '高能团战',
-  solo_kill: '精准单杀',
-  custom: '自定义高光',
-};
-
-const CLIP_LABEL_ALIAS_CN: Record<string, string> = {
-  ...CLIP_TYPE_LABEL_CN,
-  hero_kill: '精准单杀',
-  custom_clip: '自定义高光',
-  highlight: '天秀高光',
-};
-
-function normalizeClipKey(raw?: string): string {
-  return String(raw || '')
-    .trim()
-    .toLowerCase()
-    .replace(/[\s-]+/g, '_');
-}
-
 export function clipLabelCN(type?: string, label?: string, labelCn?: string): string {
-  const trimmedCn = String(labelCn || '').trim();
-  if (trimmedCn) {
-    return trimmedCn;
-  }
-  const normType = normalizeClipKey(type);
-  const trimmedLabel = String(label || '').trim();
-  const normLabel = normalizeClipKey(trimmedLabel);
-
-  if (normType === 'custom' && trimmedLabel && normLabel !== 'custom' && normLabel !== 'custom_clip') {
-    if (normLabel && CLIP_LABEL_ALIAS_CN[normLabel]) {
-      return CLIP_LABEL_ALIAS_CN[normLabel];
-    }
-    return trimmedLabel;
-  }
-  if (normType && CLIP_LABEL_ALIAS_CN[normType]) {
-    return CLIP_LABEL_ALIAS_CN[normType];
-  }
-  if (normLabel && CLIP_LABEL_ALIAS_CN[normLabel]) {
-    return CLIP_LABEL_ALIAS_CN[normLabel];
-  }
-  return trimmedLabel || String(type || '').trim() || '高光时刻';
+  return sceneLabelCnFromCatalog(type, label, labelCn);
 }
-
-export const CLIP_TAG_CN: Record<string, string> = {
-  first_blood: '一血',
-  blink_read: '预判位移',
-  fog_blind: '迷雾盲杀',
-  long_range: '超远狙杀',
-  mid_range: '远距命中',
-  clutch_survived: '残血存活',
-  clutch_trade: '丝血互换',
-  burst_delete: '瞬间爆发',
-  underleveled: '越级反杀',
-  outnumbered: '以少打多',
-  solo_damage: '高额单杀',
-  skirmish: '连续收割',
-  godlike: '超神',
-  teamfight: '团战',
-  aegis_snatch: '抢盾',
-  buyback_turnaround: '买活反杀',
-  roshan_wipe: '肉山团灭',
-  clutch_interrupt: '极限断大',
-  tp_countergank: '千里支援',
-  spell_reflect: '法术反制',
-  highground_fight: '高地攻防',
-};
-
-const NOISY_INTERNAL_TAGS = new Set([
-  'skillshot',
-  'multikill',
-  'streak',
-  'teamfight_setup',
-  'solo_kill',
-]);
 
 export function clipTagCN(tag: string, labelCn?: string): string | null {
-  const key = normalizeClipKey(tag);
-  if (!key || NOISY_INTERNAL_TAGS.has(key)) return null;
-  const cn = CLIP_TAG_CN[key];
-  if (!cn) return null;
-  if (labelCn && cn === labelCn.trim()) return null;
-  return cn;
+  return tagLabelCnFromCatalog(tag, labelCn);
 }
-
-const KEY_EVENT_VERB_CN: Record<string, string> = {
-  kill: '击杀',
-  assist: '助攻',
-  low_hp: '残血',
-  ultimate: '团控',
-  cast: '释放',
-  save: '救人',
-  buyback: '买活',
-  aegis_snatch: '抢盾',
-  godlike: '超神',
-  burst_start: '爆发起手',
-  interrupt: '打断',
-  tp: 'TP支援',
-  teleport: 'TP支援',
-  spell_reflect: '法术反制',
-  spell_absorb: '法术反制',
-};
 
 export function formatKeyEventCN(ev: PreviewKeyEvent): string {
   const backendDesc = typeof ev.desc === 'string' ? ev.desc.trim() : '';
   if (backendDesc) return backendDesc;
 
-  const normType = normalizeClipKey(ev.type);
-  const verb = KEY_EVENT_VERB_CN[normType] || '关键操作';
+  const verb = keyEventVerbCnFromCatalog(ev.type);
   const targetCn = ev.target ? heroCnByName(ev.target) : '';
   if (targetCn) {
     return `${verb}${targetCn}`;
@@ -584,20 +422,32 @@ export function heroShort(name?: string): string {
 export function heroDisplay(h?: Highlights | null): string {
   if (!h) return '';
   if (h.hero_cn && h.hero_cn.trim()) return h.hero_cn.trim();
-  return heroShort(h.hero_name);
+  const resolved = heroCnByName(h.hero_slug || h.hero_name);
+  if (resolved) return resolved;
+  return heroShort(h.hero_name || h.hero_slug);
 }
 
 export function hasKDA(h?: Highlights | null): boolean {
+  if (!h) return false;
+  if (h.kda && typeof h.kda === 'object') {
+    return (
+      typeof h.kda.kills === 'number' ||
+      typeof h.kda.deaths === 'number' ||
+      typeof h.kda.assists === 'number'
+    );
+  }
   return Boolean(
-    h &&
-      (typeof h.kills === 'number' ||
-        typeof h.deaths === 'number' ||
-        typeof h.assists === 'number'),
+    typeof h.kills === 'number' ||
+      typeof h.deaths === 'number' ||
+      typeof h.assists === 'number',
   );
 }
 
 export function formatKDA(h?: Highlights | null): string {
   if (!hasKDA(h)) return '';
+  if (h?.kda && typeof h.kda === 'object') {
+    return `${h.kda.kills || 0}/${h.kda.deaths || 0}/${h.kda.assists || 0}`;
+  }
   return `${h?.kills || 0}/${h?.deaths || 0}/${h?.assists || 0}`;
 }
 

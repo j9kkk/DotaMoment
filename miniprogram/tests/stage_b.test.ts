@@ -4,6 +4,7 @@ import type { AuthMeResponse, CreatorPreset, Job, Template, User } from '../mini
 import { resetAuthManagerState } from '../miniprogram/services/auth';
 import { STORAGE_KEYS } from '../miniprogram/services/config';
 import { clipLabelCN, templateNameText } from '../miniprogram/services/format';
+import { seedRuntimeMetadataForModule } from './setup';
 import {
   setDefaultAdapter,
   type WxAdapter,
@@ -125,6 +126,8 @@ async function loadPageInstance(modulePath: string): Promise<TestPageInstance> {
     capturedDef = def;
   };
   vi.resetModules();
+  const catalogMod = await import('../miniprogram/services/catalog');
+  seedRuntimeMetadataForModule(catalogMod);
   await import(modulePath);
   if (!capturedDef) {
     throw new Error(`Page() was not called by ${modulePath}`);

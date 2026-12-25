@@ -298,6 +298,10 @@ export interface Template {
   height: number;
   fps: number;
   is_default: boolean;
+  tags?: string[];
+  tier?: 'free' | 'premium' | string;
+  status?: 'active' | 'beta' | 'hidden' | string;
+  template_hash?: string;
   has_sample?: boolean;
   sample_url?: string;
   poster_url?: string;
@@ -305,8 +309,22 @@ export interface Template {
   is_premium?: boolean;
   extra_credits?: number;
   editing_mode?: string;
+  editing_preset?: string;
   is_montage?: boolean;
   callout_enabled?: boolean;
+}
+
+export interface TemplateRecommendation {
+  template_id: string;
+  score: number;
+  reasons?: string[];
+}
+
+export interface RoleProfile {
+  early: 'core' | 'support' | 'flex' | string;
+  late: 'core' | 'support' | 'flex' | string;
+  arc: 'steady_core' | 'steady_support' | 'support_to_core' | 'core_to_support' | 'flex' | string;
+  confidence: number;
 }
 
 export interface TemplatesResponse {
@@ -780,6 +798,11 @@ export interface PreviewResponse {
   match_duration_sec: number;
   has_master_tape: boolean;
   cached: boolean;
+  source?: string;
+  analysis_id?: string;
+  analyzer_version?: string;
+  role_profile?: RoleProfile;
+  recommended_templates?: TemplateRecommendation[];
   clips: PreviewClip[];
 }
 

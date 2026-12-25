@@ -35,6 +35,7 @@ import {
 } from '../components/studio/StudioWorkspaceMain';
 import { TemplatePicker } from '../components/TemplatePicker';
 import { useAuth } from '../context/AuthContext';
+import { useCatalog } from '../services/catalog';
 import { useStudioEstimate } from '../hooks/useStudioEstimate';
 import { useStudioPreview } from '../hooks/useStudioPreview';
 import type {
@@ -48,7 +49,6 @@ import type {
 } from '../types/api';
 import {
   ACTIVE_JOB_STATUSES,
-  FALLBACK_TEMPLATE,
   STORAGE_STEAM_KEY,
   buildBillingHref,
   parseTimeSec,
@@ -59,6 +59,17 @@ import {
 
 const TERMINAL_JOB_STATUSES = new Set(['done', 'failed', 'cancelled']);
 
+const LOADING_TEMPLATE_PLACEHOLDER: Template = {
+  id: '',
+  name: '加载模板中…',
+  description: '',
+  aspect: '16:9',
+  width: 1920,
+  height: 1080,
+  fps: 60,
+  is_default: false,
+};
+
 function pickComplementaryTemplate(primaryId: string, list: Template[]): string {
   const primary = list.find((t) => t.id === primaryId);
   const diffAspect = list.find((t) => t.id !== primaryId && t.aspect !== primary?.aspect);
@@ -68,6 +79,7 @@ function pickComplementaryTemplate(primaryId: string, list: Template[]): string 
 }
 
 export function Studio() {
+  useCatalog();
   const { auth, authStatus, openAuthModal, refreshAuth, referralBanner, clearReferralBanner } =
     useAuth();
   const [searchParams, setSearchParams] = useSearchParams();
@@ -78,17 +90,12 @@ export function Studio() {
   const initialBgmFromQuery = searchParams.get('bgm')?.trim() || '';
   const initialCalloutFromQuery = searchParams.get('callout')?.trim() || '';
 
-  // 模板与定价
-  const [templates, setTemplates] = useState<Template[]>([FALLBACK_TEMPLATE]);
+  // 模板与定价（完全由后端 /api/templates 与 /api/billing/plans 驱动，零硬编码）
+  const [templates, setTemplates] = useState<Template[]>([]);
   const [templatesLoaded, setTemplatesLoaded] = useState<boolean>(false);
-  const [templateId, setTemplateId] = useState<string>(
-    initialTemplateFromQuery || FALLBACK_TEMPLATE.id,
-  );
+  const [templateId, setTemplateId] = useState<string>(initialTemplateFromQuery);
   const [pricing, setPricing] = useState<PricingSummary | null>(null);
-  const [planPremiumIds, setPlanPremiumIds] = useState<string[]>([
-    'combat-rush-9x16',
-    'phonk-montage-9x16',
-  ]);
+  const [billingPremiumIds, setBillingPremiumIds] = useState<string[]>([]);
 
   // Phase 4: 横竖屏双出
   const [dualExport, setDualExport] = useState<boolean>(false);
@@ -186,23 +193,23 @@ export function Studio() {
       auth.subscription?.status === 'active');
 
   const premiumTemplateIds = useMemo(() => {
-    const set = new Set<string>(planPremiumIds);
+    const set = new Set<string>(billingPremiumIds);
     for (const tpl of templates) {
-      if (tpl.is_premium) set.add(tpl.id);
+      if (tpl.is_premium || tpl.tier === 'pro') set.add(tpl.id);
     }
     return Array.from(set);
-  }, [templates, planPremiumIds]);
+  }, [templates, billingPremiumIds]);
 
   const getTemplateExtraCredits = useCallback(
     (tpl: Template | undefined): number => {
       if (!tpl) return 0;
       if (typeof tpl.extra_credits === 'number') return tpl.extra_credits;
-      if (tpl.is_premium || planPremiumIds.includes(tpl.id)) {
+      if (tpl.is_premium || tpl.tier === 'pro' || billingPremiumIds.includes(tpl.id)) {
         return pricing?.premium_template_credits ?? 0;
       }
       return 0;
     },
-    [planPremiumIds, pricing],
+    [billingPremiumIds, pricing],
   );
 
   // 捕获 ?src= 渠道来源（如 ?src=share）并写入 sessionStorage，提交任务时自动透传 X-DM-Source
@@ -238,19 +245,17 @@ export function Studio() {
     listTemplates()
       .then((res) => {
         if (cancelled) return;
-        const list =
-          Array.isArray(res.templates) && res.templates.length > 0
-            ? res.templates
-            : [FALLBACK_TEMPLATE];
+        const list = Array.isArray(res.templates) ? res.templates : [];
         setTemplates(list);
         setTemplatesLoaded(true);
-        const defId = res.default_template_id || list[0].id;
-        setTemplateId((prev) => (list.some((t) => t.id === prev) ? prev : defId));
+        const defId = res.default_template_id || list[0]?.id || '';
+        setTemplateId((prev) => (prev && list.some((t) => t.id === prev) ? prev : defId));
       })
       .catch(() => {
         if (!cancelled) {
-          setTemplates([FALLBACK_TEMPLATE]);
+          setTemplates([]);
           setTemplatesLoaded(true);
+          showNotice('模板列表加载失败，请刷新页面重试', 'error');
         }
       });
 
@@ -259,12 +264,12 @@ export function Studio() {
         if (!cancelled && res.pricing) {
           setPricing(res.pricing);
           if (Array.isArray(res.pricing.premium_template_ids)) {
-            setPlanPremiumIds(res.pricing.premium_template_ids);
+            setBillingPremiumIds(res.pricing.premium_template_ids);
           }
         }
       })
       .catch(() => {
-        // 保留默认高级模板清单
+        // 依赖 /api/templates 返回的 is_premium / extra_credits
       });
 
     return () => {
@@ -457,7 +462,7 @@ export function Studio() {
   }, [hasActiveJobs, pollError, fetchJobsList]);
 
   const selectedTemplate = useMemo(
-    () => templates.find((t) => t.id === templateId) || templates[0] || FALLBACK_TEMPLATE,
+    () => templates.find((t) => t.id === templateId) || templates[0] || LOADING_TEMPLATE_PLACEHOLDER,
     [templates, templateId],
   );
 
@@ -1287,6 +1292,14 @@ export function Studio() {
           templates={templatePickerTarget === 'secondary' ? secondaryOptions : templates}
           selectedId={templatePickerTarget === 'secondary' ? secondaryTemplateId : templateId}
           premiumTemplateIds={premiumTemplateIds}
+          recommendations={(() => {
+            const activeMatchId =
+              matchInputMode === 'manual' ? Number(manualMatch.trim()) : Number(selectedMatchId || 0);
+            if (!previewData || !activeMatchId || previewData.match_id !== activeMatchId) {
+              return undefined;
+            }
+            return previewData.recommended_templates;
+          })()}
           initialPreviewId={templatePreviewId}
           preferredAspect={
             templatePickerTarget === 'secondary'

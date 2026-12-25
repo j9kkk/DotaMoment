@@ -19,12 +19,12 @@ import { getJob, listTemplates } from '../api/jobs';
 import { recordShowcaseView, toggleShowcaseLike } from '../api/showcase';
 import { BrandMark } from '../components/BrandMark';
 import { HeroPortrait } from '../components/HeroPortrait';
+import { useCatalog } from '../services/catalog';
 import type { Job, Template } from '../types/api';
 import { cn } from '../utils/cn';
 import { downloadCanvasDataURL, generateSharePosterPNG } from '../utils/posterCanvas';
 import {
   ACTIVE_JOB_STATUSES,
-  FALLBACK_TEMPLATE,
   activePipelineStep,
   appendShareTokenToMediaURL,
   clipLabelCN,
@@ -42,12 +42,13 @@ import {
 } from '../utils/format';
 
 export function Share() {
+  const catalog = useCatalog();
   const { id = '' } = useParams();
   const [searchParams] = useSearchParams();
   const shareToken = searchParams.get('t') || searchParams.get('share_token') || '';
   const refCode = searchParams.get('ref') || '';
 
-  const [templates, setTemplates] = useState<Template[]>([FALLBACK_TEMPLATE]);
+  const [templates, setTemplates] = useState<Template[]>([]);
   const [job, setJob] = useState<Job | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -122,7 +123,7 @@ export function Share() {
     const hero = heroDisplay(job.highlights) || 'Dota 2 高光集锦';
     const kda = formatKDA(job.highlights);
     document.title = `${hero}${kda ? ` ${kda}` : ''} · DotaMoment`;
-  }, [job]);
+  }, [job, catalog]);
 
   useEffect(() => {
     if (!job?.job_id || trackedOpenJobIdRef.current === job.job_id) return;

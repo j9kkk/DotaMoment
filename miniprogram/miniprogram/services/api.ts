@@ -47,8 +47,29 @@ import type {
 import { getHeader, request, requestWithMeta } from './request';
 import { getDefaultAdapter, type WxAdapter } from './wx_adapter';
 
+export interface BgmAssetItem {
+  id: string;
+  name: string;
+  genre?: string;
+  mood?: string;
+  bpm?: number;
+  duration_sec?: number;
+  file?: string;
+  beats_file?: string;
+  license?: string;
+  author?: string;
+  source?: string;
+  preview_url?: string;
+}
+
 export function listTemplates(adapter: WxAdapter = getDefaultAdapter()): Promise<TemplatesResponse> {
   return request<TemplatesResponse>('/api/templates', {}, adapter);
+}
+
+export function listBgmAssets(
+  adapter: WxAdapter = getDefaultAdapter(),
+): Promise<{ items: BgmAssetItem[] }> {
+  return request<{ items: BgmAssetItem[] }>('/api/assets/bgm', {}, adapter);
 }
 
 export async function getRecentMatches(

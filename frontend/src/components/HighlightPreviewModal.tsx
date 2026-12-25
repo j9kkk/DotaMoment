@@ -1,6 +1,11 @@
 import { AlertTriangle, CheckCircle2, Clock, Loader2, RefreshCw, Sparkles, X } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import { Link, useInRouterContext } from 'react-router-dom';
+import {
+  sceneColorFromCatalog,
+  tagColorClassFromCatalog,
+  useCatalog,
+} from '../services/catalog';
 import type { CustomClipReq, PreviewClip, PreviewResponse, PreviewStatusResponse } from '../types/api';
 import { cn } from '../utils/cn';
 import {
@@ -66,35 +71,8 @@ function parseEditableSec(raw: string): number {
   return parsed;
 }
 
-function segmentColor(type: string, checked: boolean): string {
-  if (!checked) return 'rgba(255, 255, 255, 0.14)';
-  switch (type) {
-    case 'rampage':
-    case 'ultra_kill':
-      return '#ff5b37';
-    case 'aegis_snatch':
-    case 'roshan_wipe':
-    case 'buyback_turnaround':
-      return '#f0b849';
-    case 'skillshot_kill':
-      return '#22d3ee';
-    case 'big_ultimate':
-      return '#c084fc';
-    case 'clutch_save':
-      return '#4ade80';
-    case 'clutch_interrupt':
-      return '#e879f9';
-    case 'tp_countergank':
-      return '#60a5fa';
-    case 'solo_outplay':
-      return '#fb7185';
-    case 'burst_delete':
-      return '#f97316';
-    case 'skirmish':
-      return '#2dd4bf';
-    default:
-      return '#38bdf8';
-  }
+function timelineSegmentColor(type: string, checked: boolean): string {
+  return sceneColorFromCatalog(type, checked);
 }
 
 interface TagBadge {
@@ -103,18 +81,7 @@ interface TagBadge {
 }
 
 function tagBadgeClass(tagKey: string): string {
-  switch (tagKey) {
-    case 'clutch_interrupt':
-      return 'pill tag-clutch_interrupt';
-    case 'tp_countergank':
-      return 'pill tag-tp_countergank';
-    case 'spell_reflect':
-      return 'pill tag-spell_reflect';
-    case 'highground_fight':
-      return 'pill tag-highground_fight';
-    default:
-      return 'pill purple';
-  }
+  return tagColorClassFromCatalog(tagKey);
 }
 
 function getUniqueTagBadges(tags: string[] | undefined, labelCn: string): TagBadge[] {
@@ -243,6 +210,7 @@ export function HighlightPreviewModal({
   onClearSubmitError,
   onManualFallback,
 }: HighlightPreviewModalProps) {
+  const catalog = useCatalog();
   const inRouter = useInRouterContext();
   const [rows, setRows] = useState<EditablePreviewClip[]>([]);
   const [validationError, setValidationError] = useState('');
@@ -295,6 +263,17 @@ export function HighlightPreviewModal({
     );
     setValidationError('');
   }, [preview]);
+
+  useEffect(() => {
+    if (!preview || !Array.isArray(preview.clips)) return;
+    const rawCnById = new Map(preview.clips.map((c) => [c.id, c.label_cn]));
+    setRows((prev) =>
+      prev.map((row) => ({
+        ...row,
+        labelCn: clipLabelCN(row.type, row.label, rawCnById.get(row.id)),
+      })),
+    );
+  }, [catalog, preview]);
 
   const selectedCount = useMemo(() => rows.filter((r) => r.checked).length, [rows]);
   const totalSelectedDur = useMemo(() => {
@@ -669,7 +648,7 @@ export function HighlightPreviewModal({
                             width: `${widthPct}%`,
                             top: `${lane * laneHeight + 4}px`,
                             height: `${laneHeight - 4}px`,
-                            background: segmentColor(row.type, row.checked),
+                            background: timelineSegmentColor(row.type, row.checked),
                             color: row.checked ? '#07080c' : 'rgba(255,255,255,0.55)',
                           }}
                         >

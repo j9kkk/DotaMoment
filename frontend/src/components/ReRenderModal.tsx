@@ -4,10 +4,11 @@ import { Link } from 'react-router-dom';
 import { estimateJobCost } from '../api/billing';
 import { ApiError } from '../api/client';
 import { useAuth } from '../context/AuthContext';
+import { useCatalog } from '../services/catalog';
+import { formatBgmLabel, useBgmCatalog } from '../services/templates';
 import type { Job, PolicyDecision, Template } from '../types/api';
 import { cn } from '../utils/cn';
 import {
-  BGM_TEXT,
   QUALITY_TEXT,
   buildBillingHref,
   heroDisplay,
@@ -32,6 +33,8 @@ export function ReRenderModal({
   onConfirm,
 }: ReRenderModalProps) {
   const { auth, openAuthModal } = useAuth();
+  useCatalog();
+  const bgmCatalog = useBgmCatalog();
   const otherTemplates = useMemo(
     () => (job ? templates.filter((t) => t.id !== job.template_id) : []),
     [job, templates],
@@ -120,7 +123,7 @@ export function ReRenderModal({
   const ro = job.render_options;
   const inheritedQualityLabel = QUALITY_TEXT[ro?.quality || 'social'] || ro?.quality || '社交版';
   const inheritedBgmKey = typeof ro?.bgm === 'string' ? ro.bgm : '';
-  const inheritedBgmLabel = BGM_TEXT[inheritedBgmKey] || inheritedBgmKey || '跟随模板';
+  const inheritedBgmLabel = formatBgmLabel(inheritedBgmKey, bgmCatalog);
   const inheritedWatermarkLabel =
     ro?.watermark === false ? '无水印' : ro?.watermark === true ? '带品牌水印' : '默认';
   const inheritedCalloutLabel =

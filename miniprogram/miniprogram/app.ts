@@ -1,11 +1,13 @@
 import type { AuthMeResponse } from './types/api';
 import { getOrCreateSessionKey } from './services/analytics';
+import { listTemplates } from './services/api';
 import {
   clearAuthCache,
   ensureLogin,
   getPendingRefCode,
   savePendingRefCode,
 } from './services/auth';
+import { loadCatalog, registerTemplateNames } from './services/catalog';
 import { isPlaceholderApiBaseUrl } from './services/config';
 import { parseSceneParams } from './services/format';
 import { onUnauthorized } from './services/request';
@@ -59,6 +61,11 @@ App<DotaMomentGlobalData>({
       this.globalData.loginPromise = null;
       return;
     }
+
+    void loadCatalog(adapter);
+    void listTemplates(adapter)
+      .then((res) => registerTemplateNames(res.templates || [], adapter))
+      .catch(() => undefined);
 
     this.globalData.loginPromise = ensureLogin({ adapter, pendingRefCode: pendingRef })
       .then((res) => {

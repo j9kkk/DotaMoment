@@ -9,9 +9,10 @@ import type {
   Template,
   WatchAlert,
 } from '../../types/api';
+import { matchBadgeLabelFromCatalog, useCatalog } from '../../services/catalog';
+import { formatBgmLabel, useBgmCatalog } from '../../services/templates';
 import { cn } from '../../utils/cn';
 import {
-  BGM_TEXT,
   QUALITY_TEXT,
   fmtExactTime,
   fmtRelativeTime,
@@ -70,6 +71,8 @@ export function StudioWatchAndMobileBanners({
   onToggleDualExport,
   onToggleQuality,
 }: StudioWatchAndMobileProps) {
+  useCatalog();
+  const bgmCatalog = useBgmCatalog();
   return (
     <>
       {watchAlerts.length > 0 && (
@@ -178,7 +181,7 @@ export function StudioWatchAndMobileBanners({
             <div className="mt-1 flex flex-wrap items-center gap-2 text-[11px] text-white/55">
               <span>{QUALITY_TEXT[quality] || quality}</span>
               <span>·</span>
-              <span>BGM: {BGM_TEXT[bgm] || bgm || '跟随模板'}</span>
+              <span>BGM: {formatBgmLabel(bgm, bgmCatalog)}</span>
               {authStatus === 'ready' && auth.auth_enabled && (
                 <>
                   <span>·</span>
@@ -389,10 +392,10 @@ export function StudioLeftWorkspace({
                             已选定 · 估价已联动
                           </span>
                         )}
-                        {m.lobby_type === 7 && <span className="pill neutral">天梯</span>}
-                        {m.game_mode === 23 && <span className="pill neutral">快速</span>}
-                        {m.lobby_type === 9 && <span className="pill neutral">勇士联赛</span>}
-                        {m.lobby_type === 2 && <span className="pill neutral">锦标赛</span>}
+                        {(() => {
+                          const badge = matchBadgeLabelFromCatalog(m.game_mode, m.lobby_type);
+                          return badge ? <span className="pill neutral">{badge}</span> : null;
+                        })()}
                         {m.replay_expired && (
                           <span
                             className="pill warn"

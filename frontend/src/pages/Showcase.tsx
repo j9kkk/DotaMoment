@@ -15,6 +15,7 @@ import { trackEvent } from '../api/analytics';
 import { listShowcase, recordShowcaseView, toggleShowcaseLike } from '../api/showcase';
 import { HeroPortrait } from '../components/HeroPortrait';
 import { KdaText } from '../components/KdaText';
+import { useCatalog } from '../services/catalog';
 import type { ShowcaseItem, ShowcaseSort } from '../types/api';
 import { cn } from '../utils/cn';
 import { isSafeURL, makeSharePath } from '../utils/format';
@@ -31,6 +32,7 @@ function buildShowcaseCloneHref(item: ShowcaseItem): string {
 }
 
 export function Showcase() {
+  useCatalog();
   const [sort, setSort] = useState<ShowcaseSort>('featured');
   const [aspect, setAspect] = useState<'' | '16:9' | '9:16'>('');
   const [heroFilter, setHeroFilter] = useState('');

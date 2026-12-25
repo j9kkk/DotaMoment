@@ -57,6 +57,12 @@ export function useStudioEstimate({
     if (authStatus !== 'ready') {
       return;
     }
+    if (activeTemplateIds.length < 2 && !templateId) {
+      setEstimate(null);
+      setBatchEstimate(null);
+      setEstimateLoading(false);
+      return;
+    }
 
     const reqSeq = ++estimateSeqRef.current;
     const controller = new AbortController();

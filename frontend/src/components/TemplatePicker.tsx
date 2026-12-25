@@ -1,14 +1,45 @@
-import { Check, Crown, Film, MessageSquareText, Music2, Play, Sparkles, Sliders, X } from 'lucide-react';
+import { Check, Crown, Film, MessageSquareText, Music2, Play, Sparkles, Sliders, Tag, X } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
-import type { Template } from '../types/api';
+import { sceneLabelCnFromCatalog, useCatalog } from '../services/catalog';
+import { formatBgmLabel, useBgmCatalog } from '../services/templates';
+import type { Template, TemplateRecommendation } from '../types/api';
 import { cn } from '../utils/cn';
-import { BGM_TEXT, isSafeURL } from '../utils/format';
+import { isSafeURL } from '../utils/format';
+
+const ROLE_ARC_LABEL: Record<string, string> = {
+  steady_support: '契合辅助节奏',
+  steady_core: '契合核心 Carry',
+  support_to_core: '契合辅助转核',
+  core_to_support: '契合团队转辅',
+  flex: '全能节奏适配',
+};
+
+function formatRecommendationReasons(reasons?: string[]): string {
+  if (!Array.isArray(reasons) || reasons.length === 0) return '';
+  const parts: string[] = [];
+  for (const raw of reasons) {
+    const clean = String(raw || '').trim();
+    if (!clean) continue;
+    if (clean.startsWith('scene_match:')) {
+      const sceneType = clean.slice('scene_match:'.length).trim();
+      const label = sceneLabelCnFromCatalog(sceneType);
+      parts.push(`匹配「${label}」`);
+    } else if (clean.startsWith('role_affinity:')) {
+      const arc = clean.slice('role_affinity:'.length).trim();
+      parts.push(ROLE_ARC_LABEL[arc] || arc);
+    } else {
+      parts.push(clean);
+    }
+  }
+  return parts.join(' · ');
+}
 
 interface TemplatePickerProps {
   open: boolean;
   templates: Template[];
   selectedId: string;
   premiumTemplateIds: string[];
+  recommendations?: TemplateRecommendation[];
   initialPreviewId?: string;
   preferredAspect?: string;
   defaultPremiumCredits?: number;
@@ -24,6 +55,7 @@ export function TemplatePicker({
   templates,
   selectedId,
   premiumTemplateIds,
+  recommendations = [],
   initialPreviewId,
   preferredAspect,
   defaultPremiumCredits = 0,
@@ -31,21 +63,60 @@ export function TemplatePicker({
   onSelect,
   onClose,
 }: TemplatePickerProps) {
+  useCatalog();
+  const bgmCatalog = useBgmCatalog();
   const [previewTemplateId, setPreviewTemplateId] = useState<string | null>(null);
   const [focusedTemplateId, setFocusedTemplateId] = useState<string | null>(null);
   const [aspectFilter, setAspectFilter] = useState<AspectFilter>('all');
+  const [tagFilter, setTagFilter] = useState<string>('all');
+  const [onlyRecommended, setOnlyRecommended] = useState<boolean>(false);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const premiumSet = useMemo(() => new Set(premiumTemplateIds), [premiumTemplateIds]);
+
+  const { rankOrderMap, recommendationMap } = useMemo(() => {
+    const order = new Map<string, number>();
+    const matched = new Map<string, { rank: number; item: TemplateRecommendation }>();
+    let matchedRank = 0;
+    recommendations.forEach((item, idx) => {
+      if (!item.template_id) return;
+      if (!order.has(item.template_id)) {
+        order.set(item.template_id, idx + 1);
+      }
+      if (Array.isArray(item.reasons) && item.reasons.length > 0 && !matched.has(item.template_id)) {
+        matchedRank += 1;
+        matched.set(item.template_id, { rank: matchedRank, item });
+      }
+    });
+    return { rankOrderMap: order, recommendationMap: matched };
+  }, [recommendations]);
+
+  const availableTags = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const tpl of templates) {
+      for (const raw of tpl.tags || []) {
+        const clean = String(raw || '').trim().toLowerCase();
+        if (!clean || clean === 'landscape' || clean === 'portrait') continue;
+        counts.set(clean, (counts.get(clean) || 0) + 1);
+      }
+    }
+    return Array.from(counts.entries())
+      .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+      .map(([tag]) => tag);
+  }, [templates]);
 
   useEffect(() => {
     if (!open) {
       setPreviewTemplateId(null);
       setFocusedTemplateId(null);
       setAspectFilter('all');
+      setTagFilter('all');
+      setOnlyRecommended(false);
       return;
     }
     setPreviewTemplateId(initialPreviewId || null);
     setFocusedTemplateId(initialPreviewId || selectedId || null);
+    setTagFilter('all');
+    setOnlyRecommended(false);
     if (
       (preferredAspect === '16:9' || preferredAspect === '9:16') &&
       templates.some((t) => t.aspect === preferredAspect)
@@ -87,9 +158,27 @@ export function TemplatePicker({
   }, [open]);
 
   const filtered = useMemo(() => {
-    if (aspectFilter === 'all') return templates;
-    return templates.filter((t) => t.aspect === aspectFilter);
-  }, [templates, aspectFilter]);
+    let list = templates;
+    if (aspectFilter !== 'all') {
+      list = list.filter((t) => t.aspect === aspectFilter);
+    }
+    if (tagFilter !== 'all') {
+      list = list.filter((t) =>
+        (t.tags || []).some((tag) => String(tag || '').trim().toLowerCase() === tagFilter),
+      );
+    }
+    if (onlyRecommended && recommendationMap.size > 0) {
+      list = list.filter((t) => recommendationMap.has(t.id));
+    }
+    if (rankOrderMap.size > 0) {
+      return [...list].sort((a, b) => {
+        const ra = rankOrderMap.get(a.id) ?? Number.MAX_SAFE_INTEGER;
+        const rb = rankOrderMap.get(b.id) ?? Number.MAX_SAFE_INTEGER;
+        return ra - rb;
+      });
+    }
+    return list;
+  }, [templates, aspectFilter, tagFilter, onlyRecommended, recommendationMap, rankOrderMap]);
 
   const previewTemplate = useMemo(() => {
     if (!previewTemplateId) return null;
@@ -161,13 +250,15 @@ export function TemplatePicker({
     activeTemplate && previewTemplate && previewTemplate.id === activeTemplate.id,
   );
   const activeBgmLabel = activeTemplate?.default_bgm
-    ? BGM_TEXT[activeTemplate.default_bgm] || activeTemplate.default_bgm
+    ? formatBgmLabel(activeTemplate.default_bgm, bgmCatalog)
     : '跟随原声 / 自选 BGM';
   const activeEditingLabel = activeTemplate?.is_montage
-    ? activeTemplate.editing_mode === 'combat_fast'
+    ? activeTemplate.editing_preset === 'combat_fast' || activeTemplate.editing_mode === 'combat_fast'
       ? '极速高能踩点剪辑'
       : '电影级节奏混剪'
     : '标准高光集锦';
+  const activeRecommendation = activeTemplate ? recommendationMap.get(activeTemplate.id) : undefined;
+  const activeRecommendationText = formatRecommendationReasons(activeRecommendation?.item.reasons);
 
   return (
     <div
@@ -236,6 +327,63 @@ export function TemplatePicker({
           </div>
         </div>
 
+        {/* 标签筛选条与服务端推荐过滤 */}
+        {(availableTags.length > 0 || recommendationMap.size > 0) && (
+          <div
+            className="mb-3 flex flex-wrap items-center gap-1.5"
+            data-testid="template-picker-tag-bar"
+          >
+            <Tag className="h-3.5 w-3.5 text-white/45" />
+            <button
+              type="button"
+              onClick={() => {
+                setTagFilter('all');
+                setOnlyRecommended(false);
+              }}
+              className={cn(
+                'rounded-full border px-2.5 py-0.5 text-[11px] font-semibold transition cursor-pointer',
+                tagFilter === 'all' && !onlyRecommended
+                  ? 'border-[#f0b849]/50 bg-[#f0b849]/15 text-[#f0b849]'
+                  : 'border-white/10 bg-white/[0.03] text-white/60 hover:text-white',
+              )}
+            >
+              全部风格
+            </button>
+            {recommendationMap.size > 0 && (
+              <button
+                type="button"
+                data-testid="template-filter-recommended"
+                onClick={() => setOnlyRecommended((v) => !v)}
+                className={cn(
+                  'inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-semibold transition cursor-pointer',
+                  onlyRecommended
+                    ? 'border-[#30d18d]/60 bg-[#30d18d]/18 text-[#7debb8]'
+                    : 'border-[#30d18d]/30 bg-[#30d18d]/8 text-[#7debb8]/85 hover:border-[#30d18d]/60',
+                )}
+              >
+                <Sparkles className="h-3 w-3" />
+                本局智能推荐 ({recommendationMap.size})
+              </button>
+            )}
+            {availableTags.map((tag) => (
+              <button
+                key={tag}
+                type="button"
+                data-template-tag-chip={tag}
+                onClick={() => setTagFilter((cur) => (cur === tag ? 'all' : tag))}
+                className={cn(
+                  'rounded-full border px-2.5 py-0.5 text-[11px] font-medium transition cursor-pointer',
+                  tagFilter === tag
+                    ? 'border-[#38bdf8]/60 bg-[#38bdf8]/16 text-[#7dd3fc]'
+                    : 'border-white/10 bg-white/[0.03] text-white/55 hover:border-white/25 hover:text-white',
+                )}
+              >
+                #{tag}
+              </button>
+            ))}
+          </div>
+        )}
+
         {/* 左右两列布局：左列紧凑模板清单，右列实景样片与完整描述舞台 */}
         <div className="grid grid-cols-1 gap-4 lg:grid-cols-[minmax(0,370px)_minmax(0,1fr)] lg:items-start">
           {/* 左列：模板列表 */}
@@ -250,6 +398,7 @@ export function TemplatePicker({
               const isHighlighted = isPreviewing || (isFocused && !isSelected);
               const { isPremium, extraCredits } = getTemplatePricing(tpl);
               const canPlay = Boolean(tpl.has_sample && isSafeURL(tpl.sample_url));
+              const rec = recommendationMap.get(tpl.id);
 
               return (
                 <div
@@ -335,6 +484,14 @@ export function TemplatePicker({
                         <span className="truncate text-xs font-bold text-white">
                           {tpl.name || tpl.id}
                         </span>
+                        {rec && (
+                          <span
+                            className="pill ok shrink-0 !px-1.5 !py-0 !text-[10px]"
+                            data-testid={`template-rec-badge-${tpl.id}`}
+                          >
+                            推荐 #{rec.rank}
+                          </span>
+                        )}
                         {tpl.is_default && (
                           <span className="pill info shrink-0 !px-1.5 !py-0 !text-[10px]">默认</span>
                         )}
@@ -514,6 +671,12 @@ export function TemplatePicker({
                   <h3 className="m-0 text-base font-extrabold text-white">
                     {activeTemplate.name || activeTemplate.id}
                   </h3>
+                  {activeRecommendation && (
+                    <span className="pill ok" data-testid="template-active-rec-reason">
+                      本局推荐 #{activeRecommendation.rank}
+                      {activeRecommendationText ? ` · ${activeRecommendationText}` : ''}
+                    </span>
+                  )}
                   {activeTemplate.is_default && <span className="pill info">默认推荐</span>}
                   {activeTemplate.id === selectedId && <span className="pill ok">当前已选</span>}
                 </div>

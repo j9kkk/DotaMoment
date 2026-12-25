@@ -255,8 +255,12 @@ export interface BindReferralResponse {
 
 export interface Template {
   id: string;
+  template_hash?: string;
   name: string;
   description: string;
+  tier?: 'free' | 'pro' | string;
+  status?: 'ga' | 'beta' | 'experimental' | 'hidden' | string;
+  tags?: string[];
   aspect: '16:9' | '9:16' | string;
   width: number;
   height: number;
@@ -269,6 +273,7 @@ export interface Template {
   sample_url?: string;
   poster_url?: string;
   editing_mode?: string;
+  editing_preset?: string;
   is_montage?: boolean;
   callout_enabled?: boolean;
 }
@@ -276,6 +281,38 @@ export interface Template {
 export interface TemplatesResponse {
   default_template_id: string;
   templates: Template[];
+}
+
+export interface BgmCatalogItem {
+  id: string;
+  name: string;
+  genre?: string;
+  mood?: string;
+  bpm?: number;
+  duration_sec?: number;
+  file?: string;
+  beats_file?: string;
+  license?: string;
+  author?: string;
+  source?: string;
+  preview_url?: string;
+}
+
+export interface BgmCatalogResponse {
+  items: BgmCatalogItem[];
+}
+
+export interface TemplateRecommendation {
+  template_id: string;
+  score: number;
+  reasons?: string[];
+}
+
+export interface RoleProfile {
+  early: 'core' | 'support' | 'flex' | string;
+  late: 'core' | 'support' | 'flex' | string;
+  arc: 'steady_core' | 'steady_support' | 'support_to_core' | 'core_to_support' | 'flex' | string;
+  confidence: number;
 }
 
 export interface RecentMatch {
@@ -366,19 +403,32 @@ export interface Clip {
   camera?: CameraPlan;
 }
 
+export interface HighlightsKDA {
+  kills: number;
+  deaths: number;
+  assists: number;
+}
+
 export interface Highlights {
+  schema_version?: number;
+  analyzer_version?: string;
   match_id: number;
   steam32_id: number;
   player_slot: number;
+  hero_id?: number;
+  hero_slug?: string;
   hero_name: string;
   hero_cn?: string;
+  kda?: HighlightsKDA | null;
   kills?: number;
   deaths?: number;
   assists?: number;
   win?: boolean;
+  duration_sec?: number;
   match_duration_sec?: number;
   tick_rate: number;
-  replay_url: string;
+  replay_url?: string;
+  role_profile?: RoleProfile;
   clips: Clip[];
 }
 
@@ -905,6 +955,11 @@ export interface PreviewResponse {
   match_duration_sec: number;
   has_master_tape: boolean;
   cached: boolean;
+  source?: string;
+  analysis_id?: string;
+  analyzer_version?: string;
+  role_profile?: RoleProfile;
+  recommended_templates?: TemplateRecommendation[];
   clips: PreviewClip[];
 }
 

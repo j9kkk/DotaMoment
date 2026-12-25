@@ -34,15 +34,6 @@ export const AUDIT_ACTION_LABELS: Record<string, string> = {
   admin_promo_update: '更新活动码',
 };
 
-export const BUILTIN_TEMPLATE_NAMES: Record<string, string> = {
-  'esports-clean-16x9': '电竞简洁风 (16:9)',
-  'cinema-combat-16x9': '电影级战斗混剪 (16:9)',
-  'douyin-headline-9x16': '抖音爆款大字报 (9:16)',
-  'combat-rush-9x16': '极速高能战斗剪辑 (9:16)',
-  'phonk-montage-9x16': 'Phonk 暗黑踩点 (9:16)',
-  'vertical-hype-9x16': '竖屏高燃风 (9:16)',
-};
-
 export const SOURCE_LABELS: Record<string, string> = {
   web: 'Web 网页端',
   miniprogram: '微信小程序',

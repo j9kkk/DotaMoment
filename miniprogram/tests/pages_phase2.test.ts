@@ -3,6 +3,7 @@ import type { DotaMomentGlobalData } from '../miniprogram/app';
 import type { AuthMeResponse, Job, RecentMatch, Template, User } from '../miniprogram/types/api';
 import { resetAuthManagerState } from '../miniprogram/services/auth';
 import { STORAGE_KEYS } from '../miniprogram/services/config';
+import { seedRuntimeMetadataForModule } from './setup';
 import {
   setDefaultAdapter,
   type WxAdapter,
@@ -173,6 +174,8 @@ async function loadPageInstance(modulePath: string): Promise<TestPageInstance> {
     capturedDef = def;
   };
   vi.resetModules();
+  const catalogMod = await import('../miniprogram/services/catalog');
+  seedRuntimeMetadataForModule(catalogMod);
   await import(modulePath);
   if (!capturedDef) {
     throw new Error(`Page() was not called by ${modulePath}`);
@@ -704,7 +707,7 @@ describe('Phase 2 MiniProgram upgrades', () => {
                   job_id: 'j_expired_1',
                   match_id: 6002,
                   steam32_id: 139876032,
-                  template_id: 'douyin-headline-9x16',
+                  template_id: 'combat-rush-9x16',
                   priority: 1,
                   queue_position: 0,
                   status: 'done',
@@ -755,7 +758,7 @@ describe('Phase 2 MiniProgram upgrades', () => {
       const mapped = jobsPage.data.jobs as Array<Record<string, unknown>>;
       expect(mapped[1].isMediaExpired).toBe(true);
       expect(mapped[1].posterFullUrl).toBe('');
-      expect(mapped[1].templateName).toBe('抖音标题风 (9:16)');
+      expect(mapped[1].templateName).toBe('极速高能战斗剪辑 (9:16)');
 
       // Guest subscribe -> modal + redirect to billing, never calls requestSubscribeMessage
       showModalSpy.mockResolvedValueOnce({ confirm: true, cancel: false });

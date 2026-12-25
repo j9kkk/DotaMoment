@@ -17,6 +17,7 @@ import (
 	"github.com/j9kkk/dotamoment/internal/analyzer"
 	"github.com/j9kkk/dotamoment/internal/billing"
 	"github.com/j9kkk/dotamoment/internal/replay"
+	"github.com/j9kkk/dotamoment/internal/templatespec"
 )
 
 const (
@@ -78,10 +79,12 @@ type PreviewResponse struct {
 	MatchDurationSec float64       `json:"match_duration_sec"`
 	HasMasterTape    bool          `json:"has_master_tape"`
 	Cached           bool          `json:"cached"`
-	Source           string        `json:"source,omitempty"`
-	AnalysisID       string        `json:"analysis_id,omitempty"`
-	AnalyzerVersion  string        `json:"analyzer_version,omitempty"`
-	Clips            []PreviewClip `json:"clips"`
+	Source               string                        `json:"source,omitempty"`
+	AnalysisID           string                        `json:"analysis_id,omitempty"`
+	AnalyzerVersion      string                        `json:"analyzer_version,omitempty"`
+	RoleProfile          *analyzer.RoleProfile         `json:"role_profile,omitempty"`
+	RecommendedTemplates []templatespec.Recommendation `json:"recommended_templates,omitempty"`
+	Clips                []PreviewClip                 `json:"clips"`
 }
 
 // PreviewStatusResponse 是 GET /api/matches/{match_id}/preview/status 的实时解析进度响应。
@@ -411,7 +414,11 @@ func (s *Server) runPreviewAnalyze(matchID, steam32ID int64, call *previewCall) 
 
 func (s *Server) buildPreviewResponse(matchID, steam32ID int64, h *analyzer.Highlights, cached bool) PreviewResponse {
 	clips := make([]PreviewClip, 0, len(h.Clips))
+	sceneCounts := make(map[string]int, len(h.Clips))
 	for _, c := range h.Clips {
+		if t := strings.TrimSpace(c.Type); t != "" {
+			sceneCounts[t]++
+		}
 		labelCN := previewClipLabelCN(c)
 		cam := analyzer.NormalizeCameraPlan(c.Camera)
 		summary := c.Summary
@@ -434,21 +441,31 @@ func (s *Server) buildPreviewResponse(matchID, steam32ID int64, h *analyzer.High
 			Camera:    cam,
 		})
 	}
+	var recommended []templatespec.Recommendation
+	if snap, err := s.templateSnapshot(); err == nil && snap != nil {
+		roleArc := ""
+		if h.RoleProfile != nil {
+			roleArc = string(h.RoleProfile.Arc)
+		}
+		recommended = templatespec.RecommendTemplates(snap.ListVisible(), sceneCounts, roleArc)
+	}
 	return PreviewResponse{
-		MatchID:          matchID,
-		Steam32ID:        steam32ID,
-		HeroName:         h.HeroName,
-		HeroCN:           h.HeroCN,
-		Kills:            h.Kills,
-		Deaths:           h.Deaths,
-		Assists:          h.Assists,
-		Win:              h.Win != nil && *h.Win,
-		MatchDurationSec: h.MatchDurationSec,
-		HasMasterTape:    s.HasMasterTape(matchID, steam32ID),
-		Cached:           cached,
-		Source:           AnalysisSourcePreview,
-		AnalyzerVersion:  h.AnalyzerVersion,
-		Clips:            clips,
+		MatchID:              matchID,
+		Steam32ID:            steam32ID,
+		HeroName:             h.HeroName,
+		HeroCN:               h.HeroCN,
+		Kills:                h.Kills,
+		Deaths:               h.Deaths,
+		Assists:              h.Assists,
+		Win:                  h.Win != nil && *h.Win,
+		MatchDurationSec:     h.MatchDurationSec,
+		HasMasterTape:        s.HasMasterTape(matchID, steam32ID),
+		Cached:               cached,
+		Source:               AnalysisSourcePreview,
+		AnalyzerVersion:      h.AnalyzerVersion,
+		RoleProfile:          h.RoleProfile,
+		RecommendedTemplates: recommended,
+		Clips:                clips,
 	}
 }
 

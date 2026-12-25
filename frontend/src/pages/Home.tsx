@@ -7,9 +7,11 @@ import { listShowcase } from '../api/showcase';
 import { HeroPortrait } from '../components/HeroPortrait';
 import { KdaText } from '../components/KdaText';
 import { useAuth } from '../context/AuthContext';
+import { useCatalog } from '../services/catalog';
 import type { ShowcaseItem, Template } from '../types/api';
 import { cn } from '../utils/cn';
 import { STORAGE_STEAM_KEY, isSafeURL, safeLocalStorageGet } from '../utils/format';
+import { heroCnByName, resolveHeroSlug } from '../utils/heroes';
 
 interface HeroScene {
   id: string;
@@ -20,36 +22,6 @@ interface HeroScene {
   posterUrl: string;
   sampleUrl: string;
 }
-
-const DEFAULT_HERO_SCENES: HeroScene[] = [
-  {
-    id: 'cinema-combat-16x9',
-    num: '01',
-    label: '电影级战斗混剪',
-    artWord: 'ONE CLICK',
-    ambientTag: 'LIVE 60FPS · 电影级战斗混剪实录背景',
-    posterUrl: '/api/templates/cinema-combat-16x9/poster',
-    sampleUrl: '/api/templates/cinema-combat-16x9/sample',
-  },
-  {
-    id: 'combat-rush-9x16',
-    num: '02',
-    label: '极速高能剪辑',
-    artWord: 'RAMPAGE',
-    ambientTag: 'LIVE 60FPS · 极速高能战斗实录',
-    posterUrl: '/api/templates/combat-rush-9x16/poster',
-    sampleUrl: '/api/templates/combat-rush-9x16/sample',
-  },
-  {
-    id: 'phonk-montage-9x16',
-    num: '03',
-    label: 'Phonk 暗黑踩点',
-    artWord: '60 FPS',
-    ambientTag: 'LIVE 60FPS · Phonk 暗黑节奏踩点实录',
-    posterUrl: '/api/templates/phonk-montage-9x16/poster',
-    sampleUrl: '/api/templates/phonk-montage-9x16/sample',
-  },
-];
 
 interface DemoMatch {
   id: string;
@@ -62,46 +34,9 @@ interface DemoMatch {
   img9: string;
   cap16: string;
   cap9: string;
+  isReal: boolean;
+  cloneHref: string;
 }
-
-const DEMO_MATCHES: DemoMatch[] = [
-  {
-    id: 'sf',
-    heroSlug: 'nevermore',
-    heroCn: '影魔',
-    kda: '19/3/11',
-    sub: '五杀暴走 · 肉山抢盾 · 命中母带 3 折',
-    templateId: 'cinema-combat-16x9',
-    img16: '/api/templates/cinema-combat-16x9/poster',
-    img9: '/api/templates/combat-rush-9x16/poster',
-    cap16: '影魔 · 19/3/11 · 电影级战斗混剪',
-    cap9: '极速高能竖屏 · 9:16 同步生成',
-  },
-  {
-    id: 'pa',
-    heroSlug: 'phantom_assassin',
-    heroCn: '幻影刺客',
-    kda: '22/4/8',
-    sub: '四杀狂飙 · 超越神杀 · 38 分钟翻盘局',
-    templateId: 'phonk-montage-9x16',
-    img16: '/api/templates/cinema-combat-16x9/poster',
-    img9: '/api/templates/phonk-montage-9x16/poster',
-    cap16: '幻影刺客 · 22/4/8 · 四杀瞬秒高光',
-    cap9: 'Phonk 暗黑踩点 · 9:16 同步生成',
-  },
-  {
-    id: 'invoker',
-    heroSlug: 'invoker',
-    heroCn: '祈求者',
-    kda: '16/2/19',
-    sub: '高能团战 · 买活反杀 · 1080p60 原画',
-    templateId: 'vertical-hype-9x16',
-    img16: '/api/templates/cinema-combat-16x9/poster',
-    img9: '/api/templates/vertical-hype-9x16/poster',
-    cap16: '祈求者 · 16/2/19 · 高燃连招团战',
-    cap9: '竖屏高燃风 · 9:16 同步生成',
-  },
-];
 
 interface FilmSliceMeta {
   id: string;
@@ -113,45 +48,14 @@ interface FilmSliceMeta {
   objectPos?: string;
 }
 
-const CURATED_SLICES: FilmSliceMeta[] = [
-  {
-    id: 'cinema-combat-16x9',
-    aspectTag: '16:9 · CINEMA',
-    name: '电影级战斗混剪',
-    desc: '2.35:1 宽银幕 + 变速推镜 + 史诗 BGM 踩点，B站横屏首选',
-    posterUrl: '/api/templates/cinema-combat-16x9/poster',
-    sampleUrl: '/api/templates/cinema-combat-16x9/sample',
-  },
-  {
-    id: 'combat-rush-9x16',
-    aspectTag: '9:16 · FAST CUT',
-    name: '极速高能战斗剪辑',
-    desc: '开场高潮快剪 Hook + 自动裁赶路 + EDM 节奏冲击',
-    posterUrl: '/api/templates/combat-rush-9x16/poster',
-    sampleUrl: '/api/templates/combat-rush-9x16/sample',
-    objectPos: 'center 18%',
-  },
-  {
-    id: 'phonk-montage-9x16',
-    aspectTag: '9:16 · BEAT SYNC',
-    name: 'Phonk 暗黑踩点',
-    desc: '暗黑高饱和青红调色 + 闪白/RGB撕裂/微距震动三件套',
-    posterUrl: '/api/templates/phonk-montage-9x16/poster',
-    sampleUrl: '/api/templates/phonk-montage-9x16/sample',
-    objectPos: 'center 22%',
-  },
-  {
-    id: 'vertical-hype-9x16',
-    aspectTag: '9:16 · HYPE',
-    name: '竖屏高燃风',
-    desc: '居中清晰前景带 + 高斯模糊背景填充，微信开黑群转发首选',
-    posterUrl: '/api/templates/vertical-hype-9x16/poster',
-    sampleUrl: '/api/templates/vertical-hype-9x16/sample',
-    objectPos: 'center 35%',
-  },
-];
+const HERO_ART_WORDS = ['ONE CLICK', 'RAMPAGE', '60 FPS'];
+
+function cleanTemplateTitle(tpl: Template): string {
+  return String(tpl.name || tpl.id).replace(/\s*\((16:9|9:16)\)\s*$/, '');
+}
 
 export function Home() {
+  const catalog = useCatalog();
   const navigate = useNavigate();
   const { auth, referralBanner, clearReferralBanner } = useAuth();
 
@@ -160,7 +64,7 @@ export function Home() {
   const [videoMuted, setVideoMuted] = useState(true);
   const [videoFailedMap, setVideoFailedMap] = useState<Record<string, boolean>>({});
   const [activeMatchIdx, setActiveMatchIdx] = useState(0);
-  const [expandedSliceId, setExpandedSliceId] = useState<string>('cinema-combat-16x9');
+  const [expandedSliceId, setExpandedSliceId] = useState<string>('');
   const [hoveredSliceId, setHoveredSliceId] = useState<string>('');
   const [templates, setTemplates] = useState<Template[]>([]);
   const [featuredShowcase, setFeaturedShowcase] = useState<ShowcaseItem[]>([]);
@@ -187,10 +91,13 @@ export function Home() {
       .then((res) => {
         if (!cancelled && Array.isArray(res.templates)) {
           setTemplates(res.templates);
+          if (res.templates.length > 0) {
+            setExpandedSliceId((prev) => prev || res.default_template_id || res.templates[0].id);
+          }
         }
       })
       .catch(() => {
-        // 使用预设样片回退
+        // 无后端数据时保持空列表安全降级
       });
     listShowcase({ sort: 'featured', limit: 3 })
       .then((res) => {
@@ -229,80 +136,121 @@ export function Home() {
     };
   }, []);
 
-  const heroScenes = useMemo(() => {
-    const map = new Map(templates.map((t) => [t.id, t]));
-    return DEFAULT_HERO_SCENES.map((s) => {
-      const live = map.get(s.id);
-      return {
-        ...s,
-        posterUrl: live?.poster_url || s.posterUrl,
-        sampleUrl: live?.sample_url || s.sampleUrl,
-      };
-    });
-  }, [templates]);
-
-  const filmSlices = useMemo(() => {
-    const map = new Map(templates.map((t) => [t.id, t]));
-    return CURATED_SLICES.map((s) => {
-      const live = map.get(s.id);
-      return {
-        ...s,
-        name: live?.name ? live.name.replace(/\s*\((16:9|9:16)\)\s*$/, '') : s.name,
-        posterUrl: live?.poster_url || s.posterUrl,
-        sampleUrl: live?.sample_url || s.sampleUrl,
-      };
-    });
-  }, [templates]);
-
-  const showcaseMatches = useMemo(() => {
-    if (featuredShowcase.length === 0) {
-      return DEMO_MATCHES.map((m) => ({ ...m, isReal: false, cloneHref: `/studio?template=${encodeURIComponent(m.templateId)}` }));
+  const heroScenes = useMemo<HeroScene[]>(() => {
+    const picked = templates.slice(0, 3);
+    if (picked.length === 0) {
+      return [
+        {
+          id: 'default-stage',
+          num: '01',
+          label: 'AI 自动高光剪辑',
+          artWord: HERO_ART_WORDS[0],
+          ambientTag: 'LIVE 60FPS · DOTA 2 自动高光实录引擎',
+          posterUrl: '',
+          sampleUrl: '',
+        },
+      ];
     }
-    return featuredShowcase.map((item, idx) => {
-      const fallback = DEMO_MATCHES[idx % DEMO_MATCHES.length];
-      const heroSlug = (item.hero_name || '').replace(/^npc_dota_hero_/, '') || fallback.heroSlug;
-      const heroCn = item.hero_cn || fallback.heroCn;
-      const hasKda =
-        typeof item.kills === 'number' ||
-        typeof item.deaths === 'number' ||
-        typeof item.assists === 'number';
-      const kda = hasKda ? `${item.kills ?? 0}/${item.deaths ?? 0}/${item.assists ?? 0}` : fallback.kda;
-      const mediaImg =
-        (isSafeURL(item.cover_url) && item.cover_url) ||
-        (isSafeURL(item.poster_url) && item.poster_url) ||
-        fallback.img16;
-      const sp = new URLSearchParams();
-      if (item.template_id) sp.set('template', item.template_id);
-      if (item.render_options?.bgm) sp.set('bgm', item.render_options.bgm);
-      if (typeof item.render_options?.show_callout === 'boolean') {
-        sp.set('callout', item.render_options.show_callout ? '1' : '0');
-      }
-      sp.set('src', 'showcase');
+    return picked.map((tpl, idx) => {
+      const title = cleanTemplateTitle(tpl);
       return {
-        id: item.job_id,
-        heroSlug,
-        heroCn,
-        kda,
-        sub: [
-          item.top_label_cn || '精选高光',
-          item.author_nickname ? `by ${item.author_nickname}` : '',
-          `赞 ${item.like_count ?? 0} · 浏览 ${item.view_count ?? 0}`,
-        ]
-          .filter(Boolean)
-          .join(' · '),
-        templateId: item.template_id || fallback.templateId,
-        img16: mediaImg,
-        img9: mediaImg,
-        cap16: `${heroCn} · ${kda} · ${item.template_name || item.template_id}`,
-        cap9: item.top_label_cn ? `${item.top_label_cn} · 广场精选` : fallback.cap9,
-        isReal: true,
-        cloneHref: `/studio?${sp.toString()}`,
+        id: tpl.id,
+        num: String(idx + 1).padStart(2, '0'),
+        label: title,
+        artWord: HERO_ART_WORDS[idx % HERO_ART_WORDS.length],
+        ambientTag: `LIVE ${tpl.fps || 60}FPS · ${title}实录背景`,
+        posterUrl: tpl.poster_url || `/api/templates/${encodeURIComponent(tpl.id)}/poster`,
+        sampleUrl: tpl.sample_url || (tpl.has_sample ? `/api/templates/${encodeURIComponent(tpl.id)}/sample` : ''),
       };
     });
-  }, [featuredShowcase]);
+  }, [templates]);
+
+  const filmSlices = useMemo<FilmSliceMeta[]>(() => {
+    return templates.slice(0, 6).map((tpl) => {
+      const tagStr = (tpl.tags && tpl.tags[0] ? tpl.tags[0] : tpl.is_montage ? 'MONTAGE' : 'HIGHLIGHT').toUpperCase();
+      return {
+        id: tpl.id,
+        aspectTag: `${tpl.aspect} · ${tagStr}`,
+        name: cleanTemplateTitle(tpl),
+        desc: tpl.description || `${tpl.width}×${tpl.height} @ ${tpl.fps}fps 专业视频包装模板`,
+        posterUrl: tpl.poster_url || `/api/templates/${encodeURIComponent(tpl.id)}/poster`,
+        sampleUrl: tpl.sample_url || (tpl.has_sample ? `/api/templates/${encodeURIComponent(tpl.id)}/sample` : undefined),
+        objectPos: tpl.aspect === '9:16' ? 'center 22%' : undefined,
+      };
+    });
+  }, [templates]);
+
+  const showcaseMatches = useMemo<DemoMatch[]>(() => {
+    const landscapeTpl = templates.find((t) => t.aspect === '16:9') || templates[0];
+    const portraitTpl = templates.find((t) => t.aspect === '9:16') || templates[1] || templates[0];
+    const defaultImg16 = landscapeTpl?.poster_url || (landscapeTpl ? `/api/templates/${encodeURIComponent(landscapeTpl.id)}/poster` : '');
+    const defaultImg9 = portraitTpl?.poster_url || (portraitTpl ? `/api/templates/${encodeURIComponent(portraitTpl.id)}/poster` : '');
+
+    if (featuredShowcase.length > 0) {
+      return featuredShowcase.map((item) => {
+        const slug = resolveHeroSlug({ heroName: item.hero_name, heroCn: item.hero_cn });
+        const heroCn = item.hero_cn || heroCnByName(item.hero_name) || 'Dota 2 英雄';
+        const hasKda =
+          typeof item.kills === 'number' ||
+          typeof item.deaths === 'number' ||
+          typeof item.assists === 'number';
+        const kda = hasKda ? `${item.kills ?? 0}/${item.deaths ?? 0}/${item.assists ?? 0}` : '';
+        const mediaImg =
+          (isSafeURL(item.cover_url) && item.cover_url) ||
+          (isSafeURL(item.poster_url) && item.poster_url) ||
+          defaultImg16;
+        const sp = new URLSearchParams();
+        if (item.template_id) sp.set('template', item.template_id);
+        if (item.render_options?.bgm) sp.set('bgm', item.render_options.bgm);
+        if (typeof item.render_options?.show_callout === 'boolean') {
+          sp.set('callout', item.render_options.show_callout ? '1' : '0');
+        }
+        sp.set('src', 'showcase');
+        return {
+          id: item.job_id,
+          heroSlug: slug,
+          heroCn,
+          kda,
+          sub: [
+            item.top_label_cn || '精选高光',
+            item.author_nickname ? `by ${item.author_nickname}` : '',
+            `赞 ${item.like_count ?? 0} · 浏览 ${item.view_count ?? 0}`,
+          ]
+            .filter(Boolean)
+            .join(' · '),
+          templateId: item.template_id || landscapeTpl?.id || '',
+          img16: mediaImg,
+          img9: mediaImg || defaultImg9,
+          cap16: `${heroCn}${kda ? ` · ${kda}` : ''} · ${item.template_name || item.template_id}`,
+          cap9: item.top_label_cn ? `${item.top_label_cn} · 广场精选` : '9:16 同步生成',
+          isReal: true,
+          cloneHref: `/studio?${sp.toString()}`,
+        };
+      });
+    }
+
+    return templates.slice(0, 3).map((tpl) => {
+      const title = cleanTemplateTitle(tpl);
+      const poster = tpl.poster_url || `/api/templates/${encodeURIComponent(tpl.id)}/poster`;
+      return {
+        id: tpl.id,
+        heroSlug: '',
+        heroCn: title,
+        kda: `${tpl.width}×${tpl.height}`,
+        sub: tpl.description || `${tpl.aspect} · ${tpl.fps}fps 专业高光模板`,
+        templateId: tpl.id,
+        img16: tpl.aspect === '16:9' ? poster : defaultImg16 || poster,
+        img9: tpl.aspect === '9:16' ? poster : defaultImg9 || poster,
+        cap16: `${title} · ${tpl.aspect} · ${tpl.fps}fps`,
+        cap9: `${portraitTpl ? cleanTemplateTitle(portraitTpl) : title} · 9:16 同步生成`,
+        isReal: false,
+        cloneHref: `/studio?template=${encodeURIComponent(tpl.id)}`,
+      };
+    });
+  }, [featuredShowcase, templates, catalog]);
 
   const activeScene = heroScenes[sceneIdx] || heroScenes[0];
-  const activeMatch = showcaseMatches[activeMatchIdx] || showcaseMatches[0];
+  const activeMatch = showcaseMatches[activeMatchIdx] || showcaseMatches[0] || null;
 
   const handleHeroSubmit = (ev: React.FormEvent) => {
     ev.preventDefault();
@@ -373,11 +321,11 @@ export function Home() {
           className="pointer-events-none absolute -inset-6 z-0 will-change-transform"
           style={{ transform: `translate3d(0, ${bgScrollOffset}px, 0)` }}
         >
-          {!videoFailedMap[activeScene.id] ? (
+          {activeScene.sampleUrl && !videoFailedMap[activeScene.id] ? (
             <video
               key={activeScene.sampleUrl}
               src={activeScene.sampleUrl}
-              poster={activeScene.posterUrl}
+              poster={activeScene.posterUrl || undefined}
               autoPlay
               muted={videoMuted}
               loop
@@ -388,12 +336,14 @@ export function Home() {
               }
               className="h-full w-full object-cover brightness-[0.62] contrast-[1.08] saturate-[1.15] dm-ken-burns"
             />
-          ) : (
+          ) : activeScene.posterUrl ? (
             <img
               src={activeScene.posterUrl}
               alt={activeScene.label}
               className="h-full w-full object-cover brightness-[0.62] contrast-[1.08] saturate-[1.15] dm-ken-burns"
             />
+          ) : (
+            <div className="h-full w-full bg-gradient-to-br from-[#141926] via-[#090b10] to-[#050608]" />
           )}
         </div>
 
@@ -616,6 +566,7 @@ export function Home() {
           </div>
 
           {/* 右：无边框悬浮双屏 3D 视差舞台 */}
+          {activeMatch && (
           <div className="relative h-[260px] sm:h-[340px] [perspective:1000px]">
             <div
               className="pointer-events-none absolute inset-6 rounded-full blur-3xl"
@@ -632,11 +583,15 @@ export function Home() {
                 transform: `rotateY(${parallax.nx * 6}deg) rotateX(${parallax.ny * -5}deg) translate3d(${parallax.nx * -10}px, ${parallax.ny * -6}px, 0)`,
               }}
             >
-              <img
-                src={activeMatch.img16}
-                alt={activeMatch.cap16}
-                className="h-full w-full object-cover"
-              />
+              {activeMatch.img16 ? (
+                <img
+                  src={activeMatch.img16}
+                  alt={activeMatch.cap16}
+                  className="h-full w-full object-cover"
+                />
+              ) : (
+                <div className="h-full w-full bg-gradient-to-br from-[#161c2c] to-[#08090e]" />
+              )}
               <div className="absolute inset-0 bg-gradient-to-t from-[#050608]/90 via-transparent to-transparent" />
               <div className="absolute bottom-3 left-4 right-4">
                 <div className="text-[10px] font-extrabold uppercase tracking-[0.12em] text-[#f0b849]">
@@ -653,16 +608,21 @@ export function Home() {
                 transform: `rotateY(${parallax.nx * 9}deg) rotateX(${parallax.ny * -6}deg) translate3d(${parallax.nx * 14}px, ${parallax.ny * -10}px, 28px)`,
               }}
             >
-              <img
-                src={activeMatch.img9}
-                alt={activeMatch.cap9}
-                className="h-full w-full object-cover object-top"
-              />
+              {activeMatch.img9 ? (
+                <img
+                  src={activeMatch.img9}
+                  alt={activeMatch.cap9}
+                  className="h-full w-full object-cover object-top"
+                />
+              ) : (
+                <div className="h-full w-full bg-gradient-to-br from-[#1b1428] to-[#08090e]" />
+              )}
               <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-[#050608]/95 via-[#050608]/60 to-transparent px-3 pb-2.5 pt-8 text-[11px] font-extrabold text-[#f0b849]">
                 {activeMatch.cap9}
               </div>
             </div>
           </div>
+          )}
         </div>
       </section>
 
@@ -674,7 +634,7 @@ export function Home() {
               SIGNATURE TEMPLATES
             </div>
             <h2 className="m-0 text-[clamp(26px,3.6vw,38px)] font-black tracking-[-0.03em] text-white">
-              同一条母带，4 大精选大片风格秒切
+              同一条母带，{filmSlices.length > 0 ? `${filmSlices.length} 大精选大片风格秒切` : '多款精选大片风格秒切'}
             </h2>
           </div>
           <span className="text-xs text-white/45">

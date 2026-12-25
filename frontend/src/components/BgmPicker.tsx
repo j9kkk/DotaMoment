@@ -1,5 +1,6 @@
 import { Music, Square, Volume2, VolumeX } from 'lucide-react';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { useBgmCatalog } from '../services/templates';
 import { cn } from '../utils/cn';
 
 export interface BgmOption {
@@ -7,23 +8,9 @@ export interface BgmOption {
   label: string;
   desc: string;
   track?: string;
+  url?: string;
+  bpm?: number;
 }
-
-export const BGM_OPTIONS: BgmOption[] = [
-  { value: '', label: '跟随模板', desc: '使用所选模板内置节奏' },
-  { value: 'epic', label: '史诗电竞', desc: '宏大交响电音，适合团战翻盘', track: 'epic' },
-  { value: 'edm', label: '电音高燃', desc: '强鼓点电子节拍，适合快剪连杀', track: 'edm' },
-  { value: 'hype', label: '节奏卡点', desc: '重低音强踩点，适合高能混剪', track: 'hype' },
-  { value: 'none', label: '纯游戏原声', desc: '保留原汁原味击杀播报与技能音效' },
-];
-
-// 与 templates/*/template.yaml 中 audio.bgm_file 保持一致，供“跟随模板”时直接试听
-const TEMPLATE_DEFAULT_BGM: Record<string, string> = {
-  'cinema-combat-16x9': 'epic',
-  'combat-rush-9x16': 'edm',
-  'phonk-montage-9x16': '',
-  'vertical-hype-9x16': '',
-};
 
 interface BgmPickerProps {
   value: string;
@@ -32,11 +19,35 @@ interface BgmPickerProps {
   onChange: (next: string) => void;
 }
 
-export function BgmPicker({ value, selectedTemplateId, defaultBgm, onChange }: BgmPickerProps) {
+export function BgmPicker({ value, defaultBgm, onChange }: BgmPickerProps) {
+  const catalogItems = useBgmCatalog();
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const [playingRowKey, setPlayingRowKey] = useState<string>('');
   const [progressPct, setProgressPct] = useState<number>(0);
   const [audioErr, setAudioErr] = useState<string>('');
+
+  const options = useMemo<BgmOption[]>(() => {
+    const dynamicTracks: BgmOption[] = catalogItems.map((item) => {
+      const descParts = [
+        item.genre?.trim(),
+        item.mood?.trim(),
+        item.bpm ? `${Math.round(item.bpm)} BPM` : '',
+      ].filter(Boolean);
+      return {
+        value: item.id,
+        label: item.name || item.id,
+        desc: descParts.length > 0 ? descParts.join(' · ') : '精选免版税电竞配乐',
+        track: item.id,
+        url: item.preview_url || `/api/assets/bgm/${encodeURIComponent(item.id)}`,
+        bpm: item.bpm,
+      };
+    });
+    return [
+      { value: '', label: '跟随模板', desc: '使用所选模板内置节奏' },
+      ...dynamicTracks,
+      { value: 'none', label: '纯游戏原声', desc: '保留原汁原味击杀播报与技能音效' },
+    ];
+  }, [catalogItems]);
 
   const stopAudio = () => {
     const a = audioRef.current;
@@ -66,7 +77,7 @@ export function BgmPicker({ value, selectedTemplateId, defaultBgm, onChange }: B
     };
   }, []);
 
-  const togglePreview = (rowKey: string, trackKey: string) => {
+  const togglePreview = (rowKey: string, trackKey: string, explicitUrl?: string) => {
     if (!trackKey) return;
     setAudioErr('');
 
@@ -77,7 +88,7 @@ export function BgmPicker({ value, selectedTemplateId, defaultBgm, onChange }: B
 
     stopAudio();
     window.dispatchEvent(new CustomEvent('dm:media-play', { detail: { source: 'bgm' } }));
-    const url = `/api/assets/bgm/${encodeURIComponent(trackKey)}.mp3`;
+    const url = explicitUrl || `/api/assets/bgm/${encodeURIComponent(trackKey)}`;
     try {
       const audio = new Audio(url);
       audioRef.current = audio;
@@ -114,13 +125,12 @@ export function BgmPicker({ value, selectedTemplateId, defaultBgm, onChange }: B
   };
 
   const templateTrack =
-    typeof defaultBgm === 'string'
-      ? defaultBgm === 'none'
-        ? ''
-        : defaultBgm
-      : selectedTemplateId
-        ? TEMPLATE_DEFAULT_BGM[selectedTemplateId] || ''
-        : '';
+    typeof defaultBgm === 'string' && defaultBgm.trim() && defaultBgm.trim() !== 'none'
+      ? defaultBgm.trim()
+      : '';
+  const templateTrackItem = templateTrack
+    ? catalogItems.find((item) => item.id === templateTrack)
+    : undefined;
 
   return (
     <div data-testid="bgm-picker" className="relative">
@@ -149,7 +159,7 @@ export function BgmPicker({ value, selectedTemplateId, defaultBgm, onChange }: B
         onChange={(e) => onChange(e.target.value)}
         className="sr-only"
       >
-        {BGM_OPTIONS.map((opt) => (
+        {options.map((opt) => (
           <option key={opt.value} value={opt.value}>
             {opt.label}
           </option>
@@ -157,10 +167,11 @@ export function BgmPicker({ value, selectedTemplateId, defaultBgm, onChange }: B
       </select>
 
       <div className="grid grid-cols-1 gap-1.5">
-        {BGM_OPTIONS.map((opt) => {
+        {options.map((opt) => {
           const rowKey = opt.value || '__auto__';
           const isSelected = value === opt.value;
           const previewKey = opt.value === '' ? templateTrack : opt.track || '';
+          const previewUrl = opt.value === '' ? templateTrackItem?.preview_url : opt.url;
           const isPlaying = Boolean(previewKey) && playingRowKey === rowKey;
           const isMute = opt.value === 'none';
 
@@ -200,9 +211,14 @@ export function BgmPicker({ value, selectedTemplateId, defaultBgm, onChange }: B
                     <span>{opt.label}</span>
                     {opt.value === '' && templateTrack && (
                       <span className="text-[10px] font-normal text-white/45">
-                        ({BGM_OPTIONS.find((x) => x.value === templateTrack)?.label || templateTrack})
+                        ({templateTrackItem?.name || templateTrack})
                       </span>
                     )}
+                    {opt.bpm ? (
+                      <span className="text-[10px] font-normal text-white/40 dm-tnum">
+                        {Math.round(opt.bpm)} BPM
+                      </span>
+                    ) : null}
                   </div>
                   <div className="truncate text-[10px] text-white/45">{opt.desc}</div>
                 </div>
@@ -211,7 +227,7 @@ export function BgmPicker({ value, selectedTemplateId, defaultBgm, onChange }: B
               {previewKey ? (
                 <button
                   type="button"
-                  onClick={() => togglePreview(rowKey, previewKey)}
+                  onClick={() => togglePreview(rowKey, previewKey, previewUrl)}
                   aria-label={isPlaying ? `暂停试听 ${opt.label}` : `试听 ${opt.label}`}
                   title={isPlaying ? '暂停试听' : `试听 ${opt.label}`}
                   className={cn(

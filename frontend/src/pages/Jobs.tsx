@@ -8,8 +8,9 @@ import { JobCard } from '../components/JobCard';
 import { PublishKitModal } from '../components/PublishKitModal';
 import { ReRenderModal } from '../components/ReRenderModal';
 import { useAuth } from '../context/AuthContext';
+import { useCatalog } from '../services/catalog';
 import type { Job, PublishJobResponse, Template } from '../types/api';
-import { ACTIVE_JOB_STATUSES, FALLBACK_TEMPLATE, statusText } from '../utils/format';
+import { ACTIVE_JOB_STATUSES, statusText } from '../utils/format';
 
 const TERMINAL_JOB_STATUSES = new Set(['done', 'failed', 'cancelled']);
 
@@ -17,8 +18,9 @@ type StatusFilter = 'all' | 'active' | 'done' | 'failed' | 'cancelled';
 
 export function Jobs() {
   const { auth, refreshAuth } = useAuth();
+  useCatalog();
   const [jobs, setJobs] = useState<Job[]>([]);
-  const [templates, setTemplates] = useState<Template[]>([FALLBACK_TEMPLATE]);
+  const [templates, setTemplates] = useState<Template[]>([]);
   const [premiumTemplateIds, setPremiumTemplateIds] = useState<string[]>([]);
   const [filter, setFilter] = useState<StatusFilter>('all');
   const [loading, setLoading] = useState(true);

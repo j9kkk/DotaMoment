@@ -28,6 +28,7 @@ import { getReferralInfo, resetAuthManagerState } from '../miniprogram/services/
 import { STORAGE_KEYS } from '../miniprogram/services/config';
 import { formatLedgerEntry, planNameText } from '../miniprogram/services/format';
 import { ApiError } from '../miniprogram/services/request';
+import { seedRuntimeMetadataForModule } from './setup';
 import {
   setDefaultAdapter,
   type WxAdapter,
@@ -164,6 +165,8 @@ async function loadPageInstance(modulePath: string): Promise<TestPageInstance> {
     capturedDef = def;
   };
   vi.resetModules();
+  const catalogMod = await import('../miniprogram/services/catalog');
+  seedRuntimeMetadataForModule(catalogMod);
   await import(modulePath);
   if (!capturedDef) {
     throw new Error(`Page() was not called by ${modulePath}`);

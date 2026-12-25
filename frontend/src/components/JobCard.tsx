@@ -29,6 +29,7 @@ import { createPortal } from 'react-dom';
 import { Link, useInRouterContext } from 'react-router-dom';
 import { publishJobToShowcase } from '../api/showcase';
 import { useAuth } from '../context/AuthContext';
+import { useCatalog } from '../services/catalog';
 import type { Job, PublishJobResponse, Template } from '../types/api';
 import { cn } from '../utils/cn';
 import {
@@ -77,6 +78,7 @@ export function JobCard({
   onNotify,
 }: JobCardProps) {
   const { auth } = useAuth();
+  useCatalog();
   const inRouter = useInRouterContext();
   const [confirmingDelete, setConfirmingDelete] = useState(false);
   const [deleting, setDeleting] = useState(false);

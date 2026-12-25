@@ -1,8 +1,10 @@
+import { useEffect } from 'react';
 import { BrowserRouter, Navigate, Route, Routes, useLocation } from 'react-router-dom';
 import { AuthModal } from './components/AuthModal';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { Navbar } from './components/Navbar';
 import { AuthProvider } from './context/AuthContext';
+import { loadCatalog } from './services/catalog';
 import { Admin } from './pages/Admin';
 import { Billing } from './pages/Billing';
 import { Home } from './pages/Home';
@@ -15,6 +17,10 @@ import { Studio } from './pages/Studio';
 function AppShell() {
   const location = useLocation();
   const isSharePage = location.pathname.startsWith('/share/');
+
+  useEffect(() => {
+    void loadCatalog();
+  }, []);
 
   return (
     <>

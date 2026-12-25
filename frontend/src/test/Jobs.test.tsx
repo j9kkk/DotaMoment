@@ -425,7 +425,7 @@ describe('Jobs page', () => {
 
     // 点击“试听 史诗电竞”
     await user.click(screen.getByRole('button', { name: '试听 史诗电竞' }));
-    expect(constructedUrls).toContain('/api/assets/bgm/epic.mp3');
+    expect(constructedUrls).toContain('/api/assets/bgm/epic');
     expect(playSpy).toHaveBeenCalledTimes(1);
 
     // 再次点击停止试听

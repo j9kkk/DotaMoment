@@ -10,8 +10,8 @@ import (
 	"github.com/j9kkk/dotamoment/internal/templatespec"
 )
 
-// DefaultTemplateID 是模板目录不可用时的内置兜底模板，也是过渡期兜底默认值。
-const DefaultTemplateID = "cinema-combat-16x9"
+// DefaultTemplateID 是模板目录不可用时的内置兜底模板 ID（目录正常加载时由 templates/_index.yaml 决定）。
+const DefaultTemplateID = "default-fallback"
 
 var templateIDRe = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}$`)
 

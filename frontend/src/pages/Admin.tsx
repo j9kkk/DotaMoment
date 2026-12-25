@@ -33,7 +33,6 @@ import {
 } from '../components/admin/AdminTablesTabs';
 import { AdminWorkersAndMetrics } from '../components/admin/AdminWorkersAndMetrics';
 import {
-  BUILTIN_TEMPLATE_NAMES,
   PAGE_SIZE,
   type AdminTab,
   type DangerConfirmAction,
@@ -61,9 +60,7 @@ export function Admin() {
   const [overviewLoading, setOverviewLoading] = useState(true);
   const [metricsSummary, setMetricsSummary] = useState<AdminMetricsSummary | null>(null);
   const [backupRunning, setBackupRunning] = useState(false);
-  const [templateNameMap, setTemplateNameMap] = useState<Record<string, string>>(
-    BUILTIN_TEMPLATE_NAMES,
-  );
+  const [templateNameMap, setTemplateNameMap] = useState<Record<string, string>>({});
 
   // 全站任务（按需加载 + 分页）
   const [jobs, setJobs] = useState<AdminJobItem[]>([]);
@@ -145,7 +142,7 @@ export function Admin() {
     listTemplates()
       .then((res) => {
         if (cancelled || !Array.isArray(res.templates)) return;
-        const next: Record<string, string> = { ...BUILTIN_TEMPLATE_NAMES };
+        const next: Record<string, string> = {};
         for (const tpl of res.templates) {
           if (tpl.id && tpl.name) {
             next[tpl.id] = tpl.name;

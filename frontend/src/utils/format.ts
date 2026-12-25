@@ -491,9 +491,12 @@ export function formatKeyEventCN(ev: PreviewKeyEvent): string {
   return verb;
 }
 
-export function cameraReasonCN(reason?: string): string {
+export function cameraReasonCN(reason?: string, mode?: string): string {
   const raw = String(reason || '').trim();
-  if (!raw) return '精彩操作自动切换第一视角';
+  const normMode = String(mode || '').trim().toLowerCase();
+  const isPlayerView = !normMode || normMode === 'player_view';
+  const viewSuffix = isPlayerView ? '自动切换第一视角' : '英雄追踪视角';
+  if (!raw) return isPlayerView ? '精彩操作自动切换第一视角' : '默认英雄追踪视角';
   if (/[\u4e00-\u9fa5]/.test(raw)) return raw;
   const lower = raw.toLowerCase();
   if (
@@ -502,18 +505,18 @@ export function cameraReasonCN(reason?: string): string {
     lower.includes('blink_read') ||
     lower.includes('fog_blind')
   ) {
-    return '超远/预判狙杀自动切换第一视角';
+    return `超远/预判狙杀${viewSuffix}`;
   }
   if (lower.includes('clutch') || lower.includes('low_hp')) {
-    return '残血极限反杀自动切换第一视角';
+    return `残血极限反杀${viewSuffix}`;
   }
   if (lower.includes('solo_outplay') || lower.includes('burst')) {
-    return '高光单杀/爆发自动切换第一视角';
+    return `高光单杀/爆发${viewSuffix}`;
   }
   if (lower.includes('tp_countergank') || lower.includes('teleport')) {
-    return '千里支援落地自动切换追踪视角';
+    return isPlayerView ? '千里支援落地自动切换追踪视角' : '千里支援英雄追踪视角';
   }
-  return '精彩操作自动切换第一视角';
+  return isPlayerView ? '精彩操作自动切换第一视角' : '英雄追踪视角';
 }
 
 export const ACTIVE_JOB_STATUSES = new Set(['analyzing', 'ready_to_render', 'rendering']);

@@ -783,6 +783,11 @@ describe('Phase 4 Creator Suite (React Web)', () => {
     expect(formatKeyEventCN({ sec: 120, type: 'kill', target: 'npc_dota_hero_lion' })).toBe('击杀莱恩');
     expect(formatKeyEventCN({ sec: 125, type: 'low_hp' })).toBe('残血');
     expect(cameraReasonCN('rule:skillshot_long_range')).toBe('超远/预判狙杀自动切换第一视角');
+    expect(cameraReasonCN('rule:skillshot_long_range', 'player_view')).toBe('超远/预判狙杀自动切换第一视角');
+    expect(cameraReasonCN('rule:skillshot_long_range', 'hero_chase')).toBe('超远/预判狙杀英雄追踪视角');
+    expect(cameraReasonCN('rule:skillshot_long_range', 'hero_chase')).not.toContain('第一视角');
+    expect(cameraReasonCN('', 'hero_chase')).toBe('默认英雄追踪视角');
+    expect(cameraReasonCN('rule:tp_countergank', 'hero_chase')).toBe('千里支援英雄追踪视角');
 
     render(
       <HighlightPreviewModal
@@ -911,6 +916,112 @@ describe('Phase 4 Creator Suite (React Web)', () => {
         label: 'SKIRMISH',
         type: 'skirmish',
         tags: ['skirmish', 'underleveled', 'multikill'],
+      },
+    ]);
+  });
+
+  it('hides player_view badge when camera mode is hero_chase with rule:skillshot_long_range and shows badge only for explicit player_view', async () => {
+    const user = userEvent.setup();
+    const onSubmitSelected = vi.fn().mockResolvedValue(undefined);
+
+    render(
+      <HighlightPreviewModal
+        open
+        matchId={9096739299}
+        steam32Id={172287252}
+        loading={false}
+        error=""
+        dualExport={false}
+        submitting={false}
+        onClose={vi.fn()}
+        onRefresh={vi.fn()}
+        onSubmitSelected={onSubmitSelected}
+        preview={{
+          match_id: 9096739299,
+          steam32_id: 172287252,
+          hero_name: 'npc_dota_hero_invoker',
+          hero_cn: '祈求者',
+          kills: 15,
+          deaths: 3,
+          assists: 11,
+          win: true,
+          match_duration_sec: 2200,
+          has_master_tape: false,
+          cached: true,
+          clips: [
+            {
+              id: 'clip-chase',
+              type: 'skillshot_kill',
+              label: 'SKILLSHOT KILL',
+              label_cn: '预判狙杀',
+              start_tick: 1000,
+              end_tick: 1500,
+              start_sec: 300,
+              end_sec: 318,
+              score: 80,
+              summary: '超远天火盲视野击杀莱恩',
+              tags: ['long_range', 'fog_blind'],
+              camera: {
+                mode: 'hero_chase',
+                reason: 'rule:skillshot_long_range',
+              },
+            },
+            {
+              id: 'clip-pv',
+              type: 'skillshot_kill',
+              label: 'SKILLSHOT KILL',
+              label_cn: '预判狙杀',
+              start_tick: 2000,
+              end_tick: 2500,
+              start_sec: 600,
+              end_sec: 618,
+              score: 82,
+              summary: '超远天火盲视野击杀影魔',
+              tags: ['long_range'],
+              camera: {
+                mode: 'player_view',
+                reason: 'rule:skillshot_long_range',
+              },
+            },
+          ],
+        }}
+      />,
+    );
+
+    // hero_chase + rule:skillshot_long_range 不展示“第一视角”徽标
+    const chaseCard = screen.getByTestId('preview-clip-clip-chase');
+    expect(within(chaseCard).queryByTestId('preview-camera-clip-chase')).not.toBeInTheDocument();
+    expect(chaseCard).not.toHaveTextContent('第一视角');
+
+    // 显式 player_view 时正常展示“第一视角”徽标与提示
+    const pvCard = screen.getByTestId('preview-clip-clip-pv');
+    const pvBadge = within(pvCard).getByTestId('preview-camera-clip-pv');
+    expect(pvBadge).toHaveTextContent('第一视角');
+    expect(pvBadge).toHaveAttribute('title', '超远/预判狙杀自动切换第一视角');
+
+    // 提交时原样回传各片段 camera，无硬编码 player_view
+    await user.click(screen.getByRole('button', { name: /按所选片段出片/ }));
+    await waitFor(() => {
+      expect(onSubmitSelected).toHaveBeenCalledTimes(1);
+    });
+    expect(onSubmitSelected).toHaveBeenCalledWith([
+      {
+        start_sec: 300,
+        end_sec: 318,
+        label: 'SKILLSHOT KILL',
+        type: 'skillshot_kill',
+        tags: ['long_range', 'fog_blind'],
+        camera: { mode: 'hero_chase', reason: 'rule:skillshot_long_range' },
+        summary: '超远天火盲视野击杀莱恩',
+      },
+      {
+        start_sec: 600,
+        end_sec: 618,
+        label: 'SKILLSHOT KILL',
+        type: 'skillshot_kill',
+        tags: ['long_range'],
+        camera: { mode: 'player_view', reason: 'rule:skillshot_long_range' },
+        summary: '超远天火盲视野击杀影魔',
       },
     ]);
   });

@@ -343,6 +343,114 @@ TIMELINE_SCHEMA_VERSION = 1
 TIMELINE_NAME = "timeline.json"
 CLIP_FILE_PATTERN = "clip-%02d.mp4"
 
+#: Capture-health observability thresholds (duplicate-frame / effective FPS probe).
+CAPTURE_DUP_WARN_RATIO = 0.10
+CAPTURE_MAX_DUP_RUN_WARN = 3
+CAPTURE_PROBE_TIMEOUT_SEC = 30.0
+
+
+def capture_dup_warn_ratio() -> float:
+    """Return duplicate-frame warning ratio threshold (env ``CAPTURE_DUP_WARN_RATIO``)."""
+    raw = os.environ.get("CAPTURE_DUP_WARN_RATIO")
+    if raw is None or not str(raw).strip():
+        return CAPTURE_DUP_WARN_RATIO
+    try:
+        val = float(raw)
+        if math.isfinite(val) and val >= 0.0:
+            return val
+    except (TypeError, ValueError):
+        pass
+    return CAPTURE_DUP_WARN_RATIO
+
+
+def probe_capture_stats(
+    video_path: str,
+    expected_fps: float = 60.0,
+    *,
+    duration_sec: Optional[float] = None,
+    timeout: float = CAPTURE_PROBE_TIMEOUT_SEC,
+) -> Optional[Dict[str, Any]]:
+    """Probe master clip frame health via downsampled grayscale ``framemd5``.
+
+    Returns ``{total_frames, dup_frames, dup_ratio, eff_fps, max_dup_run}``, or
+    ``None`` when ffmpeg is missing, times out, fails, or produces no frames.
+    Never raises so observability cannot fail recording or rendering.
+    """
+    cmd = [
+        "ffmpeg", "-hide_banner", "-loglevel", "error",
+        "-i", video_path,
+        "-an",
+        "-vf", "scale=64:36,format=gray",
+        "-f", "framemd5", "-",
+    ]
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+    except FileNotFoundError:
+        log.warning("probe_capture_stats skipped: ffmpeg not found (%s)", video_path)
+        return None
+    except subprocess.TimeoutExpired:
+        log.warning("probe_capture_stats timed out after %.1fs (%s)", timeout, video_path)
+        return None
+    except (OSError, subprocess.SubprocessError) as exc:
+        log.warning("probe_capture_stats failed to run ffmpeg (%s): %s", video_path, exc)
+        return None
+
+    if proc.returncode != 0:
+        snippet = (proc.stderr or proc.stdout or "")[-400:].strip()
+        log.warning(
+            "probe_capture_stats ffmpeg exited rc=%d (%s): %s",
+            proc.returncode, video_path, snippet,
+        )
+        return None
+
+    hashes: List[str] = []
+    for raw_line in (proc.stdout or "").splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#"):
+            continue
+        token = line.rsplit(",", 1)[-1].strip() if "," in line else line.split()[-1].strip()
+        if token:
+            hashes.append(token)
+
+    total_frames = len(hashes)
+    if total_frames == 0:
+        log.warning("probe_capture_stats got empty framemd5 output (%s)", video_path)
+        return None
+
+    dup_frames = 0
+    cur_dup_run = 0
+    max_dup_run = 0
+    for i in range(1, total_frames):
+        if hashes[i] == hashes[i - 1]:
+            dup_frames += 1
+            cur_dup_run += 1
+            if cur_dup_run > max_dup_run:
+                max_dup_run = cur_dup_run
+        else:
+            cur_dup_run = 0
+
+    dup_ratio = 0.0 if total_frames <= 1 else round(dup_frames / max(1, total_frames - 1), 4)
+
+    resolved_dur = duration_sec
+    if resolved_dur is None:
+        try:
+            resolved_dur = float(probe_duration(video_path))
+        except Exception:  # noqa: BLE001 - optional duration lookup
+            resolved_dur = None
+
+    if resolved_dur is not None and math.isfinite(resolved_dur) and resolved_dur > 0.0:
+        eff_fps = round(max(0, total_frames - dup_frames) / resolved_dur, 2)
+    else:
+        eff_fps = round(float(expected_fps) * (1.0 - dup_ratio), 2)
+
+    return {
+        "total_frames": total_frames,
+        "dup_frames": dup_frames,
+        "dup_ratio": dup_ratio,
+        "eff_fps": eff_fps,
+        "max_dup_run": max_dup_run,
+    }
+
 
 def parse_size(size: str) -> "Tuple[int, int]":
     """``"1920x1080"`` -> ``(1920, 1080)``."""
@@ -743,6 +851,7 @@ class ReplayRenderer:
         self._panel_collapsed = False
         self.master_reused = False
         self.recommended_poster_sec: Optional[float] = None
+        self._clip_capture_stats: Dict[str, Dict[str, Any]] = {}
         self.supports_scoped_gpu_lock = True
         self.compose_only = bool(compose_only)
         self.gpu_lock_factory = gpu_lock_factory
@@ -1308,6 +1417,39 @@ class ReplayRenderer:
                 detail="第 %d 段时长不足: %.2fs < %.2fs" % (index, got, clip.duration),
                 retryable=False,
             )
+        try:
+            stats = probe_capture_stats(out, expected_fps=float(self.fps))
+        except Exception as exc:  # noqa: BLE001 - observability must never fail recording
+            log.warning("clip %d probe_capture_stats unexpected error (non-fatal): %s", index, exc)
+            stats = None
+        if stats is not None:
+            self._clip_capture_stats[out] = stats
+            self._clip_capture_stats[clip.id] = stats
+            log.info(
+                "clip %d capture_stats: frames=%d dup=%d (%.1f%%) eff_fps=%.1f max_dup_run=%d",
+                index,
+                stats["total_frames"],
+                stats["dup_frames"],
+                stats["dup_ratio"] * 100.0,
+                stats["eff_fps"],
+                stats["max_dup_run"],
+            )
+            warn_ratio = capture_dup_warn_ratio()
+            if stats["dup_ratio"] > warn_ratio or stats["max_dup_run"] >= CAPTURE_MAX_DUP_RUN_WARN:
+                log.warning(
+                    "clip %d high duplicate frames: dup_ratio=%.1f%% (threshold=%.1f%%) "
+                    "max_dup_run=%d eff_fps=%.1f/%s (%s)",
+                    index,
+                    stats["dup_ratio"] * 100.0,
+                    warn_ratio * 100.0,
+                    stats["max_dup_run"],
+                    stats["eff_fps"],
+                    self.fps,
+                    out,
+                )
+        else:
+            self._clip_capture_stats.pop(out, None)
+            self._clip_capture_stats.pop(clip.id, None)
         log.info("clip %d ok: %.2fs %s", index, got, out)
         return out
 
@@ -1409,7 +1551,8 @@ class ReplayRenderer:
 
     def persist_master(self, master_dir: str, clips: Sequence[Clip],
                        clip_paths: Sequence[str], meta: MatchMeta,
-                       tick_rate: int) -> List[str]:
+                       tick_rate: int,
+                       capture_stats: Optional[Sequence[Optional[Mapping[str, Any]]]] = None) -> List[str]:
         """Publish the un-badged clips + ``timeline.json`` atomically.
 
         Every file lands through a ``.tmp`` + ``os.replace`` pair and the
@@ -1462,6 +1605,16 @@ class ReplayRenderer:
             entry["camera_mode"] = clip.camera_mode
             if clip.camera:
                 entry["camera"] = dict(clip.camera)
+            if capture_stats is not None:
+                clip_stats: Optional[Mapping[str, Any]] = (
+                    capture_stats[i - 1] if (i - 1) < len(capture_stats) else None
+                )
+            else:
+                clip_stats = self._clip_capture_stats.get(src)
+                if clip_stats is None:
+                    clip_stats = self._clip_capture_stats.get(clip.id)
+            if isinstance(clip_stats, Mapping):
+                entry["capture_stats"] = dict(clip_stats)
             entries.append(entry)
         timeline = {
             "schema_version": TIMELINE_SCHEMA_VERSION,
@@ -1590,6 +1743,7 @@ class ReplayRenderer:
         self._current_job_id = str(job_id)
         self._current_match_id = meta.match_id
         self.recommended_poster_sec = None
+        self._clip_capture_stats.clear()
         effective_opts = render_options if render_options is not None else self.render_options
         os.makedirs(self.work_dir, exist_ok=True)
         os.makedirs(self.outputs_dir, exist_ok=True)

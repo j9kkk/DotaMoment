@@ -1187,5 +1187,265 @@ class ReliabilityAndDiagnosticsTests(unittest.TestCase):
             self.assertIn("PregameHud", fh.read())
 
 
+class CaptureStatsTests(unittest.TestCase):
+    """Tests B3 capture health probe, warning thresholds, timeline persistence, and real ffmpeg."""
+
+    @staticmethod
+    def _framemd5_stdout(hashes):
+        lines = [
+            "#format: frame checksums",
+            "#version: 2",
+            "#hash: MD5",
+            "#stream#, dts, pts, duration, size, hash",
+        ]
+        for idx, h in enumerate(hashes):
+            lines.append("0, %10d, %10d, 1, 2304, %s" % (idx, idx, h))
+        return "\n".join(lines) + "\n"
+
+    def test_probe_capture_stats_parses_unique_single_and_duplicate_runs(self):
+        # 1. All unique frames (fallback to expected_fps when duration probe unavailable)
+        unique_out = self._framemd5_stdout(["h1", "h2", "h3", "h4", "h5"])
+        proc_ok = subprocess.CompletedProcess(["ffmpeg"], 0, stdout=unique_out, stderr="")
+        with mock.patch.object(recorder.subprocess, "run", return_value=proc_ok), \
+                mock.patch.object(recorder, "probe_duration", side_effect=RuntimeError("no ffprobe")):
+            stats = recorder.probe_capture_stats("/fake/unique.mp4", expected_fps=60.0)
+        self.assertEqual(stats, {
+            "total_frames": 5,
+            "dup_frames": 0,
+            "dup_ratio": 0.0,
+            "eff_fps": 60.0,
+            "max_dup_run": 0,
+        })
+
+        # 2. Single frame edge case -> dup_ratio=0.0
+        single_out = self._framemd5_stdout(["only_frame"])
+        proc_single = subprocess.CompletedProcess(["ffmpeg"], 0, stdout=single_out, stderr="")
+        with mock.patch.object(recorder.subprocess, "run", return_value=proc_single), \
+                mock.patch.object(recorder, "probe_duration", side_effect=RuntimeError("no ffprobe")):
+            stats_one = recorder.probe_capture_stats("/fake/one.mp4", expected_fps=60.0)
+        self.assertEqual(stats_one, {
+            "total_frames": 1,
+            "dup_frames": 0,
+            "dup_ratio": 0.0,
+            "eff_fps": 60.0,
+            "max_dup_run": 0,
+        })
+
+        # 3. Duplicate frames + consecutive run: [a, a, b, c, c, c, c, d] -> 8 frames, 4 dups, max_dup_run=3
+        dup_out = self._framemd5_stdout(["a", "a", "b", "c", "c", "c", "c", "d"])
+        proc_dup = subprocess.CompletedProcess(["ffmpeg"], 0, stdout=dup_out, stderr="")
+        with mock.patch.object(recorder.subprocess, "run", return_value=proc_dup), \
+                mock.patch.object(recorder, "probe_duration", side_effect=RuntimeError("no ffprobe")):
+            stats_dup = recorder.probe_capture_stats("/fake/dup.mp4", expected_fps=60.0)
+        self.assertEqual(stats_dup, {
+            "total_frames": 8,
+            "dup_frames": 4,
+            "dup_ratio": round(4 / 7, 4),
+            "eff_fps": round(60.0 * (1.0 - round(4 / 7, 4)), 2),
+            "max_dup_run": 3,
+        })
+
+        # 4. When actual duration_sec > 0 is available, eff_fps uses (total_frames - dup_frames) / duration_sec
+        with mock.patch.object(recorder.subprocess, "run", return_value=proc_dup), \
+                mock.patch.object(recorder, "probe_duration", return_value=0.2):
+            stats_dur = recorder.probe_capture_stats("/fake/dup.mp4", expected_fps=60.0)
+        self.assertEqual(stats_dur["eff_fps"], 20.0)
+
+    def test_probe_capture_stats_degrades_gracefully_on_failures(self):
+        cases = [
+            ("missing_ffmpeg", mock.patch.object(recorder.subprocess, "run", side_effect=FileNotFoundError("ffmpeg"))),
+            ("timeout", mock.patch.object(
+                recorder.subprocess, "run",
+                side_effect=subprocess.TimeoutExpired(cmd=["ffmpeg"], timeout=30.0),
+            )),
+            ("nonzero_rc", mock.patch.object(
+                recorder.subprocess, "run",
+                return_value=subprocess.CompletedProcess(["ffmpeg"], 1, stdout="", stderr="Invalid data"),
+            )),
+            ("empty_output", mock.patch.object(
+                recorder.subprocess, "run",
+                return_value=subprocess.CompletedProcess(["ffmpeg"], 0, stdout="#format: frame checksums\n", stderr=""),
+            )),
+        ]
+        for label, patcher in cases:
+            with self.subTest(case=label):
+                with patcher, self.assertLogs("recorder", level="WARNING"):
+                    self.assertIsNone(recorder.probe_capture_stats("/fake/bad.mp4"))
+
+    def test_record_clip_logs_capture_stats_warns_on_threshold_and_returns_str(self):
+        tmp = tempfile.mkdtemp(prefix="rec-stats-")
+
+        class FakeVC:
+            def send(self, cmd):
+                pass
+
+            def send_all(self, cmds):
+                pass
+
+        class FakeProc:
+            returncode = 0
+
+            def __init__(self, out_path):
+                self._out = out_path
+
+            def communicate(self, timeout=None):
+                with open(self._out, "wb") as fh:
+                    fh.write(b"0" * (70 * 1024))
+                return ("ok", "")
+
+        r = ReplayRenderer(work_dir=tmp, hud_mode="raw", template_id="cinema-combat-16x9", fps=60)
+        r._vc = FakeVC()  # type: ignore[assignment]
+        r.seek = lambda *a, **k: None
+        r.collapse_replay_panel = lambda: False
+        r.procs.popen = lambda cmd, **kw: FakeProc(cmd[cmd.index("-o") + 1])  # type: ignore[method-assign]
+
+        clip = Clip(id="clip-1", label="DOUBLE KILL", start_tick=3000, end_tick=3300,
+                    start_sec=100.0, end_sec=110.0)
+        try:
+            # Healthy clip: INFO logged, NO WARNING
+            healthy = {"total_frames": 600, "dup_frames": 6, "dup_ratio": 0.01, "eff_fps": 59.4, "max_dup_run": 1}
+            with mock.patch.object(recorder, "probe_duration", return_value=10.0), \
+                    mock.patch.object(recorder, "probe_capture_stats", return_value=healthy), \
+                    mock.patch.object(recorder.time, "sleep", lambda *_: None), \
+                    self.assertLogs("recorder", level="INFO") as cm:
+                out = r.record_clip(clip, 0, 1, 1)
+            self.assertIsInstance(out, str)
+            self.assertTrue(os.path.isfile(out))
+            self.assertEqual(r._clip_capture_stats[out], healthy)
+            self.assertTrue(any("clip 1 capture_stats: frames=600 dup=6 (1.0%) eff_fps=59.4 max_dup_run=1" in m
+                                for m in cm.output))
+            self.assertFalse(any("WARNING" in m for m in cm.output))
+
+            # High dup_ratio (> 0.10) triggers WARNING
+            high_dup = {"total_frames": 600, "dup_frames": 120, "dup_ratio": 0.2003, "eff_fps": 48.0, "max_dup_run": 1}
+            with mock.patch.object(recorder, "probe_duration", return_value=10.0), \
+                    mock.patch.object(recorder, "probe_capture_stats", return_value=high_dup), \
+                    mock.patch.object(recorder.time, "sleep", lambda *_: None), \
+                    self.assertLogs("recorder", level="WARNING") as cm_warn:
+                out2 = r.record_clip(clip, 0, 1, 1)
+            self.assertIsInstance(out2, str)
+            self.assertTrue(any("high duplicate frames" in m for m in cm_warn.output))
+
+            # Long consecutive duplicate run (max_dup_run >= 3) triggers WARNING even with low dup_ratio
+            long_run = {"total_frames": 600, "dup_frames": 3, "dup_ratio": 0.005, "eff_fps": 59.7, "max_dup_run": 3}
+            with mock.patch.object(recorder, "probe_duration", return_value=10.0), \
+                    mock.patch.object(recorder, "probe_capture_stats", return_value=long_run), \
+                    mock.patch.object(recorder.time, "sleep", lambda *_: None), \
+                    self.assertLogs("recorder", level="WARNING") as cm_run:
+                r.record_clip(clip, 0, 1, 1)
+            self.assertTrue(any("max_dup_run=3" in m for m in cm_run.output))
+
+            # Env CAPTURE_DUP_WARN_RATIO overrides default 0.10 threshold
+            mid_dup = {"total_frames": 600, "dup_frames": 48, "dup_ratio": 0.08, "eff_fps": 55.2, "max_dup_run": 1}
+            with mock.patch.dict(os.environ, {"CAPTURE_DUP_WARN_RATIO": "0.05"}), \
+                    mock.patch.object(recorder, "probe_duration", return_value=10.0), \
+                    mock.patch.object(recorder, "probe_capture_stats", return_value=mid_dup), \
+                    mock.patch.object(recorder.time, "sleep", lambda *_: None), \
+                    self.assertLogs("recorder", level="WARNING") as cm_env:
+                r.record_clip(clip, 0, 1, 1)
+            self.assertTrue(any("high duplicate frames" in m for m in cm_env.output))
+
+            # Probe returning None never fails recording and clears cached stats
+            with mock.patch.object(recorder, "probe_duration", return_value=10.0), \
+                    mock.patch.object(recorder, "probe_capture_stats", return_value=None), \
+                    mock.patch.object(recorder.time, "sleep", lambda *_: None):
+                out_none = r.record_clip(clip, 0, 1, 1)
+            self.assertIsInstance(out_none, str)
+            self.assertNotIn(out_none, r._clip_capture_stats)
+            self.assertNotIn(clip.id, r._clip_capture_stats)
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_persist_master_writes_capture_stats_without_breaking_schema_or_signature(self):
+        import json
+        tmp = tempfile.mkdtemp(prefix="rec-master-stats-")
+        try:
+            clips, _, tick_rate = parse_highlights(HIGHLIGHTS)
+            meta = recorder.parse_match_meta(HIGHLIGHTS)
+            sig_before = recorder.clips_signature(clips)
+            r = ReplayRenderer(
+                outputs_dir=os.path.join(tmp, "out"),
+                work_dir=os.path.join(tmp, "work"),
+                clips_dir=os.path.join(tmp, "clips"),
+                hud_mode="clean",
+            )
+            os.makedirs(r.work_dir, exist_ok=True)
+            p1 = os.path.join(r.work_dir, "clip-1-01.mp4")
+            p2 = os.path.join(r.work_dir, "clip-2-02.mp4")
+            for p in (p1, p2):
+                with open(p, "wb") as fh:
+                    fh.write(b"fake-video-data")
+            stats_1 = {"total_frames": 1800, "dup_frames": 18, "dup_ratio": 0.01, "eff_fps": 59.4, "max_dup_run": 1}
+            r._clip_capture_stats[p1] = stats_1
+            # p2 has no capture_stats -> must be omitted from timeline.json
+
+            mdir = r.master_dir(meta)
+            with mock.patch.object(recorder, "probe_duration", return_value=30.0):
+                r.persist_master(mdir, clips, [p1, p2], meta, tick_rate)
+
+            with open(os.path.join(mdir, recorder.TIMELINE_NAME), encoding="utf-8") as fh:
+                tl = json.load(fh)
+            self.assertEqual(tl["schema_version"], 1)
+            self.assertEqual(recorder.clips_signature(clips), sig_before)
+            self.assertEqual(tl["clips"][0]["capture_stats"], stats_1)
+            self.assertNotIn("capture_stats", tl["clips"][1])
+            # Master tape with capture_stats stays 100% reusable by load_master
+            self.assertIsNotNone(r.load_master(mdir, clips))
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    @unittest.skipUnless(HAVE_FFMPEG, "requires ffmpeg & ffprobe")
+    def test_probe_capture_stats_real_ffmpeg_distinguishes_unique_and_duplicated_frames(self):
+        tmp = tempfile.mkdtemp(prefix="rec-ffmpeg-stats-")
+        try:
+            unique_mp4 = os.path.join(tmp, "unique_10fps.mp4")
+            dup_mp4 = os.path.join(tmp, "dup_20fps.mp4")
+            subprocess.run(
+                [
+                    "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
+                    "-f", "lavfi", "-i", "testsrc2=duration=1:size=160x90:rate=10",
+                    "-c:v", "libx264", "-crf", "0", "-pix_fmt", "yuv420p",
+                    unique_mp4,
+                ],
+                check=True,
+                timeout=30,
+            )
+            subprocess.run(
+                [
+                    "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
+                    "-f", "lavfi", "-i", "testsrc2=duration=1:size=160x90:rate=10",
+                    "-vf", "fps=20",
+                    "-c:v", "libx264", "-crf", "0", "-pix_fmt", "yuv420p",
+                    dup_mp4,
+                ],
+                check=True,
+                timeout=30,
+            )
+
+            stats_unique = recorder.probe_capture_stats(unique_mp4, expected_fps=10.0)
+            stats_dup = recorder.probe_capture_stats(dup_mp4, expected_fps=20.0)
+
+            self.assertIsNotNone(stats_unique)
+            self.assertIsNotNone(stats_dup)
+            assert stats_unique is not None and stats_dup is not None
+
+            # Pure 10fps unique frames: 0% duplicate ratio, ~10 eff_fps
+            self.assertEqual(stats_unique["total_frames"], 10)
+            self.assertEqual(stats_unique["dup_frames"], 0)
+            self.assertEqual(stats_unique["dup_ratio"], 0.0)
+            self.assertEqual(stats_unique["max_dup_run"], 0)
+            self.assertAlmostEqual(stats_unique["eff_fps"], 10.0, delta=0.5)
+
+            # 10fps duplicated to 20fps: ~50% duplicate ratio (10/19 ≈ 0.5263), ~10 eff_fps
+            self.assertEqual(stats_dup["total_frames"], 20)
+            self.assertEqual(stats_dup["dup_frames"], 10)
+            self.assertGreaterEqual(stats_dup["dup_ratio"], 0.45)
+            self.assertLessEqual(stats_dup["dup_ratio"], 0.55)
+            self.assertEqual(stats_dup["max_dup_run"], 1)
+            self.assertAlmostEqual(stats_dup["eff_fps"], 10.0, delta=0.5)
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+
 if __name__ == "__main__":
     unittest.main()

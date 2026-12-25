@@ -23,7 +23,7 @@
 #
 # Contract (docs/renderer-env.md):
 #   Xvfb backend   : DISPLAY=:99
-#   Wayland backend: WAYLAND_DISPLAY=wayland-1, output HEADLESS-1 1920x1080,
+#   Wayland backend: WAYLAND_DISPLAY=wayland-1, output HEADLESS-1 1920x1080@60Hz,
 #                    Xwayland DISPLAY=:0
 #   both           : XDG_RUNTIME_DIR=/tmp/xdg-runtime,
 #                    PULSE_SERVER=unix:/tmp/pulse-native, sink "virt"
@@ -40,6 +40,7 @@ RENDERER_XVFB_DEPTH=${RENDERER_XVFB_DEPTH:-24}
 RENDERER_WAYLAND_LOG=${RENDERER_WAYLAND_LOG:-/tmp/sway.log}
 RENDERER_WAYLAND_OUTPUT=${RENDERER_WAYLAND_OUTPUT:-HEADLESS-1}
 RENDERER_WAYLAND_SCREEN=${RENDERER_WAYLAND_SCREEN:-1920x1080}
+RENDERER_WAYLAND_REFRESH=${RENDERER_WAYLAND_REFRESH:-60}
 RENDERER_XWAYLAND_DISPLAY=${RENDERER_XWAYLAND_DISPLAY:-:0}
 
 renderer_log() { printf '[renderer] %s\n' "$*" >&2; }
@@ -98,6 +99,15 @@ renderer_detect_wayland_display() {
     return 1
 }
 
+renderer_wayland_mode() {
+    local mode="${1:-${RENDERER_WAYLAND_SCREEN:-1920x1080}}"
+    local refresh="${2:-${RENDERER_WAYLAND_REFRESH:-60}}"
+    case "$mode" in
+        *@*) printf '%s\n' "$mode" ;;
+        *) printf '%s@%sHz\n' "$mode" "$refresh" ;;
+    esac
+}
+
 # Bring up sway on the wlroots headless backend plus Xwayland.
 # Exports WAYLAND_DISPLAY and DISPLAY (=:0, the Xwayland server) on success.
 renderer_start_wayland() {
@@ -118,8 +128,10 @@ renderer_start_wayland() {
         return 0
     fi
     local conf=/tmp/renderer-sway.conf
+    local wayland_mode
+    wayland_mode=$(renderer_wayland_mode "$RENDERER_WAYLAND_SCREEN" "$RENDERER_WAYLAND_REFRESH")
     cat >"$conf" <<EOF
-output ${RENDERER_WAYLAND_OUTPUT} resolution ${RENDERER_WAYLAND_SCREEN}
+output ${RENDERER_WAYLAND_OUTPUT} resolution ${wayland_mode}
 xwayland force
 EOF
     WLR_BACKENDS=headless WLR_RENDERER=gles2 WLR_LIBINPUT_NO_DEVICES=1 \
@@ -142,7 +154,7 @@ EOF
         sleep 0.1
     done
     if renderer_x_ready; then
-        renderer_log "sway ready ($WAYLAND_DISPLAY, output $RENDERER_WAYLAND_OUTPUT $RENDERER_WAYLAND_SCREEN), Xwayland on $DISPLAY"
+        renderer_log "sway ready ($WAYLAND_DISPLAY, output $RENDERER_WAYLAND_OUTPUT $wayland_mode), Xwayland on $DISPLAY"
         return 0
     fi
     renderer_log "Xwayland did not come up on $DISPLAY; sway log follows:"

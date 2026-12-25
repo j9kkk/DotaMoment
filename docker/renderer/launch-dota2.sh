@@ -48,6 +48,9 @@ renderer_start_audio || log "PulseAudio unavailable (recording will be video-onl
 
 export SteamAppId=570 SteamGameId=570
 export DISPLAY=${DISPLAY:-:0}
+export MESA_SHADER_CACHE_DIR="${MESA_SHADER_CACHE_DIR:-/data/shader_cache}"
+export MESA_SHADER_CACHE_DISABLE="${MESA_SHADER_CACHE_DISABLE:-false}"
+mkdir -p "$MESA_SHADER_CACHE_DIR" 2>/dev/null || true
 
 # The client ships its own (older) copies of libfreetype/libmpg123/libpango etc.
 # in game/bin/linuxsteamrt64. Putting that dir on LD_LIBRARY_PATH is required for
@@ -175,6 +178,8 @@ log "launching: $BIN ${ARGS[*]}"
 # recorder.py can use its markers ("PregameHud", "Demo Skipping") as a state machine.
 rm -f "$DOTA2_DIR/game/dota/console.log"
 env LD_LIBRARY_PATH="$DOTA_LD_LIBRARY_PATH" LD_PRELOAD="$DOTA_LD_PRELOAD" \
+    MESA_SHADER_CACHE_DIR="$MESA_SHADER_CACHE_DIR" \
+    MESA_SHADER_CACHE_DISABLE="$MESA_SHADER_CACHE_DISABLE" \
     "$BIN" "${ARGS[@]}" >"$LOG" 2>&1 &
 PID=$!
 echo "$PID"

@@ -36,24 +36,60 @@ func writeTemplateYAML(t *testing.T, root, dir, content string) {
 	}
 }
 
-const yaml16x9 = `id: esports-clean-16x9
+const yaml16x9 = `spec_version: 2
+id: esports-clean-16x9
 name: 电竞干净
 description: 干净无遮挡 16:9
-aspect: "16:9"
-width: 1920
-height: 1080
-fps: 60
+tier: free
+extra_credits: 0
+status: ga
 is_default: true
+canvas:
+  width: 1920
+  height: 1080
+  fps: 60
+layout:
+  mode: fit
+  crop_width_ratio: 1.0
+  blur_sigma: 0
+  fg_y_ratio: 0.5
+transition:
+  type: fade
+  duration_sec: 0.3
+badge:
+  enabled: true
+  position: top_left
+  margin_x: 40
+  margin_y: 40
+  accent_color: "#f59e0b"
 `
 
-const yaml9x16 = `id: vertical-hype-9x16
+const yaml9x16 = `spec_version: 2
+id: vertical-hype-9x16
 name: 竖屏高燃
 description: 竖屏高燃 9:16
-aspect: "9:16"
-width: 1080
-height: 1920
-fps: 60
+tier: free
+extra_credits: 0
+status: ga
 is_default: false
+canvas:
+  width: 1080
+  height: 1920
+  fps: 60
+layout:
+  mode: blur_pad
+  crop_width_ratio: 0.62
+  blur_sigma: 28
+  fg_y_ratio: 0.50
+transition:
+  type: fade
+  duration_sec: 0.5
+badge:
+  enabled: true
+  position: bottom_center
+  margin_x: 0
+  margin_y: 260
+  accent_color: "#ff3b5c"
 `
 
 // 模板目录不存在时返回内置兜底默认项，loaded=false。
@@ -104,26 +140,37 @@ fps: 30
 	}
 }
 
-// 实时扫描：is_default 排首位，其余按 id 升序，非法项跳过。
+// 实时扫描：is_default 排首位，其余按 id 升序；包含非法模板时目录级严格校验拒绝并触发兜底。
 func TestLoadTemplatesSortAndValidate(t *testing.T) {
 	dir := t.TempDir()
 	writeTemplateYAML(t, dir, "esports-clean-16x9", yaml16x9)
 	writeTemplateYAML(t, dir, "vertical-hype-9x16", yaml9x16)
-	writeTemplateYAML(t, dir, "aaa-extra", `id: aaa-extra
+	writeTemplateYAML(t, dir, "aaa-extra", `spec_version: 2
+id: aaa-extra
 name: 额外模板
-aspect: "16:9"
-width: 1920
-height: 1080
-fps: 30
+description: 额外模板
+tier: free
+extra_credits: 0
+status: ga
+canvas:
+  width: 1920
+  height: 1080
+  fps: 30
+layout:
+  mode: fit
+  crop_width_ratio: 1.0
+  blur_sigma: 0
+  fg_y_ratio: 0.5
+transition:
+  type: fade
+  duration_sec: 0.3
+badge:
+  enabled: false
+  position: top_left
+  margin_x: 0
+  margin_y: 0
+  accent_color: "#ffffff"
 `)
-	writeTemplateYAML(t, dir, "BadName", `id: BadName
-name: 非法目录名
-aspect: "16:9"
-width: 1920
-height: 1080
-fps: 30
-`)
-	writeTemplateYAML(t, dir, "broken-yaml", "id: [not yaml")
 
 	list, def, loaded := LoadTemplates(dir)
 	if !loaded {
@@ -146,6 +193,13 @@ fps: 30
 	}
 	if list[2].Aspect != "9:16" || list[2].Width != 1080 || list[2].Height != 1920 {
 		t.Fatalf("竖屏模板字段不符: %+v", list[2])
+	}
+
+	// 加入非法 YAML 后，严格校验拒绝整目录并回落内置兜底。
+	writeTemplateYAML(t, dir, "broken-yaml", "id: [not yaml")
+	_, defBad, loadedBad := LoadTemplates(dir)
+	if loadedBad || defBad != DefaultTemplateID {
+		t.Fatalf("含非法模板时应严格拒绝并回落兜底: loaded=%v def=%s", loadedBad, defBad)
 	}
 }
 
@@ -479,15 +533,7 @@ func TestTemplateJSONFieldNames(t *testing.T) {
 func TestTemplateSampleAndPosterEndpoints(t *testing.T) {
 	store := newTestStore(t)
 	tplDir := t.TempDir()
-	writeTemplateYAML(t, tplDir, "esports-clean-16x9", `
-id: esports-clean-16x9
-name: 电竞简洁风 (16:9)
-aspect: "16:9"
-width: 1920
-height: 1080
-fps: 60
-is_default: true
-`)
+	writeTemplateYAML(t, tplDir, "esports-clean-16x9", yaml16x9)
 	samplesDir := filepath.Join(store.DataDir(), "samples")
 	if err := os.MkdirAll(samplesDir, 0o755); err != nil {
 		t.Fatal(err)
@@ -566,34 +612,81 @@ func TestGetTemplatesIncludesContractMetadataAndPricing(t *testing.T) {
 	dir := t.TempDir()
 	srv.TemplatesDir = dir
 
-	pricing := billing.DefaultPricingConfig()
-	pricing.PremiumTemplateIDs = []string{"phonk-montage-9x16"}
-	pricing.PremiumTemplateCredits = 5
-	srv.PolicyEngine = billing.NewPolicyEngine(pricing)
+	if err := os.MkdirAll(filepath.Join(dir, "_assets", "bgm"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "_assets", "bgm", "epic.mp3"), []byte("fake-epic-mp3"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "_assets", "bgm", "edm.mp3"), []byte("fake-edm-mp3"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 
-	writeTemplateYAML(t, dir, "cinema-combat-16x9", `
+	pricing := billing.DefaultPricingConfig()
+	srv.PolicyEngine = billing.NewPolicyEngine(pricing)
+	srv.WirePolicyTemplates(srv.PolicyEngine)
+
+	writeTemplateYAML(t, dir, "cinema-combat-16x9", `spec_version: 2
 id: cinema-combat-16x9
 name: "电影级战斗混剪 (16:9)"
 description: "横屏默认模板"
-aspect: "16:9"
-width: 1920
-height: 1080
-fps: 60
+tier: free
+extra_credits: 0
+status: ga
 is_default: true
+canvas:
+  width: 1920
+  height: 1080
+  fps: 60
+layout:
+  mode: fit
+  crop_width_ratio: 1.0
+  blur_sigma: 0
+  fg_y_ratio: 0.5
+transition:
+  type: hblur
+  duration_sec: 0.28
+badge:
+  enabled: true
+  position: top_left
+  margin_x: 56
+  margin_y: 138
+  accent_color: "#f59e0b"
 audio:
   bgm_file: "epic"
+  bgm_volume: 0.36
+  duck_game_volume: 0.78
 `)
-	writeTemplateYAML(t, dir, "phonk-montage-9x16", `
+	writeTemplateYAML(t, dir, "phonk-montage-9x16", `spec_version: 2
 id: phonk-montage-9x16
 name: "Phonk 暗黑踩点 (9:16)"
 description: "高阶竖屏模板"
-aspect: "9:16"
-width: 1080
-height: 1920
-fps: 60
+tier: premium
+extra_credits: 5
+status: ga
 is_default: false
+canvas:
+  width: 1080
+  height: 1920
+  fps: 60
+layout:
+  mode: blur_pad
+  crop_width_ratio: 0.64
+  blur_sigma: 34
+  fg_y_ratio: 0.45
+transition:
+  type: fadeblack
+  duration_sec: 0.22
+badge:
+  enabled: true
+  position: top_left
+  margin_x: 32
+  margin_y: 446
+  accent_color: "#ff1e56"
 audio:
-  bgm_file: "/templates/_assets/bgm/edm.mp3"
+  bgm_file: "edm"
+  bgm_volume: 0.36
+  duck_game_volume: 0.78
 `)
 
 	resp, body := doJSON(t, ts, http.MethodGet, "/api/templates", nil)
@@ -610,7 +703,8 @@ audio:
 		first["aspect"] != "16:9" ||
 		first["default_bgm"] != "epic" ||
 		first["is_premium"] != false ||
-		first["extra_credits"] != float64(0) {
+		first["extra_credits"] != float64(0) ||
+		len(first["template_hash"].(string)) != 64 {
 		t.Fatalf("unexpected standard template metadata: %+v", first)
 	}
 
@@ -619,7 +713,158 @@ audio:
 		second["aspect"] != "9:16" ||
 		second["default_bgm"] != "edm" ||
 		second["is_premium"] != true ||
-		second["extra_credits"] != float64(5) {
+		second["extra_credits"] != float64(5) ||
+		second["tier"] != "premium" {
 		t.Fatalf("unexpected premium template metadata: %+v", second)
+	}
+}
+
+func TestCatalogETagAndBGMCatalogAndWorkerSHA256Assets(t *testing.T) {
+	srv, _, _ := newTestServer(t)
+	srv.TemplatesDir = filepath.Join("..", "..", "templates")
+	srv.WorkerToken = "secret-worker-token"
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	// 1. GET /api/catalog returns catalog JSON with strong ETag; If-None-Match returns 304.
+	r1, err := ts.Client().Get(ts.URL + "/api/catalog")
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw1, _ := io.ReadAll(r1.Body)
+	r1.Body.Close()
+	etag := r1.Header.Get("ETag")
+	if r1.StatusCode != http.StatusOK || etag == "" {
+		t.Fatalf("GET /api/catalog status=%d etag=%q", r1.StatusCode, etag)
+	}
+	var catBody map[string]any
+	if err := json.Unmarshal(raw1, &catBody); err != nil {
+		t.Fatalf("decode catalog: %v", err)
+	}
+	if catBody["catalog_hash"] == "" {
+		t.Fatalf("missing catalog_hash: %v", catBody)
+	}
+	req304, _ := http.NewRequest(http.MethodGet, ts.URL+"/api/catalog", nil)
+	req304.Header.Set("If-None-Match", etag)
+	r304, err := ts.Client().Do(req304)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r304.Body.Close()
+	if r304.StatusCode != http.StatusNotModified {
+		t.Fatalf("expected 304 for matching ETag, got %d", r304.StatusCode)
+	}
+
+	// 2. GET /api/assets/bgm serves _index.yaml BGM catalog.
+	rBGM, bodyBGM := doJSON(t, ts, http.MethodGet, "/api/assets/bgm", nil)
+	if rBGM.StatusCode != http.StatusOK {
+		t.Fatalf("GET /api/assets/bgm status=%d", rBGM.StatusCode)
+	}
+	bgmItems, _ := bodyBGM["items"].([]any)
+	if len(bgmItems) < 3 {
+		t.Fatalf("expected >= 3 BGM items, got %v", bgmItems)
+	}
+
+	// 3. GET /api/worker/assets/sha256/{hash}: auth required, rejects bad/unknown hash, serves whitelisted hash.
+	snap, err := srv.templateSnapshot()
+	if err != nil {
+		t.Fatalf("templateSnapshot: %v", err)
+	}
+	sp, ok := snap.Get("cinema-combat-16x9")
+	if !ok || len(sp.Assets) == 0 {
+		t.Fatalf("expected assets on cinema-combat-16x9: %+v", sp.Assets)
+	}
+	targetAsset := sp.Assets[0]
+
+	// Missing token -> 401
+	unauth, err := ts.Client().Get(ts.URL + "/api/worker/assets/sha256/" + targetAsset.SHA256)
+	if err != nil {
+		t.Fatal(err)
+	}
+	unauth.Body.Close()
+	if unauth.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expected 401 without worker token, got %d", unauth.StatusCode)
+	}
+
+	// Bad hash -> 400
+	reqBad, _ := http.NewRequest(http.MethodGet, ts.URL+"/api/worker/assets/sha256/not-a-valid-sha256", nil)
+	reqBad.Header.Set("Authorization", "Bearer secret-worker-token")
+	rBad, _ := ts.Client().Do(reqBad)
+	rBad.Body.Close()
+	if rBad.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected 400 for bad hash, got %d", rBad.StatusCode)
+	}
+
+	// Unknown valid-format hash -> 404
+	reqMiss, _ := http.NewRequest(http.MethodGet, ts.URL+"/api/worker/assets/sha256/"+strings.Repeat("a", 64), nil)
+	reqMiss.Header.Set("Authorization", "Bearer secret-worker-token")
+	rMiss, _ := ts.Client().Do(reqMiss)
+	rMiss.Body.Close()
+	if rMiss.StatusCode != http.StatusNotFound {
+		t.Fatalf("expected 404 for unknown hash, got %d", rMiss.StatusCode)
+	}
+
+	// Whitelisted hash -> 200 with exact size and X-Content-SHA256 header
+	reqOK, _ := http.NewRequest(http.MethodGet, ts.URL+"/api/worker/assets/sha256/"+targetAsset.SHA256, nil)
+	reqOK.Header.Set("Authorization", "Bearer secret-worker-token")
+	rOK, err := ts.Client().Do(reqOK)
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload, _ := io.ReadAll(rOK.Body)
+	rOK.Body.Close()
+	if rOK.StatusCode != http.StatusOK || int64(len(payload)) != targetAsset.SizeBytes || rOK.Header.Get("X-Content-SHA256") != targetAsset.SHA256 {
+		t.Fatalf("unexpected asset response: status=%d len=%d want=%d hdr=%q",
+			rOK.StatusCode, len(payload), targetAsset.SizeBytes, rOK.Header.Get("X-Content-SHA256"))
+	}
+}
+
+func TestExperimentalTemplateHiddenFromPickerYetRenderable(t *testing.T) {
+	srv, ts, _ := newTestServer(t)
+	blockAnalysis(t, srv)
+	dir := t.TempDir()
+	srv.TemplatesDir = dir
+	writeTemplateYAML(t, dir, "esports-clean-16x9", yaml16x9)
+	writeTemplateYAML(t, dir, "proto-exp-16x9", `spec_version: 2
+id: proto-exp-16x9
+name: 实验模板
+description: 仅支持克隆重剪
+tier: free
+extra_credits: 0
+status: experimental
+is_default: false
+canvas:
+  width: 1920
+  height: 1080
+  fps: 60
+layout:
+  mode: fit
+  crop_width_ratio: 1.0
+  blur_sigma: 0
+  fg_y_ratio: 0.5
+transition:
+  type: fade
+  duration_sec: 0.3
+badge:
+  enabled: false
+  position: top_left
+  margin_x: 0
+  margin_y: 0
+  accent_color: "#ffffff"
+`)
+
+	// GET /api/templates must hide experimental template.
+	_, body := doJSON(t, ts, http.MethodGet, "/api/templates", nil)
+	list, _ := body["templates"].([]any)
+	if len(list) != 1 || list[0].(map[string]any)["id"] != "esports-clean-16x9" {
+		t.Fatalf("experimental template must be hidden from picker: %v", list)
+	}
+
+	// POST /api/jobs must still accept experimental template for clone/re-render safety.
+	resp, jobBody := doJSON(t, ts, http.MethodPost, "/api/jobs", map[string]any{
+		"match_id": 888001, "steam32_id": 999001, "template_id": "proto-exp-16x9",
+	})
+	if resp.StatusCode != http.StatusOK || jobBody["template_id"] != "proto-exp-16x9" {
+		t.Fatalf("experimental template must remain renderable via POST /api/jobs: status=%d body=%v", resp.StatusCode, jobBody)
 	}
 }

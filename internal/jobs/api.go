@@ -29,12 +29,14 @@ import (
 	"github.com/j9kkk/dotamoment/internal/analyzer"
 	"github.com/j9kkk/dotamoment/internal/auth"
 	"github.com/j9kkk/dotamoment/internal/billing"
+	"github.com/j9kkk/dotamoment/internal/catalog"
 	"github.com/j9kkk/dotamoment/internal/creator"
 	"github.com/j9kkk/dotamoment/internal/notify"
 	"github.com/j9kkk/dotamoment/internal/obs"
 	"github.com/j9kkk/dotamoment/internal/payment"
 	"github.com/j9kkk/dotamoment/internal/replay"
 	"github.com/j9kkk/dotamoment/internal/storage"
+	"github.com/j9kkk/dotamoment/internal/templatespec"
 	"github.com/j9kkk/dotamoment/internal/watcher"
 )
 
@@ -140,6 +142,10 @@ type Server struct {
 	// previewMu 与 previewFlights 实现 per-(match_id, steam32_id) singleflight 并发合并。
 	previewMu      sync.Mutex
 	previewFlights map[[2]int64]*previewCall
+	// templatesMu 保护按逐文件指纹缓存的 templatespec.Registry。
+	templatesMu     sync.Mutex
+	templatesReg    *templatespec.Registry
+	templatesRegDir string
 	// downloadMu / downloadFlights / downloadSlots 实现回放拉取并发控制（与内存密集型解析槽解耦）与同局下载去重。
 	downloadMu      sync.Mutex
 	downloadFlights map[int64]*downloadCall
@@ -522,10 +528,12 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/admin/metrics/summary", s.handleAdminMetricsSummary)
 	mux.HandleFunc("POST /api/admin/backup", s.handleAdminBackupNow)
 	mux.HandleFunc("GET /api/queue/status", s.handleQueueStatus)
+	mux.HandleFunc("GET /api/catalog", s.handleCatalog)
 	mux.HandleFunc("GET /api/templates", s.handleListTemplates)
 	mux.HandleFunc("GET /api/templates/{id}/sample", s.handleTemplateSample)
 	mux.HandleFunc("GET /api/templates/{id}/poster", s.handleTemplatePoster)
 	mux.HandleFunc("GET /api/assets/heroes/{slug}", s.handleHeroPortrait)
+	mux.HandleFunc("GET /api/assets/bgm", s.handleListBGM)
 	mux.HandleFunc("GET /api/assets/bgm/{name}", s.handleBgmPreview)
 	mux.HandleFunc("GET /api/players/{steam32_id}/recent-matches", s.handleRecentMatches)
 	mux.HandleFunc("POST /api/players/{steam32_id}/refresh", s.handleRefreshPlayer)
@@ -555,6 +563,7 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("POST /api/worker/masters/presign-upload", workerAuth(http.HandlerFunc(s.handleMasterPresignUpload)))
 	mux.Handle("POST /api/worker/masters/commit", workerAuth(http.HandlerFunc(s.handleMasterCommit)))
 	mux.Handle("GET /api/worker/masters/{match_id}/{steam32_id}/presign-download", workerAuth(http.HandlerFunc(s.handleMasterPresignDownload)))
+	mux.Handle("GET /api/worker/assets/sha256/{hash}", workerAuth(http.HandlerFunc(s.handleWorkerAssetBySHA256)))
 
 	if s.AuthHandlers != nil {
 		s.AuthHandlers.Register(mux)
@@ -881,6 +890,80 @@ func writeErr(w http.ResponseWriter, code int, msg string) {
 	writeJSON(w, code, map[string]string{"error": msg})
 }
 
+func (s *Server) handleCatalog(w http.ResponseWriter, r *http.Request) {
+	cat := catalog.Default()
+	etag := `"` + cat.ContentHash() + `"`
+	w.Header().Set("ETag", etag)
+	w.Header().Set("Cache-Control", "public, max-age=300")
+	if inm := strings.TrimSpace(r.Header.Get("If-None-Match")); inm != "" {
+		for _, part := range strings.Split(inm, ",") {
+			if strings.TrimSpace(part) == etag || strings.TrimSpace(part) == "W/"+etag {
+				w.WriteHeader(http.StatusNotModified)
+				return
+			}
+		}
+	}
+	raw, err := cat.MarshalExportJSON()
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "导出语义目录失败")
+		return
+	}
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(raw)
+}
+
+func (s *Server) handleListBGM(w http.ResponseWriter, r *http.Request) {
+	snap, err := s.templateSnapshot()
+	if err != nil {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"items": []templatespec.BGMEntry{},
+		})
+		return
+	}
+	items := snap.BGMCatalog
+	if items == nil {
+		items = []templatespec.BGMEntry{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"items": items,
+	})
+}
+
+func (s *Server) handleWorkerAssetBySHA256(w http.ResponseWriter, r *http.Request) {
+	hash := r.PathValue("hash")
+	if len(hash) != 64 {
+		writeErr(w, http.StatusBadRequest, "非法的素材 SHA-256 哈希")
+		return
+	}
+	for i := 0; i < len(hash); i++ {
+		c := hash[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
+			writeErr(w, http.StatusBadRequest, "非法的素材 SHA-256 哈希")
+			return
+		}
+	}
+	snap, err := s.templateSnapshot()
+	if err != nil || snap.Assets == nil {
+		writeErr(w, http.StatusNotFound, "素材目录不可用")
+		return
+	}
+	entry, ok := snap.Assets.LookupByHash(hash)
+	if !ok {
+		writeErr(w, http.StatusNotFound, "素材哈希不在白名单内")
+		return
+	}
+	if entry.SizeBytes <= 0 || entry.SizeBytes > templatespec.MaxAssetBytes {
+		writeErr(w, http.StatusRequestEntityTooLarge, "素材超出单文件大小上限")
+		return
+	}
+	w.Header().Set("Content-Type", entry.ContentType)
+	w.Header().Set("X-Content-SHA256", entry.SHA256)
+	w.Header().Set("X-Asset-Rel-Path", entry.RelPath)
+	w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+	http.ServeFile(w, r, entry.AbsPath)
+}
+
 func (s *Server) handleListTemplates(w http.ResponseWriter, r *http.Request) {
 	templates, defaultID, _ := s.templates()
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -1023,7 +1106,10 @@ func (s *Server) handleCreateJob(w http.ResponseWriter, r *http.Request) {
 	if templateID == "" {
 		templateID = defaultID
 	}
-	if loaded && !hasTemplate(templates, templateID) {
+	if exists, regLoaded := s.hasRenderableTemplate(templateID); regLoaded && !exists {
+		writeErr(w, http.StatusBadRequest, "不存在的模板: "+templateID)
+		return
+	} else if !regLoaded && loaded && !hasTemplate(templates, templateID) {
 		writeErr(w, http.StatusBadRequest, "不存在的模板: "+templateID)
 		return
 	}
@@ -1131,6 +1217,7 @@ func (s *Server) evaluateCreatePolicy(
 	engine := s.PolicyEngine
 	if engine == nil {
 		engine = billing.NewPolicyEngine(billing.DefaultPricingConfig())
+		s.WirePolicyTemplates(engine)
 	}
 	effectiveClipSource := s.resolveEffectiveClipSource(matchID, steam32ID, opts)
 	in := billing.PolicyInput{

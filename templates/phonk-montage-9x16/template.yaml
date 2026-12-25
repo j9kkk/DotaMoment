@@ -1,21 +1,25 @@
+extends: portrait-9x16
 id: phonk-montage-9x16
 name: "Phonk 暗黑踩点 (9:16)"
 description: "复刻 TikTok/B站 百万播放 Phonk Edit：0秒开秀 + 暗黑高饱和青红调色 + 强暗角 + 切段闪白/RGB色差/微距震动三件套 + 赛博重影斜切连杀印章 + 绯红进度条。"
-aspect: "9:16"
-width: 1080
-height: 1920
-fps: 60
+tier: premium
+extra_credits: 2
+status: ga
 is_default: false
+tags:
+  - phonk
+  - montage
+  - hype
+  - portrait
+scene_affinity:
+  skillshot_kill: 1.4
+  burst_delete: 1.3
+  solo_outplay: 1.3
+  clutch_kill: 1.2
+  rampage: 1.2
 
 layout:
-  mode: blur_pad
-  crop_width_ratio: 0.64
-  blur_sigma: 34
   fg_y_ratio: 0.45
-
-intro:
-  enabled: false
-  duration_sec: 0
 
 outro:
   enabled: true
@@ -48,11 +52,6 @@ audio:
   loudnorm: true
 
 watermark:
-  enabled: false
-  text: "DotaMoment"
-  position: bottom_left
-  margin_x: 48
-  margin_y: 88
   opacity: 0.58
 
 headline:
@@ -80,7 +79,9 @@ effects:
   audio_fade_sec: 0.30
 
 editing:
-  mode: combat_fast
+  mode: montage
+  preset: combat_fast
+  sequencing: chronological
   hook_preview: true
   trim_dead_air: true
   speed_ramp: true

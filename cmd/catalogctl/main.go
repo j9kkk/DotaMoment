@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/j9kkk/dotamoment/internal/catalog"
+	"github.com/j9kkk/dotamoment/internal/templatespec"
 )
 
 func main() {
@@ -21,7 +22,7 @@ func main() {
 
 func run(args []string) error {
 	if len(args) == 0 {
-		return fmt.Errorf("usage: catalogctl <verify|export|gen-ts> [flags]")
+		return fmt.Errorf("usage: catalogctl <verify|export|gen-ts|resolve-templates> [flags]")
 	}
 	sub := args[0]
 	rest := args[1:]
@@ -33,8 +34,10 @@ func run(args []string) error {
 		return runExport(rest)
 	case "gen-ts":
 		return runGenTS(rest)
+	case "resolve-templates":
+		return runResolveTemplates(rest)
 	default:
-		return fmt.Errorf("unknown subcommand %q (want verify|export|gen-ts)", sub)
+		return fmt.Errorf("unknown subcommand %q (want verify|export|gen-ts|resolve-templates)", sub)
 	}
 }
 
@@ -42,6 +45,8 @@ func runVerify(args []string) error {
 	fs := flag.NewFlagSet("verify", flag.ContinueOnError)
 	checkJSON := fs.String("check-json", "", "optional path to exported catalog.json to assert exact byte match")
 	checkTS := fs.String("check-ts", "", "optional path to generated catalog.gen.ts to assert exact byte match")
+	templatesDir := fs.String("templates-dir", "", "optional path to templates/ directory to validate")
+	checkTemplates := fs.String("check-templates", "", "optional path to resolved_templates.json to assert exact sync")
 	dotaDataDir := fs.String("dota-data", "", "optional directory containing Valve npc_heroes.json / npc_abilities.json")
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -71,6 +76,30 @@ func runVerify(args []string) error {
 			return fmt.Errorf("%s is out of sync with embedded catalog (re-run: catalogctl gen-ts -out %s)", *checkTS, *checkTS)
 		}
 	}
+	if *templatesDir != "" || *checkTemplates != "" {
+		tDir := strings.TrimSpace(*templatesDir)
+		if tDir == "" {
+			tDir = "templates"
+		}
+		snap, err := templatespec.LoadDir(tDir)
+		if err != nil {
+			return fmt.Errorf("validate templates dir %s: %w", tDir, err)
+		}
+		if *checkTemplates != "" {
+			want, err := marshalResolvedTemplatesJSON(snap)
+			if err != nil {
+				return fmt.Errorf("marshal resolved templates: %w", err)
+			}
+			got, err := os.ReadFile(*checkTemplates)
+			if err != nil {
+				return fmt.Errorf("read %s: %w", *checkTemplates, err)
+			}
+			if !bytes.Equal(got, want) {
+				return fmt.Errorf("%s is out of sync with %s (re-run: catalogctl resolve-templates -templates-dir %s -out %s)",
+					*checkTemplates, tDir, tDir, *checkTemplates)
+			}
+		}
+	}
 	if *dotaDataDir != "" {
 		if err := verifyAgainstDotaData(c, *dotaDataDir); err != nil {
 			return err
@@ -80,6 +109,35 @@ func runVerify(args []string) error {
 	fmt.Printf("catalogctl verify OK: hash=%s heroes=%d abilities=%d scenes=%d variants=%d tags=%d\n",
 		c.ShortHash(), len(c.Heroes()), len(c.AllAbilities()), len(c.AllScenes()), len(c.AllVariants()), len(c.AllTags()))
 	return nil
+}
+
+func runResolveTemplates(args []string) error {
+	fs := flag.NewFlagSet("resolve-templates", flag.ContinueOnError)
+	templatesDir := fs.String("templates-dir", "templates", "path to templates directory")
+	outPath := fs.String("out", "", "output JSON path (stdout if omitted)")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	snap, err := templatespec.LoadDir(*templatesDir)
+	if err != nil {
+		return err
+	}
+	data, err := marshalResolvedTemplatesJSON(snap)
+	if err != nil {
+		return err
+	}
+	return writeOutput(*outPath, data)
+}
+
+func marshalResolvedTemplatesJSON(snap *templatespec.Snapshot) ([]byte, error) {
+	bundle := snap.Bundle()
+	// Omit wall-clock/mtime-based Fingerprint from committed bundle so output is 100% content-deterministic.
+	bundle.Fingerprint = ""
+	raw, err := json.MarshalIndent(bundle, "", "  ")
+	if err != nil {
+		return nil, err
+	}
+	return append(raw, '\n'), nil
 }
 
 func runExport(args []string) error {

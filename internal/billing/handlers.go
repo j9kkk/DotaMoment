@@ -59,7 +59,7 @@ func (h *Handlers) identity(r *http.Request) auth.Identity {
 func (h *Handlers) handlePlans(w http.ResponseWriter, r *http.Request) {
 	writeBillingJSON(w, http.StatusOK, map[string]any{
 		"plans":   h.policy.Catalog(),
-		"pricing": h.policy.Pricing().Summary(),
+		"pricing": h.policy.PricingSummary(),
 	})
 }
 

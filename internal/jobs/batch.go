@@ -95,7 +95,9 @@ func (s *Server) validateBatchTemplates(raw []string) ([]string, error) {
 		if _, dup := seen[tid]; dup {
 			return nil, fmt.Errorf("template_ids 存在重复模板: %s", tid)
 		}
-		if loaded && !hasTemplate(templates, tid) {
+		if exists, regLoaded := s.hasRenderableTemplate(tid); regLoaded && !exists {
+			return nil, fmt.Errorf("不存在的模板: %s", tid)
+		} else if !regLoaded && loaded && !hasTemplate(templates, tid) {
 			return nil, fmt.Errorf("不存在的模板: %s", tid)
 		}
 		if !loaded && !templateIDRe.MatchString(tid) {
@@ -120,6 +122,7 @@ func (s *Server) simulateBatchDecisions(
 	engine := s.PolicyEngine
 	if engine == nil {
 		engine = billing.NewPolicyEngine(billing.DefaultPricingConfig())
+		s.WirePolicyTemplates(engine)
 	}
 
 	now := time.Now()

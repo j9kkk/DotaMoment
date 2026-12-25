@@ -52,6 +52,7 @@ func TestAPITemplatesAndBillingQuotesGolden(t *testing.T) {
 	srv := NewServer(store, nil)
 	srv.TemplatesDir = templatesDir
 	srv.PolicyEngine = policy
+	srv.WirePolicyTemplates(policy)
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/templates", srv.handleListTemplates)

@@ -1,21 +1,23 @@
+extends: landscape-16x9
 id: pro-cast-16x9
 name: "赛事纯享解说 (16:9)"
 description: "赛事直播级纯享横屏集锦：自然通透调色 + 轻度 0.72x 高潮特写推镜（保留流畅操作观感）+ 无闪白无震屏 + 动态战况解说条 + 智能音频避让与响度标准化，适合 B站/YouTube 深度复盘与赛事向观看。"
-aspect: "16:9"
-width: 1920
-height: 1080
-fps: 60
+tier: free
+extra_credits: 0
+status: ga
 is_default: false
-
-layout:
-  mode: fit
-  crop_width_ratio: 1.0
-  blur_sigma: 0
-  fg_y_ratio: 0.5
-
-intro:
-  enabled: false
-  duration_sec: 0
+tags:
+  - esports
+  - tactical
+  - clean
+  - landscape
+scene_affinity:
+  clutch_save: 1.4
+  clutch_interrupt: 1.4
+  tp_countergank: 1.3
+  big_ultimate: 1.2
+  aegis_snatch: 1.2
+  teamfight: 1.1
 
 outro:
   enabled: true
@@ -47,14 +49,6 @@ audio:
   smart_duck: true
   loudnorm: true
 
-watermark:
-  enabled: false
-  text: "DotaMoment"
-  position: top_right
-  margin_x: 56
-  margin_y: 48
-  opacity: 0.55
-
 effects:
   color_grade: natural_pro
   vignette: 0.15
@@ -68,7 +62,9 @@ effects:
   audio_fade_sec: 0.35
 
 editing:
-  mode: cinema_montage
+  mode: montage
+  preset: pro_cast
+  sequencing: chronological
   hook_preview: false
   trim_dead_air: true
   speed_ramp: true

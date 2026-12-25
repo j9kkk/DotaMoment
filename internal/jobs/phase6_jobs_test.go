@@ -113,31 +113,69 @@ func TestClipsSignature_BackwardCompatAndCanonicalCues(t *testing.T) {
 
 func TestTemplatesMetadataAndDeclarativeETAMontage(t *testing.T) {
 	dir := t.TempDir()
-	// pro-cast-16x9 名称不含 montage/combat/rush，但声明 editing.mode: cinema_montage 与 callout.enabled: true
-	writeTemplateYAML(t, dir, "pro-cast-16x9", `
+	// pro-cast-16x9 名称不含 montage/combat/rush，但声明 editing.mode: montage (preset: pro_cast) 与 callout.enabled: true
+	writeTemplateYAML(t, dir, "pro-cast-16x9", `spec_version: 2
 id: pro-cast-16x9
 name: "赛事纯享解说 (16:9)"
-aspect: "16:9"
-width: 1920
-height: 1080
-fps: 60
+description: "赛事纯享"
+tier: free
+extra_credits: 0
+status: ga
 is_default: false
+canvas:
+  width: 1920
+  height: 1080
+  fps: 60
+layout:
+  mode: fit
+  crop_width_ratio: 1.0
+  blur_sigma: 0
+  fg_y_ratio: 0.5
+transition:
+  type: smoothleft
+  duration_sec: 0.30
+badge:
+  enabled: true
+  position: top_left
+  margin_x: 56
+  margin_y: 48
+  accent_color: "#38bdf8"
 editing:
-  mode: cinema_montage
+  mode: montage
+  preset: pro_cast
 callout:
   enabled: true
 `)
-	// standard-plain-16x9 未配置 callout（默认 false）且 editing.mode: standard
-	writeTemplateYAML(t, dir, "standard-plain-16x9", `
+	// standard-plain-16x9 未配置 callout（默认 false）且 editing.mode: none
+	writeTemplateYAML(t, dir, "standard-plain-16x9", `spec_version: 2
 id: standard-plain-16x9
 name: "标准模板 (16:9)"
-aspect: "16:9"
-width: 1920
-height: 1080
-fps: 60
+description: "标准模板"
+tier: free
+extra_credits: 0
+status: ga
 is_default: true
+canvas:
+  width: 1920
+  height: 1080
+  fps: 60
+layout:
+  mode: fit
+  crop_width_ratio: 1.0
+  blur_sigma: 0
+  fg_y_ratio: 0.5
+transition:
+  type: fade
+  duration_sec: 0.30
+badge:
+  enabled: false
+  position: top_left
+  margin_x: 0
+  margin_y: 0
+  accent_color: "#ffffff"
 editing:
-  mode: standard
+  mode: none
+  preset: none
 `)
 
 	list, _, loaded := LoadTemplates(dir)
@@ -148,10 +186,10 @@ editing:
 	for _, tpl := range list {
 		byID[tpl.ID] = tpl
 	}
-	if !byID["pro-cast-16x9"].IsMontage || byID["pro-cast-16x9"].EditingMode != "cinema_montage" || !byID["pro-cast-16x9"].CalloutEnabled {
+	if !byID["pro-cast-16x9"].IsMontage || byID["pro-cast-16x9"].EditingMode != "montage" || byID["pro-cast-16x9"].EditingPreset != "pro_cast" || !byID["pro-cast-16x9"].CalloutEnabled {
 		t.Fatalf("pro-cast-16x9 声明式元数据异常: %+v", byID["pro-cast-16x9"])
 	}
-	if byID["standard-plain-16x9"].IsMontage || byID["standard-plain-16x9"].EditingMode != "standard" || byID["standard-plain-16x9"].CalloutEnabled {
+	if byID["standard-plain-16x9"].IsMontage || byID["standard-plain-16x9"].EditingMode != "none" || byID["standard-plain-16x9"].CalloutEnabled {
 		t.Fatalf("standard-plain-16x9 声明式元数据异常: %+v", byID["standard-plain-16x9"])
 	}
 

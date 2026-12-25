@@ -485,7 +485,7 @@ class MontageSegmenter(Segmenter):
             beat_map if beat_map is not None
             else (audio_beats.load_beat_map(bgm_path) if bgm_path else None)
         )
-        grid = beat_grid or resolved_beat_map or montage.default_beat_grid(ed.mode)
+        grid = beat_grid or resolved_beat_map or montage.default_beat_grid(ed.preset or ed.mode)
         registry = InputRegistry()
         parts: List[str] = []
 

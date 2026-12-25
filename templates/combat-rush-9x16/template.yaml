@@ -1,21 +1,23 @@
+extends: portrait-9x16
 id: combat-rush-9x16
 name: "极速高能战斗剪辑 (9:16)"
 description: "极速高能竖屏战斗剪辑：开场高潮快剪Hook + 自动剔除赶路空窗 + 四段自然变速（1.25x蓄力 → 1x切入 → 0.5x慢动作1.28x动态推镜/闪白/RGB撕裂/震动）+ 真实高能EDM段落踩点拼接 + 技能Bloom辉光 + zoomin冲击转场 + 重低音冲击音效。"
-aspect: "9:16"
-width: 1080
-height: 1920
-fps: 60
+tier: premium
+extra_credits: 2
+status: ga
 is_default: false
-
-layout:
-  mode: blur_pad
-  crop_width_ratio: 0.64
-  blur_sigma: 34
-  fg_y_ratio: 0.46
-
-intro:
-  enabled: false
-  duration_sec: 0
+tags:
+  - montage
+  - combat
+  - hype
+  - portrait
+scene_affinity:
+  rampage: 1.4
+  ultra_kill: 1.2
+  burst_delete: 1.3
+  skirmish: 1.1
+  clutch_kill: 1.0
+  solo_outplay: 1.1
 
 outro:
   enabled: true
@@ -47,14 +49,6 @@ audio:
   smart_duck: true
   loudnorm: true
 
-watermark:
-  enabled: false
-  text: "DotaMoment"
-  position: bottom_left
-  margin_x: 48
-  margin_y: 88
-  opacity: 0.55
-
 headline:
   enabled: true
   top_title_template: "{hero_cn} 高燃连招"
@@ -79,7 +73,9 @@ effects:
   audio_fade_sec: 0.35
 
 editing:
-  mode: combat_fast
+  mode: montage
+  preset: combat_fast
+  sequencing: chronological
   hook_preview: true
   trim_dead_air: true
   speed_ramp: true

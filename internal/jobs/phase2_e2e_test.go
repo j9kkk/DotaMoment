@@ -16,6 +16,7 @@ import (
 	"net/url"
 	"os"
 	"path"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -240,7 +241,8 @@ func newPhase2TestEnv(t *testing.T, parseFn func(string, analyzer.Options) (*ana
 		srv.WebFS = distFS
 	}
 	srv.OpenDota = &replay.Client{BaseURL: "http://127.0.0.1:1/api"}
-	srv.TemplatesDir = "" // 避免依赖相对路径扫描，默认使用内置模板
+	srv.TemplatesDir = filepath.Join("..", "..", "templates")
+	srv.WirePolicyTemplates(policy)
 	srv.PublicBaseURL = "https://dotamoment.test"
 
 	if parseFn != nil {

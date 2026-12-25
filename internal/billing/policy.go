@@ -64,7 +64,6 @@ const (
 	defaultReferralMilestone3Credits     = 30
 	defaultReferralMilestone10TrialDays  = 7
 	defaultReferralMilestone10TrialQuota = 10
-	defaultPremiumTemplates              = "combat-rush-9x16,phonk-montage-9x16"
 
 	subRollingCycle = 30 * 24 * time.Hour
 )
@@ -145,83 +144,78 @@ type APIError struct {
 	Decision         *PolicyDecision `json:"decision,omitempty"`
 }
 
-// PricingConfig 控制积分定价、赠礼与高级模板集合。
+// TemplatePricing 表示由模板目录（internal/templatespec）解析出的单模板计费元数据。
+type TemplatePricing struct {
+	IsPremium    bool
+	ExtraCredits int
+}
+
+// PricingConfig 控制积分定价、赠礼与全局紧急限免开关。
+// 模板的高级属性与加价由模板目录（templates/*/template.yaml 的 tier / extra_credits）唯一声明，
+// 不再在计费层硬编码模板 ID（见 D-10）。
 type PricingConfig struct {
-	BaseRenderCredits      int
-	MasterReuseCredits     int
-	PremiumTemplateCredits int
-	QualityHighCredits     int
-	NoWatermarkCredits     int
-	CustomTagCredits       int
-	CustomClipsCredits     int
+	BaseRenderCredits             int
+	MasterReuseCredits            int
+	PremiumTemplateCredits        int
+	QualityHighCredits            int
+	NoWatermarkCredits            int
+	CustomTagCredits              int
+	CustomClipsCredits            int
 	SignupBonusCredits            int
 	ReferralInviterCredits        int
 	ReferralInviteeCredits        int
 	ReferralMilestone3Credits     int
 	ReferralMilestone10TrialDays  int
 	ReferralMilestone10TrialQuota int
-	PremiumTemplateIDs            []string
+	FreeAllTemplates              bool     // 单一紧急全局开关（FREE_ALL_TEMPLATES=1）：所有模板临时免费
+	PremiumTemplateIDs            []string // 仅作未注入模板目录时的单测兼容占位，生产由 templatespec 驱动
 }
 
 // DefaultPricingConfig 返回默认定价基线配置。
 func DefaultPricingConfig() PricingConfig {
 	return PricingConfig{
-		BaseRenderCredits:      defaultBaseRenderCredits,
-		MasterReuseCredits:     defaultMasterReuseCredits,
-		PremiumTemplateCredits: defaultPremiumTemplateCredits,
-		QualityHighCredits:     defaultQualityHighCredits,
-		NoWatermarkCredits:     defaultNoWatermarkCredits,
-		CustomTagCredits:       defaultCustomTagCredits,
-		CustomClipsCredits:     defaultCustomClipsCredits,
+		BaseRenderCredits:             defaultBaseRenderCredits,
+		MasterReuseCredits:            defaultMasterReuseCredits,
+		PremiumTemplateCredits:        defaultPremiumTemplateCredits,
+		QualityHighCredits:            defaultQualityHighCredits,
+		NoWatermarkCredits:            defaultNoWatermarkCredits,
+		CustomTagCredits:              defaultCustomTagCredits,
+		CustomClipsCredits:            defaultCustomClipsCredits,
 		SignupBonusCredits:            defaultSignupBonusCredits,
 		ReferralInviterCredits:        defaultReferralInviterCredits,
 		ReferralInviteeCredits:        defaultReferralInviteeCredits,
 		ReferralMilestone3Credits:     defaultReferralMilestone3Credits,
 		ReferralMilestone10TrialDays:  defaultReferralMilestone10TrialDays,
 		ReferralMilestone10TrialQuota: defaultReferralMilestone10TrialQuota,
-		PremiumTemplateIDs:            parseCSVTemplates(defaultPremiumTemplates),
+		FreeAllTemplates:              false,
+		PremiumTemplateIDs:            []string{},
 	}
 }
 
-func parseCSVTemplates(raw string) []string {
-	var out []string
-	for _, part := range strings.Split(raw, ",") {
-		if s := strings.TrimSpace(part); s != "" {
-			out = append(out, s)
-		}
-	}
-	return out
+func envBoolFlag(key string) bool {
+	v := strings.ToLower(strings.TrimSpace(os.Getenv(key)))
+	return v == "1" || v == "true" || v == "yes" || v == "on"
 }
 
 // PricingConfigFromEnv 从环境变量加载定价配置（缺失时回落安全默认值）。
 func PricingConfigFromEnv() PricingConfig {
 	def := DefaultPricingConfig()
-	rawTemplates := strings.TrimSpace(os.Getenv("PREMIUM_TEMPLATE_IDS"))
-	var premiumIDs []string
-	if rawTemplates == "" {
-		premiumIDs = def.PremiumTemplateIDs
-	} else {
-		for _, part := range strings.Split(rawTemplates, ",") {
-			if s := strings.TrimSpace(part); s != "" {
-				premiumIDs = append(premiumIDs, s)
-			}
-		}
-	}
 	return PricingConfig{
-		BaseRenderCredits:      envIntNonNeg("PRICE_BASE_RENDER", def.BaseRenderCredits),
-		MasterReuseCredits:     envIntNonNeg("PRICE_MASTER_REUSE", def.MasterReuseCredits),
-		PremiumTemplateCredits: envIntNonNeg("PRICE_PREMIUM_TEMPLATE", def.PremiumTemplateCredits),
-		QualityHighCredits:     envIntNonNeg("PRICE_QUALITY_HIGH", def.QualityHighCredits),
-		NoWatermarkCredits:     envIntNonNeg("PRICE_NO_WATERMARK", def.NoWatermarkCredits),
-		CustomTagCredits:       envIntNonNeg("PRICE_CUSTOM_TAG", def.CustomTagCredits),
-		CustomClipsCredits:     envIntNonNeg("PRICE_CUSTOM_CLIPS", def.CustomClipsCredits),
+		BaseRenderCredits:             envIntNonNeg("PRICE_BASE_RENDER", def.BaseRenderCredits),
+		MasterReuseCredits:            envIntNonNeg("PRICE_MASTER_REUSE", def.MasterReuseCredits),
+		PremiumTemplateCredits:        envIntNonNeg("PRICE_PREMIUM_TEMPLATE", def.PremiumTemplateCredits),
+		QualityHighCredits:            envIntNonNeg("PRICE_QUALITY_HIGH", def.QualityHighCredits),
+		NoWatermarkCredits:            envIntNonNeg("PRICE_NO_WATERMARK", def.NoWatermarkCredits),
+		CustomTagCredits:              envIntNonNeg("PRICE_CUSTOM_TAG", def.CustomTagCredits),
+		CustomClipsCredits:            envIntNonNeg("PRICE_CUSTOM_CLIPS", def.CustomClipsCredits),
 		SignupBonusCredits:            envIntNonNeg("SIGNUP_BONUS_CREDITS", def.SignupBonusCredits),
 		ReferralInviterCredits:        envIntNonNeg("REFERRAL_REWARD_INVITER", def.ReferralInviterCredits),
 		ReferralInviteeCredits:        envIntNonNeg("REFERRAL_REWARD_INVITEE", def.ReferralInviteeCredits),
 		ReferralMilestone3Credits:     envIntNonNeg("REFERRAL_MILESTONE_3_CREDITS", def.ReferralMilestone3Credits),
 		ReferralMilestone10TrialDays:  envIntNonNeg("REFERRAL_MILESTONE_10_TRIAL_DAYS", def.ReferralMilestone10TrialDays),
 		ReferralMilestone10TrialQuota: envIntNonNeg("REFERRAL_MILESTONE_10_TRIAL_QUOTA", def.ReferralMilestone10TrialQuota),
-		PremiumTemplateIDs:            premiumIDs,
+		FreeAllTemplates:              envBoolFlag("FREE_ALL_TEMPLATES"),
+		PremiumTemplateIDs:            []string{},
 	}
 }
 
@@ -394,11 +388,13 @@ type PolicyDecision struct {
 
 // PolicyEngine 负责商品目录查询与服务端权益裁决。
 type PolicyEngine struct {
-	pricing          PricingConfig
-	premiumTemplates map[string]struct{}
-	catalog          []SKU
-	catalogIndex     map[string]SKU
-	now              func() time.Time
+	pricing           PricingConfig
+	premiumTemplates  map[string]struct{}
+	templatePricingFn func(templateID string) (TemplatePricing, bool)
+	listPremiumIDsFn  func() []string
+	catalog           []SKU
+	catalogIndex      map[string]SKU
+	now               func() time.Time
 }
 
 // NewPolicyEngine 根据定价配置构造策略引擎与默认商品目录。
@@ -437,10 +433,57 @@ func (p *PolicyEngine) Pricing() PricingConfig {
 	return p.pricing
 }
 
-// IsPremiumTemplate 判断模板 ID 是否属于高级模板。
-func (p *PolicyEngine) IsPremiumTemplate(templateID string) bool {
-	_, ok := p.premiumTemplates[strings.TrimSpace(templateID)]
-	return ok
+// SetTemplatePricingLookup 注入来自模板目录（internal/templatespec）的高级模板判定与列表查询器。
+func (p *PolicyEngine) SetTemplatePricingLookup(
+	lookup func(templateID string) (TemplatePricing, bool),
+	listPremium func() []string,
+) {
+	p.templatePricingFn = lookup
+	p.listPremiumIDsFn = listPremium
+}
+
+// PricingSummary 返回包含实时模板目录（及 FREE_ALL_TEMPLATES 开关）的对外计费摘要。
+func (p *PolicyEngine) PricingSummary() PricingSummary {
+	sum := p.pricing.Summary()
+	if p.pricing.FreeAllTemplates {
+		sum.PremiumTemplateIDs = []string{}
+		return sum
+	}
+	if p.listPremiumIDsFn != nil {
+		ids := p.listPremiumIDsFn()
+		if ids == nil {
+			ids = []string{}
+		}
+		sum.PremiumTemplateIDs = ids
+	}
+	return sum
+}
+
+// ResolveTemplatePricing 查询指定模板在当前计费策略（含 FREE_ALL_TEMPLATES=1 与模板目录声明）下的最终分级与加价。
+func (p *PolicyEngine) ResolveTemplatePricing(templateID string) TemplatePricing {
+	if p.pricing.FreeAllTemplates {
+		return TemplatePricing{}
+	}
+	tid := strings.TrimSpace(templateID)
+	if tid == "" {
+		return TemplatePricing{}
+	}
+	if p.templatePricingFn != nil {
+		if tp, ok := p.templatePricingFn(tid); ok {
+			if !tp.IsPremium {
+				return TemplatePricing{}
+			}
+			extra := tp.ExtraCredits
+			if extra <= 0 {
+				extra = p.pricing.PremiumTemplateCredits
+			}
+			return TemplatePricing{IsPremium: true, ExtraCredits: extra}
+		}
+	}
+	if _, ok := p.premiumTemplates[tid]; ok {
+		return TemplatePricing{IsPremium: true, ExtraCredits: p.pricing.PremiumTemplateCredits}
+	}
+	return TemplatePricing{}
 }
 
 // Catalog 返回全部可售商品 SKU 副本。
@@ -462,7 +505,7 @@ func (p *PolicyEngine) EvaluatePolicy(in PolicyInput) PolicyDecision {
 	if reqQuality == "" {
 		reqQuality = "social"
 	}
-	isPremiumTpl := p.IsPremiumTemplate(in.TemplateID)
+	tplPricing := p.ResolveTemplatePricing(in.TemplateID)
 	wantsHighQuality := reqQuality == "high"
 	wantsNoWatermark := in.Watermark != nil && !*in.Watermark
 	wantsCustomTag := strings.TrimSpace(in.CustomTag) != ""
@@ -523,7 +566,7 @@ func (p *PolicyEngine) EvaluatePolicy(in PolicyInput) PolicyDecision {
 			HasMasterTape:      in.HasMasterTape,
 			Breakdown:          []CostBreakdownItem{},
 		}
-		if isPremiumTpl || wantsHighQuality || wantsNoWatermark || wantsCustomTag || wantsCustomClips {
+		if tplPricing.IsPremium || wantsHighQuality || wantsNoWatermark || wantsCustomTag || wantsCustomClips {
 			dec.Allowed = false
 			dec.HTTPStatus = http.StatusForbidden
 			dec.DenialCode = DenialFeatureRequiresLogin
@@ -551,7 +594,7 @@ func (p *PolicyEngine) EvaluatePolicy(in PolicyInput) PolicyDecision {
 			effWM = *in.Watermark
 		}
 		breakdown, standardTotal := p.computeStandardBreakdown(
-			in.HasMasterTape, isPremiumTpl, wantsHighQuality, !effWM, wantsCustomTag, wantsCustomClips,
+			in.HasMasterTape, tplPricing, wantsHighQuality, !effWM, wantsCustomTag, wantsCustomClips,
 		)
 		dec := PolicyDecision{
 			PlanUsed:           PlanCreatorSub,
@@ -605,7 +648,7 @@ func (p *PolicyEngine) EvaluatePolicy(in PolicyInput) PolicyDecision {
 		effWM = *in.Watermark
 	}
 	breakdown, total := p.computeStandardBreakdown(
-		in.HasMasterTape, isPremiumTpl, wantsHighQuality, !effWM, wantsCustomTag, wantsCustomClips,
+		in.HasMasterTape, tplPricing, wantsHighQuality, !effWM, wantsCustomTag, wantsCustomClips,
 	)
 	dec := PolicyDecision{
 		PlanUsed:           PlanCredits,
@@ -630,7 +673,9 @@ func (p *PolicyEngine) EvaluatePolicy(in PolicyInput) PolicyDecision {
 }
 
 func (p *PolicyEngine) computeStandardBreakdown(
-	hasMasterTape, isPremiumTpl, wantsHighQuality, noWatermark, wantsCustomTag, wantsCustomClips bool,
+	hasMasterTape bool,
+	tplPricing TemplatePricing,
+	wantsHighQuality, noWatermark, wantsCustomTag, wantsCustomClips bool,
 ) ([]CostBreakdownItem, int) {
 	items := make([]CostBreakdownItem, 0, 6)
 	total := 0
@@ -651,13 +696,13 @@ func (p *PolicyEngine) computeStandardBreakdown(
 		total += p.pricing.BaseRenderCredits
 	}
 
-	if isPremiumTpl && p.pricing.PremiumTemplateCredits > 0 {
+	if tplPricing.IsPremium && tplPricing.ExtraCredits > 0 {
 		items = append(items, CostBreakdownItem{
 			Code:    "premium_template",
 			Label:   "高级模板附加",
-			Credits: p.pricing.PremiumTemplateCredits,
+			Credits: tplPricing.ExtraCredits,
 		})
-		total += p.pricing.PremiumTemplateCredits
+		total += tplPricing.ExtraCredits
 	}
 	if wantsHighQuality && p.pricing.QualityHighCredits > 0 {
 		items = append(items, CostBreakdownItem{

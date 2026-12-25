@@ -513,6 +513,7 @@ func main() {
 	srv.AuthHandlers = authHandlers
 	srv.BillingStore = billingStore
 	srv.PolicyEngine = policyEngine
+	srv.WirePolicyTemplates(policyEngine)
 	srv.BillingHandlers = billingHandlers
 	srv.PaymentHandlers = payHandlers
 	srv.AdminHandlers = adminHandlers

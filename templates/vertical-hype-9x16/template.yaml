@@ -1,11 +1,19 @@
+extends: portrait-9x16
 id: vertical-hype-9x16
 name: "竖屏高燃风 (9:16)"
 description: "9:16 竖屏高燃风：居中清晰前景带 + 高斯模糊背景填充 + 2.0s 片头 + 0.5s 淡入淡出转场 + 底部高光角标 + 战绩片尾。"
-aspect: "9:16"
-width: 1080
-height: 1920
-fps: 60
+tier: free
+extra_credits: 0
+status: ga
 is_default: false
+tags:
+  - classic
+  - clean
+  - portrait
+scene_affinity:
+  double_kill: 0.9
+  solo_kill: 0.9
+  teamfight: 0.8
 
 layout:
   mode: blur_pad
@@ -48,3 +56,8 @@ watermark:
   margin_x: 36
   margin_y: 28
   opacity: 0.65
+
+editing:
+  mode: none
+  preset: none
+  sequencing: chronological

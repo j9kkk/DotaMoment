@@ -1,0 +1,37 @@
+# DotaMoment 模板与免版权音频素材索引（SSOT，由 internal/templatespec 唯一解析）
+bgm_catalog:
+  - id: epic
+    name: "史诗战鼓 · Battle Theme A"
+    genre: "orchestral_epic"
+    mood: "epic"
+    bpm: 146.0
+    duration_sec: 95.85
+    file: "_assets/bgm/epic.mp3"
+    beats_file: "_assets/bgm/epic.beats.json"
+    license: "CC0 1.0 Public Domain"
+    author: "cynicmusic"
+    source: "https://opengameart.org/content/battle-theme-a"
+
+  - id: edm
+    name: "疾速电音 · Black Diamond"
+    genre: "edm_dnb"
+    mood: "intense"
+    bpm: 143.0
+    duration_sec: 201.46
+    file: "_assets/bgm/edm.mp3"
+    beats_file: "_assets/bgm/edm.beats.json"
+    license: "CC0 1.0 Public Domain"
+    author: "Joth"
+    source: "https://opengameart.org/content/black-diamond"
+
+  - id: hype
+    name: "高燃律动 · A Flawless Getaway"
+    genre: "electronic_hype"
+    mood: "hype"
+    bpm: 130.0
+    duration_sec: 175.44
+    file: "_assets/bgm/hype.mp3"
+    beats_file: "_assets/bgm/hype.beats.json"
+    license: "CC0 1.0 Public Domain"
+    author: "vitalezzz"
+    source: "https://opengameart.org/content/a-flawless-getaway"

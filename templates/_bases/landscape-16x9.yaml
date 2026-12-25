@@ -1,0 +1,29 @@
+# 16:9 横屏通用基础模板（单层继承基类，禁止再声明 extends）
+spec_version: 2
+tier: free
+extra_credits: 0
+status: ga
+is_default: false
+
+canvas:
+  width: 1920
+  height: 1080
+  fps: 60
+
+layout:
+  mode: fit
+  crop_width_ratio: 1.0
+  blur_sigma: 0
+  fg_y_ratio: 0.5
+
+intro:
+  enabled: false
+  duration_sec: 0
+
+watermark:
+  enabled: false
+  text: "DotaMoment"
+  position: top_right
+  margin_x: 56
+  margin_y: 48
+  opacity: 0.55

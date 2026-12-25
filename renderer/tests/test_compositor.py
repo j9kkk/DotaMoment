@@ -969,7 +969,7 @@ class ComposeIntegrationTests(unittest.TestCase):
         # Recover exact phase boundaries used by the montage planner.
         dur = compositor.probe_duration(src)
         peak = montage.detect_clip_peak(src, dur, explicit_peaks=[10.0])
-        grid = montage.default_beat_grid(tpl.editing.mode)
+        grid = montage.default_beat_grid(tpl.editing.preset or tpl.editing.mode)
         phases = montage.plan_clip_phases(
             dur, peak,
             trim_dead_air=tpl.editing.trim_dead_air,

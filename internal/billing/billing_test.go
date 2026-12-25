@@ -36,6 +36,15 @@ func boolPtr(v bool) *bool { return &v }
 func TestEvaluatePolicyMatrix(t *testing.T) {
 	now := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
 	engine := NewPolicyEngine(DefaultPricingConfig())
+	engine.SetTemplatePricingLookup(
+		func(id string) (TemplatePricing, bool) {
+			if id == "combat-rush-9x16" || id == "phonk-montage-9x16" {
+				return TemplatePricing{IsPremium: true, ExtraCredits: 2}, true
+			}
+			return TemplatePricing{IsPremium: false, ExtraCredits: 0}, true
+		},
+		func() []string { return []string{"combat-rush-9x16", "phonk-montage-9x16"} },
+	)
 	engine.SetClock(func() time.Time { return now })
 
 	guestID := auth.Identity{IsGuest: true, GuestID: "1122334455667788"}
@@ -807,6 +816,15 @@ func TestBillingHandlers(t *testing.T) {
 func TestEvaluatePolicyPreviewClipSource(t *testing.T) {
 	now := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
 	engine := NewPolicyEngine(DefaultPricingConfig())
+	engine.SetTemplatePricingLookup(
+		func(id string) (TemplatePricing, bool) {
+			if id == "combat-rush-9x16" || id == "phonk-montage-9x16" {
+				return TemplatePricing{IsPremium: true, ExtraCredits: 2}, true
+			}
+			return TemplatePricing{IsPremium: false, ExtraCredits: 0}, true
+		},
+		func() []string { return []string{"combat-rush-9x16", "phonk-montage-9x16"} },
+	)
 	engine.SetClock(func() time.Time { return now })
 
 	guestID := auth.Identity{IsGuest: true, GuestID: "guest_preview_01"}
@@ -1206,5 +1224,48 @@ func TestClawbackCreditsAndRevokeSubscriptionOnRefund(t *testing.T) {
 	}
 	if dbStatus != SubStatusCancelled {
 		t.Fatalf("subscription db status=%q, want %q", dbStatus, SubStatusCancelled)
+	}
+}
+
+func TestFreeAllTemplatesEmergencySwitchAndCatalogLookup(t *testing.T) {
+	// 1. Catalog-driven template pricing overrides extra_credits per template.
+	cfg := DefaultPricingConfig()
+	eng := NewPolicyEngine(cfg)
+	eng.SetTemplatePricingLookup(
+		func(id string) (TemplatePricing, bool) {
+			switch id {
+			case "pro-vip-9x16":
+				return TemplatePricing{IsPremium: true, ExtraCredits: 4}, true
+			default:
+				return TemplatePricing{IsPremium: false, ExtraCredits: 0}, true
+			}
+		},
+		func() []string { return []string{"pro-vip-9x16"} },
+	)
+	if tp := eng.ResolveTemplatePricing("pro-vip-9x16"); !tp.IsPremium || tp.ExtraCredits != 4 {
+		t.Fatalf("expected catalog premium extra=4, got %+v", tp)
+	}
+	if sum := eng.PricingSummary(); len(sum.PremiumTemplateIDs) != 1 || sum.PremiumTemplateIDs[0] != "pro-vip-9x16" {
+		t.Fatalf("unexpected PricingSummary.PremiumTemplateIDs: %v", sum.PremiumTemplateIDs)
+	}
+
+	// 2. FREE_ALL_TEMPLATES=1 emergency switch makes every template free & clears premium list.
+	t.Setenv("FREE_ALL_TEMPLATES", "1")
+	freeCfg := PricingConfigFromEnv()
+	if !freeCfg.FreeAllTemplates {
+		t.Fatal("expected FreeAllTemplates=true when FREE_ALL_TEMPLATES=1")
+	}
+	freeEng := NewPolicyEngine(freeCfg)
+	freeEng.SetTemplatePricingLookup(
+		func(id string) (TemplatePricing, bool) {
+			return TemplatePricing{IsPremium: true, ExtraCredits: 5}, true
+		},
+		func() []string { return []string{"pro-vip-9x16"} },
+	)
+	if tp := freeEng.ResolveTemplatePricing("pro-vip-9x16"); tp.IsPremium || tp.ExtraCredits != 0 {
+		t.Fatalf("FREE_ALL_TEMPLATES=1 must force all templates to free, got %+v", tp)
+	}
+	if sum := freeEng.PricingSummary(); len(sum.PremiumTemplateIDs) != 0 {
+		t.Fatalf("FREE_ALL_TEMPLATES=1 must clear PremiumTemplateIDs, got %v", sum.PremiumTemplateIDs)
 	}
 }

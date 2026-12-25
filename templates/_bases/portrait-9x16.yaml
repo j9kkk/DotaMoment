@@ -1,0 +1,29 @@
+# 9:16 竖屏通用基础模板（单层继承基类，禁止再声明 extends）
+spec_version: 2
+tier: free
+extra_credits: 0
+status: ga
+is_default: false
+
+canvas:
+  width: 1080
+  height: 1920
+  fps: 60
+
+layout:
+  mode: blur_pad
+  crop_width_ratio: 0.64
+  blur_sigma: 34
+  fg_y_ratio: 0.46
+
+intro:
+  enabled: false
+  duration_sec: 0
+
+watermark:
+  enabled: false
+  text: "DotaMoment"
+  position: bottom_left
+  margin_x: 48
+  margin_y: 88
+  opacity: 0.55

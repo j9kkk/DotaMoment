@@ -151,14 +151,14 @@ class FormatStatsTests(unittest.TestCase):
         self.assertIsNone(heroes.find_hero_portrait("npc_dota_hero_nonexistent_xyz", tpl_mod.default_templates_dir()))
 
     def test_all_go_heroes_resolve_slug_cn_and_valid_portrait(self):
-        repo_root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-        heroes_go = os.path.join(repo_root, "internal", "analyzer", "heroes.go")
-        if os.path.isfile(heroes_go):
-            with open(heroes_go, "r", encoding="utf-8") as fh:
-                entries = re.findall(r'\{\d+,\s*"(npc_dota_hero_[a-z0-9_]+)",\s*"([^"]+)"\}', fh.read())
+        import json as _json
+        renderer_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        catalog_json = os.path.join(renderer_dir, "catalog.json")
+        if os.path.isfile(catalog_json):
+            with open(catalog_json, "r", encoding="utf-8") as fh:
+                cat = _json.load(fh)
+            entries = [(h["npc"], h["cn"]) for h in cat.get("heroes", [])]
         else:
-            # Inside the renderer container (/opt/renderer), internal/analyzer/heroes.go is not bundled;
-            # validate the complete HERO_CN_MAP roster and all cached portraits with zero skips.
             entries = [("npc_dota_hero_" + slug, cn) for slug, cn in sorted(HERO_CN_MAP.items())]
         self.assertGreaterEqual(len(entries), 128)
 

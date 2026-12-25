@@ -1,21 +1,23 @@
+extends: landscape-16x9
 id: cinema-combat-16x9
 name: "电影级战斗混剪 (16:9)"
 description: "电影级高燃战斗混剪：开场高潮闪切Hook + 自动裁掉无聊赶路 + 四段自然非线性变速（1.25x蓄力 → 1x实速切入 → 0.5x高潮慢动作特写1.30x推镜 + 闪白/RGB撕裂/微距震动/重低音冲击）+ 真实史诗电音BGM段落踩点拼接 + 技能Bloom辉光 + 2.35:1宽银幕黑边 + hblur甩镜转场。"
-aspect: "16:9"
-width: 1920
-height: 1080
-fps: 60
+tier: free
+extra_credits: 0
+status: ga
 is_default: true
-
-layout:
-  mode: fit
-  crop_width_ratio: 1.0
-  blur_sigma: 0
-  fg_y_ratio: 0.5
-
-intro:
-  enabled: false
-  duration_sec: 0
+tags:
+  - cinema
+  - montage
+  - combat
+  - landscape
+scene_affinity:
+  rampage: 1.5
+  ultra_kill: 1.2
+  triple_kill: 0.9
+  roshan_wipe: 1.1
+  big_ultimate: 1.0
+  buyback_turnaround: 1.0
 
 outro:
   enabled: true
@@ -48,12 +50,7 @@ audio:
   loudnorm: true
 
 watermark:
-  enabled: false
-  text: "DotaMoment"
-  position: top_right
-  margin_x: 56
   margin_y: 138
-  opacity: 0.55
 
 effects:
   color_grade: cinematic_gold
@@ -68,7 +65,9 @@ effects:
   audio_fade_sec: 0.40
 
 editing:
-  mode: cinema_montage
+  mode: montage
+  preset: cinema_montage
+  sequencing: chronological
   hook_preview: true
   trim_dead_air: true
   speed_ramp: true

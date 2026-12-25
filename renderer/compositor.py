@@ -113,7 +113,7 @@ def compose_template(template: Template, clip_paths: Sequence[str], labels: Sequ
         segmenter = select_segmenter(template)
         if isinstance(segmenter, MontageSegmenter):
             beat_map = audio_beats.load_beat_map(bgm) if bgm else None
-            grid = beat_map or montage.default_beat_grid(template.editing.mode)
+            grid = beat_map or montage.default_beat_grid(template.editing.preset or template.editing.mode)
 
             def _detect_one(args: Tuple[int, str, float]) -> float:
                 i, p, d = args

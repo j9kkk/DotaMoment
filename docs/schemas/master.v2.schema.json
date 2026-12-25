@@ -1,0 +1,119 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://dotamoment.local/schemas/master.v2.schema.json",
+  "title": "DotaMoment Master Tape Manifest v2 (master.json)",
+  "description": "Atomic master tape manifest written after all clean clip MP4 files are fsynced and before MasterTapeService.Commit.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "match_id",
+    "steam32_id",
+    "signature",
+    "recorder_profile",
+    "recorder_profile_hash",
+    "storage_backend",
+    "node_id",
+    "analyzer_version",
+    "created_at",
+    "clips"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": 2
+    },
+    "match_id": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "steam32_id": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "signature": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{16,64}$",
+      "description": "Go-computed signature over {recorder_profile, clips[{start_tick, end_tick, camera}]} without positional clip.id."
+    },
+    "recorder_profile": {
+      "$ref": "#/$defs/RecorderProfile"
+    },
+    "recorder_profile_hash": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{16,64}$"
+    },
+    "storage_backend": {
+      "type": "string",
+      "enum": ["local", "s3"]
+    },
+    "node_id": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Volume or node identifier for local master tape affinity; 's3' for object storage."
+    },
+    "analyzer_version": {
+      "type": "string",
+      "minLength": 1
+    },
+    "created_at": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "Unix epoch seconds."
+    },
+    "clips": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "$ref": "#/$defs/MasterClip"
+      }
+    }
+  },
+  "$defs": {
+    "RecorderProfile": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["width", "height", "fps", "hud_mode"],
+      "properties": {
+        "width": { "type": "integer", "minimum": 320 },
+        "height": { "type": "integer", "minimum": 240 },
+        "fps": { "type": "integer", "minimum": 24, "maximum": 120 },
+        "hud_mode": { "type": "string", "minLength": 1 },
+        "graphics_profile": { "type": "string" }
+      }
+    },
+    "CaptureStats": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["total_frames", "dup_frames", "dup_ratio", "eff_fps", "max_dup_run"],
+      "properties": {
+        "total_frames": { "type": "integer", "minimum": 0 },
+        "dup_frames": { "type": "integer", "minimum": 0 },
+        "dup_ratio": { "type": "number", "minimum": 0, "maximum": 1 },
+        "eff_fps": { "type": "number", "minimum": 0 },
+        "max_dup_run": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "MasterClip": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["file", "start_tick", "end_tick", "duration_sec", "camera"],
+      "properties": {
+        "file": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9._-]+\\.mp4$",
+          "description": "Relative MP4 filename within the master tape directory."
+        },
+        "start_tick": { "type": "integer", "minimum": 0 },
+        "end_tick": { "type": "integer", "minimum": 1 },
+        "duration_sec": { "type": "number", "exclusiveMinimum": 0 },
+        "sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+        "camera": {
+          "$ref": "highlights.v2.schema.json#/$defs/CameraPlan"
+        },
+        "capture_stats": {
+          "$ref": "#/$defs/CaptureStats"
+        }
+      }
+    }
+  }
+}

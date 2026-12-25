@@ -1,0 +1,152 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://dotamoment.local/schemas/claim_payload.v2.schema.json",
+  "title": "DotaMoment Worker Claim Payload v2",
+  "description": "Control-plane response to POST /api/worker/claim containing resolved highlights, template snapshot, and master tape directive.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "protocol_version",
+    "job_id",
+    "lease_token",
+    "lease_expires_at",
+    "match_id",
+    "steam32_id",
+    "analysis_id",
+    "highlights",
+    "template_snapshot",
+    "master",
+    "render_options"
+  ],
+  "properties": {
+    "protocol_version": { "const": 2 },
+    "job_id": { "type": "string", "minLength": 1 },
+    "lease_token": { "type": "string", "minLength": 1 },
+    "lease_expires_at": { "type": "integer", "minimum": 1 },
+    "match_id": { "type": "integer", "minimum": 1 },
+    "steam32_id": { "type": "integer", "minimum": 1 },
+    "analysis_id": { "type": "string", "minLength": 1 },
+    "replay_local_path": {
+      "type": "string",
+      "description": "Shared-volume .dem path if available on the worker node."
+    },
+    "replay_download_url": {
+      "type": "string",
+      "description": "Authenticated control-plane URL for remote GPU workers to download the .dem replay."
+    },
+    "highlights": {
+      "$ref": "highlights.v2.schema.json"
+    },
+    "template_snapshot": {
+      "$ref": "template_spec.v2.schema.json"
+    },
+    "master": {
+      "$ref": "#/$defs/MasterDirective"
+    },
+    "render_options": {
+      "$ref": "#/$defs/RenderOptions"
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "master": {
+            "properties": { "action": { "const": "record" } },
+            "required": ["action"]
+          }
+        },
+        "required": ["master"]
+      },
+      "then": {
+        "anyOf": [
+          {
+            "required": ["replay_local_path"],
+            "properties": { "replay_local_path": { "type": "string", "minLength": 1 } }
+          },
+          {
+            "required": ["replay_download_url"],
+            "properties": { "replay_download_url": { "type": "string", "minLength": 1 } }
+          }
+        ]
+      }
+    }
+  ],
+  "$defs": {
+    "MasterDirective": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["action", "signature", "recorder_profile", "recorder_profile_hash"],
+      "properties": {
+        "action": {
+          "type": "string",
+          "enum": ["reuse_local", "reuse_s3", "record"]
+        },
+        "signature": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{16,64}$"
+        },
+        "recorder_profile": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["width", "height", "fps", "hud_mode"],
+          "properties": {
+            "width": { "type": "integer", "minimum": 320 },
+            "height": { "type": "integer", "minimum": 240 },
+            "fps": { "type": "integer", "minimum": 24, "maximum": 120 },
+            "hud_mode": { "type": "string", "minLength": 1 },
+            "graphics_profile": { "type": "string" }
+          }
+        },
+        "recorder_profile_hash": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{16,64}$"
+        },
+        "node_id": { "type": "string" },
+        "local_dir": { "type": "string" },
+        "remote_key": { "type": "string" },
+        "remote_url": { "type": "string" }
+      },
+      "allOf": [
+        {
+          "if": { "properties": { "action": { "const": "reuse_local" } }, "required": ["action"] },
+          "then": {
+            "required": ["node_id", "local_dir"],
+            "properties": {
+              "node_id": { "type": "string", "minLength": 1 },
+              "local_dir": { "type": "string", "minLength": 1 }
+            }
+          }
+        },
+        {
+          "if": { "properties": { "action": { "const": "reuse_s3" } }, "required": ["action"] },
+          "then": {
+            "required": ["remote_key", "remote_url"],
+            "properties": {
+              "remote_key": { "type": "string", "minLength": 1 },
+              "remote_url": { "type": "string", "minLength": 1 }
+            }
+          }
+        }
+      ]
+    },
+    "RenderOptions": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["quality", "bgm", "watermark", "custom_tag"],
+      "properties": {
+        "quality": { "type": "string", "enum": ["social", "high"] },
+        "bgm": { "type": "string" },
+        "watermark": {
+          "type": ["boolean", "null"],
+          "description": "Explicit watermark toggle; null means follow template default."
+        },
+        "show_callout": {
+          "type": ["boolean", "null"],
+          "description": "Optional override for callout banner; omitted or null follows template default."
+        },
+        "custom_tag": { "type": "string" }
+      }
+    }
+  }
+}

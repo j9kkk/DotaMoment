@@ -95,6 +95,34 @@ func TestCameraDirectorPrecedence(t *testing.T) {
 			t.Fatalf("ALLOW_PLAYER_VIEW=1 时 L2 Rules 应优先于 L3 并返回 player_view，实际 %+v", plan)
 		}
 	})
+
+	t.Run("runtime_env_toggle_consistent_on_preconstructed_director", func(t *testing.T) {
+		// 先在 ALLOW_PLAYER_VIEW 未设时构造 CameraDirector，再在运行时切换环境变量，
+		// 验证 L2 规则与 L2b/L3/L4 行为完全一致。
+		t.Setenv("ALLOW_PLAYER_VIEW", "")
+		t.Setenv("ENABLE_CAMERA_CUES", "1")
+		d := NewCameraDirector(DefaultDirectorConfig())
+		clip := Clip{
+			Type:      TypeSkillshotKill,
+			StartSec:  100,
+			EndSec:    110,
+			Tags:      []string{"long_range"},
+			KeyEvents: []KeyEvent{{Sec: 105.5, Type: "kill", Role: KeyEventRoleClimax}},
+		}
+		if p := d.Plan(clip, nil); p.Mode != ViewModeHeroChase || p.Reason != "rule:skillshot_long_range" || len(p.Cues) != 0 {
+			t.Fatalf("运行时关闭开关应降级为 hero_chase 且无 cue，实际 %+v", p)
+		}
+
+		t.Setenv("ALLOW_PLAYER_VIEW", "1")
+		if p := d.Plan(clip, nil); p.Mode != ViewModePlayerView || p.Reason != "rule:skillshot_long_range" || len(p.Cues) != 1 {
+			t.Fatalf("同一实例在运行时开启 ALLOW_PLAYER_VIEW=1 应输出 player_view + cue，实际 %+v", p)
+		}
+
+		t.Setenv("ALLOW_PLAYER_VIEW", "0")
+		if p := d.Plan(clip, nil); p.Mode != ViewModeHeroChase || p.Reason != "rule:skillshot_long_range" || len(p.Cues) != 0 {
+			t.Fatalf("同一实例在运行时重新关闭 ALLOW_PLAYER_VIEW=0 应再次降级为 hero_chase，实际 %+v", p)
+		}
+	})
 }
 
 func TestNormalizeCameraPlanAndIdempotency(t *testing.T) {
@@ -198,6 +226,55 @@ func TestNormalizeCameraPlanAndIdempotency(t *testing.T) {
 			t.Fatalf("主视角非 hero_chase 时，迁为 hero_chase 的 cue 应保留，实际 %+v", got)
 		}
 	})
+
+	t.Run("case_and_whitespace_player_view_variants_cannot_bypass", func(t *testing.T) {
+		t.Setenv("ALLOW_PLAYER_VIEW", "")
+		slot := 129
+		variants := []ViewMode{" player_view ", "Player_View", "PLAYER_VIEW"}
+		for _, v := range variants {
+			orig := &CameraPlan{
+				Mode:   v,
+				Reason: "  rule:skillshot_long_range  ",
+				Cues: []CameraCue{
+					{AtSec: 3.0, Mode: v},
+					{AtSec: 5.0, Mode: v, SubjectSlot: &slot},
+				},
+			}
+			once := NormalizeCameraPlan(orig)
+			twice := NormalizeCameraPlan(once)
+			if !reflect.DeepEqual(once, twice) {
+				t.Fatalf("变体 %q 迁移不满足幂等性: once=%+v twice=%+v", v, once, twice)
+			}
+			if once.Mode != ViewModeHeroChase || once.Reason != "rule:skillshot_long_range" {
+				t.Fatalf("变体 %q 应迁移为 hero_chase 且 trim Reason，实际 %+v", v, once)
+			}
+			if len(once.Cues) != 1 || once.Cues[0].Mode != ViewModeHeroChase || once.Cues[0].SubjectSlot == nil || *once.Cues[0].SubjectSlot != 129 {
+				t.Fatalf("变体 %q 的 cue 应过滤无参项并规范化带槽位项，实际 %+v", v, once.Cues)
+			}
+		}
+	})
+
+	t.Run("empty_and_unknown_mode_filter_redundant_hero_chase_cues", func(t *testing.T) {
+		t.Setenv("ALLOW_PLAYER_VIEW", "")
+		for _, rawMode := range []ViewMode{"", "   ", "unknown", "bogus_mode"} {
+			orig := &CameraPlan{
+				Mode: rawMode,
+				Cues: []CameraCue{
+					{AtSec: 3.0, Mode: ViewModeHeroChase},
+					{AtSec: 5.0, Mode: " HERO_CHASE "},
+					{AtSec: 7.0, Mode: "unknown_cue_mode"},
+				},
+			}
+			once := NormalizeCameraPlan(orig)
+			twice := NormalizeCameraPlan(once)
+			if !reflect.DeepEqual(once, twice) {
+				t.Fatalf("Mode=%q 迁移不满足幂等性: once=%+v twice=%+v", rawMode, once, twice)
+			}
+			if once.Mode != ViewModeHeroChase || once.Cues != nil {
+				t.Fatalf("Mode=%q 应规范为 hero_chase 并过滤冗余 cue，实际 %+v", rawMode, once)
+			}
+		}
+	})
 }
 
 func TestNormalizeHighlightsCameras(t *testing.T) {
@@ -230,6 +307,15 @@ func TestNormalizeHighlightsCameras(t *testing.T) {
 				Summary: "旧片段无镜头字段（第一视角）",
 				Camera:  nil,
 			},
+			{
+				ID:      "clip-4",
+				Summary: "大写空格变体测试（第一视角）",
+				Camera: &CameraPlan{
+					Mode:   " Player_View ",
+					Reason: "rule:skillshot_long_range",
+					Cues:   []CameraCue{{AtSec: 4.2, Mode: "PLAYER_VIEW"}},
+				},
+			},
 		},
 	}
 
@@ -251,6 +337,9 @@ func TestNormalizeHighlightsCameras(t *testing.T) {
 	}
 	if h.Clips[2].Summary != "旧片段无镜头字段" {
 		t.Fatalf("clip-3 Camera==nil 应清理（第一视角）后缀，实际 %q", h.Clips[2].Summary)
+	}
+	if h.Clips[3].Camera.Mode != ViewModeHeroChase || h.Clips[3].Camera.Cues != nil || h.Clips[3].Summary != "大写空格变体测试" {
+		t.Fatalf("clip-4 变体 Player_View 应迁移为 hero_chase、清空 cue 并清理后缀: %+v", h.Clips[3])
 	}
 	if !reflect.DeepEqual(snapOnce.Clips, h.Clips) {
 		t.Fatalf("NormalizeHighlightsCameras 应幂等: once=%+v twice=%+v", snapOnce.Clips, h.Clips)
@@ -319,6 +408,39 @@ func TestFindSkillshotImpactSecMultiKill(t *testing.T) {
 		sec, ok := findSkillshotImpactSec(clip, nil)
 		if !ok || sec != 108.5 {
 			t.Fatalf("无 tl 时应按 climax > Weight > 最晚时间戳选 108.5s，实际 ok=%v sec=%.2f", ok, sec)
+		}
+	})
+
+	t.Run("non_long_range_timeline_falls_back_to_key_events_before_tl_kill", func(t *testing.T) {
+		tl := baseTestTimeline()
+		tl.Kills = []KillRecord{
+			{Sec: 302.0, Attacker: tl.Target.HeroNPC, Target: "npc_dota_hero_axe", Distance: 900},
+			{Sec: 306.0, Attacker: tl.Target.HeroNPC, Target: "npc_dota_hero_lina", Distance: 500},
+		}
+		tl.Finalize()
+
+		// 时间线上无远距击杀时，优先使用 KeyEvents 中的 climax / 最高权重击杀（306.0s）。
+		clipWithKE := Clip{
+			Type:     TypeSkillshotKill,
+			StartSec: 300.0,
+			EndSec:   312.0,
+			KeyEvents: []KeyEvent{
+				{Sec: 302.0, Type: "kill", Role: KeyEventRoleSetup, Weight: 2.0},
+				{Sec: 306.0, Type: "kill", Role: KeyEventRoleClimax, Weight: 8.0},
+			},
+		}
+		if sec, ok := findSkillshotImpactSec(clipWithKE, tl); !ok || sec != 306.0 {
+			t.Fatalf("非远距场景应优先选用 KeyEvents 的 climax/高权重击杀 306.0s，实际 ok=%v sec=%.2f", ok, sec)
+		}
+
+		// 若 KeyEvents 也无 kill，才回退到时间线上距离最远的击杀（302.0s）。
+		clipNoKE := Clip{
+			Type:     TypeSkillshotKill,
+			StartSec: 300.0,
+			EndSec:   312.0,
+		}
+		if sec, ok := findSkillshotImpactSec(clipNoKE, tl); !ok || sec != 302.0 {
+			t.Fatalf("无 KeyEvents 时应回退到时间线最远击杀 302.0s，实际 ok=%v sec=%.2f", ok, sec)
 		}
 	})
 

@@ -283,6 +283,40 @@ func TestPhase4TuneCustomClipPreservesMetadata(t *testing.T) {
 			t.Fatalf("BuildCustomClips force_mode 应保留 player_view 与后缀: %+v", clips)
 		}
 	})
+
+	t.Run("case_and_whitespace_player_view_variants_migrated", func(t *testing.T) {
+		t.Setenv("ALLOW_PLAYER_VIEW", "")
+		for _, v := range []ViewMode{" player_view ", "Player_View", "PLAYER_VIEW"} {
+			clips := BuildCustomClips([]CustomClipInput{
+				{
+					StartSec: 160,
+					EndSec:   175,
+					Type:     TypeSkillshotKill,
+					Camera: &CameraPlan{
+						Mode:   v,
+						Reason: "rule:skillshot_long_range",
+						Cues:   []CameraCue{{AtSec: 5.0, Mode: v}},
+					},
+					Summary: "变体盲狙（第一视角）",
+				},
+			}, 30, 1000)
+			if len(clips) != 1 {
+				t.Fatalf("变体 %q 期望 1 段，实际 %d", v, len(clips))
+			}
+			c := clips[0]
+			if c.Camera == nil || c.Camera.Mode != ViewModeHeroChase || c.Camera.Cues != nil {
+				t.Fatalf("变体 %q 应经 BuildCustomClips 迁移为 hero_chase 且清空冗余 cue: %+v", v, c.Camera)
+			}
+			if c.Summary != "变体盲狙" {
+				t.Fatalf("变体 %q 应清理（第一视角）后缀，实际 %q", v, c.Summary)
+			}
+			// 验证幂等性
+			again := NormalizeCameraPlan(c.Camera)
+			if again.Mode != ViewModeHeroChase || again.Cues != nil {
+				t.Fatalf("变体 %q 二次规范化应幂等: %+v", v, again)
+			}
+		}
+	})
 }
 
 func TestPhase4TuneSummaryAndAbilityCN(t *testing.T) {

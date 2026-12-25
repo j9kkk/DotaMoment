@@ -50,7 +50,21 @@ func cloneCameraPlan(plan *CameraPlan) *CameraPlan {
 	return cp
 }
 
+func canonicalViewMode(raw ViewMode) ViewMode {
+	switch ViewMode(strings.ToLower(strings.TrimSpace(string(raw)))) {
+	case ViewModePlayerView:
+		return ViewModePlayerView
+	case ViewModeDirected:
+		return ViewModeDirected
+	case ViewModeFree:
+		return ViewModeFree
+	default:
+		return ViewModeHeroChase
+	}
+}
+
 // NormalizeCameraPlan 对单段 CameraPlan 执行幂等迁移，返回深拷贝后的新指针（plan == nil 时返回 nil）。
+// 会先对 Reason 做 TrimSpace、对 Mode 与各 Cue.Mode 做 TrimSpace+ToLower 规范化（空或未知模式归为 hero_chase）；
 // 当 AllowPlayerViewEnabled() 为 false 且 plan.Reason != "force_mode" 时：
 //   - 将 player_view 迁移为 hero_chase；
 //   - 将 cues 中的 player_view 迁移为 hero_chase；
@@ -60,6 +74,11 @@ func NormalizeCameraPlan(plan *CameraPlan) *CameraPlan {
 		return nil
 	}
 	out := cloneCameraPlan(plan)
+	out.Reason = strings.TrimSpace(out.Reason)
+	out.Mode = canonicalViewMode(out.Mode)
+	for i := range out.Cues {
+		out.Cues[i].Mode = canonicalViewMode(out.Cues[i].Mode)
+	}
 	if AllowPlayerViewEnabled() || out.Reason == "force_mode" {
 		return out
 	}
@@ -130,19 +149,16 @@ type DirectorConfig struct {
 }
 
 // DefaultDirectorConfig 返回默认镜头导演配置：
-// 默认统一使用 hero_chase（远距/盲杀保留 rule:skillshot_long_range 原因标记）；
-// 当 ALLOW_PLAYER_VIEW 启用时，远距离/屏外盲杀/跳刀预判等高光自动切换为 player_view。
+// L2 规则声明远距/屏外盲杀/跳刀预判的目标模式为 player_view，运行时由 CameraDirector.Plan
+// 根据 ALLOW_PLAYER_VIEW 统一决策：默认（关闭）降级为 hero_chase（保留 rule:skillshot_long_range），
+// 显式开启 ALLOW_PLAYER_VIEW 时启用 player_view。
 func DefaultDirectorConfig() DirectorConfig {
-	skillshotMode := ViewModeHeroChase
-	if AllowPlayerViewEnabled() {
-		skillshotMode = ViewModePlayerView
-	}
 	return DirectorConfig{
 		Rules: []CameraRule{
 			{
 				Name:        "skillshot_long_range",
 				RequireTags: []string{"long_range", "blink_read", "fog_blind", "offscreen_kill", "global_snipe", "fog_prediction", "camera_pan"},
-				Mode:        skillshotMode,
+				Mode:        ViewModePlayerView,
 				Reason:      "rule:skillshot_long_range",
 			},
 		},
@@ -158,7 +174,7 @@ type CameraDirector struct {
 
 // NewCameraDirector 构造镜头导演。
 func NewCameraDirector(cfg DirectorConfig) *CameraDirector {
-	if cfg.DefaultMode == "" {
+	if strings.TrimSpace(string(cfg.DefaultMode)) == "" {
 		cfg.DefaultMode = ViewModeHeroChase
 	}
 	return &CameraDirector{cfg: cfg}
@@ -167,9 +183,9 @@ func NewCameraDirector(cfg DirectorConfig) *CameraDirector {
 // Plan 为单段 Clip 生成 CameraPlan。
 func (d *CameraDirector) Plan(clip Clip, tl *MatchTimeline) *CameraPlan {
 	// L1: 全局强制覆盖
-	if d.cfg.ForceMode != "" {
+	if fm := strings.TrimSpace(string(d.cfg.ForceMode)); fm != "" {
 		return &CameraPlan{
-			Mode:   d.cfg.ForceMode,
+			Mode:   canonicalViewMode(ViewMode(fm)),
 			Reason: "force_mode",
 		}
 	}
@@ -178,15 +194,15 @@ func (d *CameraDirector) Plan(clip Clip, tl *MatchTimeline) *CameraPlan {
 
 	// L2: 标签/类型规则（按声明顺序首次命中生效）
 	for _, rule := range d.cfg.Rules {
-		if rule.Mode == "" {
+		if strings.TrimSpace(string(rule.Mode)) == "" {
 			continue
 		}
 		if ruleMatchesClip(rule, clip) {
-			reason := rule.Reason
+			reason := strings.TrimSpace(rule.Reason)
 			if reason == "" {
 				reason = "rule:" + rule.Name
 			}
-			mode := rule.Mode
+			mode := canonicalViewMode(rule.Mode)
 			if !allowPV && mode == ViewModePlayerView {
 				mode = ViewModeHeroChase
 			}
@@ -230,7 +246,8 @@ func (d *CameraDirector) Plan(clip Clip, tl *MatchTimeline) *CameraPlan {
 
 	// L3: 场景级默认模式
 	if len(d.cfg.SceneDefaults) > 0 {
-		if mode, ok := d.cfg.SceneDefaults[clip.Type]; ok && mode != "" {
+		if rawMode, ok := d.cfg.SceneDefaults[clip.Type]; ok && strings.TrimSpace(string(rawMode)) != "" {
+			mode := canonicalViewMode(rawMode)
 			if !allowPV && mode == ViewModePlayerView {
 				mode = ViewModeHeroChase
 			}
@@ -244,8 +261,8 @@ func (d *CameraDirector) Plan(clip Clip, tl *MatchTimeline) *CameraPlan {
 	}
 
 	// L4: 全局兜底模式
-	mode := d.cfg.DefaultMode
-	if mode == "" || (!allowPV && mode == ViewModePlayerView) {
+	mode := canonicalViewMode(d.cfg.DefaultMode)
+	if !allowPV && mode == ViewModePlayerView {
 		mode = ViewModeHeroChase
 	}
 	plan := &CameraPlan{
@@ -342,7 +359,7 @@ func findSkillshotImpactSec(clip Clip, tl *MatchTimeline) (float64, bool) {
 				bestTLSec = k.Sec
 			}
 		}
-		if hasTLKill && (bestTLIsLong || bestTLDist > 0) {
+		if hasTLKill && bestTLIsLong {
 			return bestTLSec, true
 		}
 	}

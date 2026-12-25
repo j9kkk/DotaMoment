@@ -7,8 +7,9 @@ from dataclasses import dataclass
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+import catalog_loader  # noqa: E402
 import heroes  # noqa: E402
-from heroes import HERO_CN_MAP, format_kda, format_result_cn, hero_cn, hero_display_name  # noqa: E402
+from heroes import format_kda, format_result_cn, hero_cn, hero_display_name  # noqa: E402
 
 
 @dataclass
@@ -20,9 +21,12 @@ class _DummyMeta:
 
 
 class HeroCNTests(unittest.TestCase):
-    def test_hero_table_covers_full_dota2_roster(self):
-        self.assertGreaterEqual(len(HERO_CN_MAP), 126)
-        for slug, cn in HERO_CN_MAP.items():
+    def test_no_hardcoded_maps_and_catalog_covers_full_dota2_roster(self):
+        self.assertFalse(hasattr(heroes, "HERO_CN_MAP"))
+        self.assertFalse(hasattr(heroes, "CLIP_LABEL_CN"))
+        cat = catalog_loader.load_catalog()
+        self.assertGreaterEqual(len(cat.hero_cn_by_slug), 128)
+        for slug, cn in cat.hero_cn_by_slug.items():
             self.assertTrue(slug and slug == slug.lower(), slug)
             self.assertTrue(cn and cn.strip(), slug)
 
@@ -85,6 +89,10 @@ class FormatStatsTests(unittest.TestCase):
         self.assertEqual(format_kda({}), "")
         self.assertEqual(format_kda(None), "")
         self.assertEqual(format_kda({"kills": True, "deaths": False}), "")
+        # Highlights v2 nested kda object (including 0-death and null)
+        self.assertEqual(format_kda({"kda": {"kills": 14, "deaths": 0, "assists": 9}}), "14 / 0 / 9")
+        self.assertEqual(format_kda({"kda": {"kills": 0, "deaths": 0, "assists": 0}}), "0 / 0 / 0")
+        self.assertEqual(format_kda({"kda": None}), "")
         # Object / dataclass support
         self.assertEqual(format_kda(_DummyMeta(kills=10, deaths=1, assists=9)), "10 / 1 / 9")
         self.assertEqual(format_kda(_DummyMeta()), "")
@@ -131,8 +139,6 @@ class FormatStatsTests(unittest.TestCase):
         self.assertEqual(heroes.clip_label_cn("clutch_interrupt"), "极限断大")
         self.assertEqual(heroes.clip_label_cn("TP COUNTERGANK"), "千里支援")
         self.assertEqual(heroes.clip_label_cn("tp_countergank"), "千里支援")
-        self.assertEqual(heroes.CLIP_LABEL_CN["CLUTCH INTERRUPT"], "极限断大")
-        self.assertEqual(heroes.CLIP_LABEL_CN["TP COUNTERGANK"], "千里支援")
         self.assertEqual(heroes.clip_label_cn("SKIRMISH"), "连续收割")
         self.assertEqual(heroes.clip_label_cn("skirmish"), "连续收割")
         self.assertEqual(heroes.clip_label_cn("CUSTOM CLIP"), "自定义高光")
@@ -151,15 +157,8 @@ class FormatStatsTests(unittest.TestCase):
         self.assertIsNone(heroes.find_hero_portrait("npc_dota_hero_nonexistent_xyz", tpl_mod.default_templates_dir()))
 
     def test_all_go_heroes_resolve_slug_cn_and_valid_portrait(self):
-        import json as _json
-        renderer_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-        catalog_json = os.path.join(renderer_dir, "catalog.json")
-        if os.path.isfile(catalog_json):
-            with open(catalog_json, "r", encoding="utf-8") as fh:
-                cat = _json.load(fh)
-            entries = [(h["npc"], h["cn"]) for h in cat.get("heroes", [])]
-        else:
-            entries = [("npc_dota_hero_" + slug, cn) for slug, cn in sorted(HERO_CN_MAP.items())]
+        cat = catalog_loader.load_catalog()
+        entries = [("npc_dota_hero_" + slug, cn) for slug, cn in sorted(cat.hero_cn_by_slug.items())]
         self.assertGreaterEqual(len(entries), 128)
 
         import templates as tpl_mod
@@ -169,7 +168,7 @@ class FormatStatsTests(unittest.TestCase):
         for npc, expected_cn in entries:
             slug = heroes.hero_slug(npc)
             self.assertTrue(slug, npc)
-            self.assertIn(slug, HERO_CN_MAP, npc)
+            self.assertIn(slug, cat.hero_cn_by_slug, npc)
             self.assertEqual(hero_cn(npc), expected_cn, npc)
             portrait = heroes.find_hero_portrait(npc, templates_dir)
             if not portrait:

@@ -374,35 +374,11 @@ class RendererWiringTests(unittest.TestCase):
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 
-    def test_clips_signature_parity_with_and_without_cues_and_label_cn_summary(self):
-        import hashlib
+    def test_master_v2_cues_invalidation_and_highlights_snapshot_sidecar(self):
         import json
-        c_plain = Clip(
-            id="clip-1", label="DOUBLE KILL", start_tick=1000, end_tick=1600,
-            start_sec=33.3, end_sec=53.3, camera_mode="player_view",
-        )
-        # 1. No cues: byte-for-byte identical to legacy SHA-256
-        expected_no_cues = hashlib.sha256(b"clip-1|1000|1600|player_view").hexdigest()
-        self.assertEqual(recorder.clips_signature([c_plain]), expected_no_cues)
+        # Go is sole signature authority; Python must NOT implement clips_signature
+        self.assertFalse(hasattr(recorder, "clips_signature"))
 
-        # 2. With cues: canonical sorted JSON array appended after `|`
-        c_with_cues = Clip(
-            id="clip-1", label="SKILLSHOT KILL", start_tick=1000, end_tick=1600,
-            start_sec=33.3, end_sec=53.3, camera_mode="player_view",
-            camera={
-                "mode": "player_view",
-                "cues": [
-                    {"at_sec": 4.25, "mode": "directed", "subject_slot": 128, "shoulder_view": True},
-                    {"at_sec": 2.1, "mode": "hero_chase"},
-                ],
-            },
-        )
-        expected_line = 'clip-1|1000|1600|player_view|[[2100,"hero_chase",-1,0],[4250,"directed",128,1]]'
-        expected_with_cues = hashlib.sha256(expected_line.encode("utf-8")).hexdigest()
-        self.assertEqual(recorder.clips_signature([c_with_cues]), expected_with_cues)
-        self.assertNotEqual(expected_with_cues, expected_no_cues)
-
-        # 3. parse_highlights preserves label_cn & summary on ClipSpec and persist_master writes them
         payload = {
             **HIGHLIGHTS,
             "clips": [
@@ -414,6 +390,7 @@ class RendererWiringTests(unittest.TestCase):
                     "summary": "瞬断谜团黑洞扭转局势",
                     "camera": {
                         "mode": "player_view",
+                        "reason": "rule:skillshot",
                         "cues": [{"at_sec": 2.1, "mode": "hero_chase"}],
                     },
                 },
@@ -431,13 +408,31 @@ class RendererWiringTests(unittest.TestCase):
             with open(src, "wb") as fh:
                 fh.write(b"fake-mp4-data")
             meta = recorder.parse_match_meta(payload)
+            go_sig = "ab" * 32
             with mock.patch.object(recorder, "probe_duration", return_value=12.0):
-                r.persist_master(tmp, clips, [src], meta, 30)
-            with open(os.path.join(tmp, recorder.TIMELINE_NAME), encoding="utf-8") as fh:
-                tl = json.load(fh)
-            self.assertEqual(tl["clips"][0]["label_cn"], "极限断大")
-            self.assertEqual(tl["clips"][0]["summary"], "瞬断谜团黑洞扭转局势")
-            self.assertIsNotNone(r.load_master(tmp, clips))
+                r.persist_master(tmp, clips, [src], meta, 30, signature=go_sig, highlights_snapshot=payload)
+            with open(os.path.join(tmp, recorder.MASTER_MANIFEST_NAME), encoding="utf-8") as fh:
+                mf = json.load(fh)
+            self.assertEqual(mf["schema_version"], 2)
+            self.assertEqual(mf["signature"], go_sig)
+            self.assertEqual(mf["clips"][0]["camera"]["mode"], "player_view")
+            self.assertEqual(mf["clips"][0]["camera"]["cues"], [{"at_sec": 2.1, "mode": "hero_chase"}])
+            # Sidecar highlights.snapshot.json preserves display metadata
+            with open(os.path.join(tmp, recorder.HIGHLIGHTS_SNAPSHOT_NAME), encoding="utf-8") as sfh:
+                snap = json.load(sfh)
+            self.assertEqual(snap["clips"][0]["summary"], "瞬断谜团黑洞扭转局势")
+            self.assertIsNotNone(r.load_master(tmp, clips, expected_signature=go_sig))
+            # Positional clip.id change MUST NOT invalidate master cache (D-05)
+            clips_renamed_id = [
+                Clip(
+                    id="clip-99", label=clips[0].label,
+                    start_tick=clips[0].start_tick, end_tick=clips[0].end_tick,
+                    start_sec=clips[0].start_sec, end_sec=clips[0].end_sec,
+                    camera_mode="player_view",
+                    camera={"mode": "player_view", "reason": "rule:skillshot", "cues": [{"at_sec": 2.1, "mode": "hero_chase"}]},
+                ),
+            ]
+            self.assertIsNotNone(r.load_master(tmp, clips_renamed_id, expected_signature=go_sig))
             # Changing camera cues MUST invalidate master cache
             clips_diff_cue = [
                 Clip(
@@ -706,36 +701,37 @@ class MasterTapeTests(unittest.TestCase):
     def _publish(self):
         import json
         with mock.patch.object(recorder, "probe_duration", return_value=30.0):
-            self.r.persist_master(self.dir, self.clips, self._recorded(), self.meta,
-                                  self.tick_rate)
-        timeline = os.path.join(self.dir, recorder.TIMELINE_NAME)
-        with open(timeline) as fh:
-            return json.load(fh), timeline
+            self.r.persist_master(
+                self.dir, self.clips, self._recorded(), self.meta,
+                self.tick_rate, signature="c" * 64, highlights_snapshot=HIGHLIGHTS,
+            )
+        manifest_path = os.path.join(self.dir, recorder.MASTER_MANIFEST_NAME)
+        with open(manifest_path, encoding="utf-8") as fh:
+            return json.load(fh), manifest_path
 
-    def test_persist_writes_clips_and_timeline(self):
-        timeline, path = self._publish()
-        self.assertEqual(timeline["schema_version"], 1)
-        self.assertEqual(timeline["match_id"], 8000000000)
-        self.assertEqual(timeline["steam32_id"], 123456789)
-        self.assertEqual(timeline["player_slot"], 128)
-        self.assertEqual(timeline["hero_name"], "npc_dota_hero_magnataur")
-        self.assertEqual(timeline["tick_rate"], 30)
-        self.assertEqual(timeline["size"], "1920x1080")
-        self.assertEqual(timeline["fps"], 60)
-        self.assertEqual(timeline["hud_mode"], "clean")
-        self.assertEqual([c["file"] for c in timeline["clips"]], ["clip-01.mp4", "clip-02.mp4"])
-        first = timeline["clips"][0]
-        self.assertEqual(first["id"], "clip-1")
-        self.assertEqual(first["type"], "triple_kill")
-        self.assertEqual(first["label"], "TRIPLE KILL")
+    def test_persist_writes_clips_and_master_manifest_v2(self):
+        manifest, path = self._publish()
+        self.assertEqual(manifest["schema_version"], 2)
+        self.assertEqual(manifest["match_id"], 8000000000)
+        self.assertEqual(manifest["steam32_id"], 123456789)
+        self.assertEqual(manifest["signature"], "c" * 64)
+        self.assertEqual(manifest["recorder_profile"], {
+            "width": 1920, "height": 1080, "fps": 60, "hud_mode": "clean",
+        })
+        self.assertEqual(manifest["storage_backend"], "local")
+        self.assertEqual([c["file"] for c in manifest["clips"]], ["clip-01.mp4", "clip-02.mp4"])
+        first = manifest["clips"][0]
+        self.assertNotIn("id", first, "master.json v2 must not store positional clip id")
         self.assertEqual(first["start_tick"], 45000)
         self.assertEqual(first["end_tick"], 45900)
         self.assertEqual(first["duration_sec"], 30.0)
-        self.assertEqual(first["score"], 50)
+        self.assertEqual(len(first["sha256"]), 64)
+        self.assertEqual(first["camera"]["mode"], "hero_chase")
         self.assertEqual(os.listdir(self.dir).count("clip-01.mp4"), 1)
+        self.assertTrue(os.path.isfile(os.path.join(self.dir, recorder.HIGHLIGHTS_SNAPSHOT_NAME)))
         self.assertFalse([f for f in os.listdir(self.dir) if f.endswith(".tmp")],
                          "原子落盘后不得残留 .tmp")
-        self.assertTrue(path.endswith("8000000000_123456789/timeline.json"))
+        self.assertTrue(path.endswith("8000000000_123456789/master.json"))
 
     def test_load_master_hits_after_persist(self):
         self._publish()
@@ -746,35 +742,40 @@ class MasterTapeTests(unittest.TestCase):
     def test_load_master_rejects_mismatches(self):
         import json
         _, path = self._publish()
-        with open(path) as fh:
+        with open(path, encoding="utf-8") as fh:
             good = json.load(fh)
+        good_prof = good["recorder_profile"]
         cases = {
-            "hud_mode": dict(good, hud_mode="raw"),
-            "size": dict(good, size="1280x720"),
-            "fps": dict(good, fps=30),
-            "fps_not_a_number": dict(good, fps="sixty"),
-            "fps_list": dict(good, fps=[60]),
-            "fps_dict": dict(good, fps={"value": 60}),
-            "fps_missing": {k: v for k, v in good.items() if k != "fps"},
-            "schema": dict(good, schema_version=2),
+            "hud_mode": dict(good, recorder_profile=dict(good_prof, hud_mode="raw")),
+            "size": dict(good, recorder_profile=dict(good_prof, width=1280, height=720)),
+            "fps": dict(good, recorder_profile=dict(good_prof, fps=30)),
+            "fps_not_a_number": dict(good, recorder_profile=dict(good_prof, fps="sixty")),
+            "fps_list": dict(good, recorder_profile=dict(good_prof, fps=[60])),
+            "fps_dict": dict(good, recorder_profile=dict(good_prof, fps={"value": 60})),
+            "fps_missing": dict(good, recorder_profile={k: v for k, v in good_prof.items() if k != "fps"}),
+            "schema": dict(good, schema_version=1),
             "clip_order": dict(good, clips=[good["clips"][1], good["clips"][0]]),
             "clip_ticks": dict(good, clips=[dict(good["clips"][0], start_tick=1),
                                             good["clips"][1]]),
             "clip_count": dict(good, clips=good["clips"][:1]),
         }
         for label, bad in cases.items():
-            with open(path, "w") as fh:
+            with open(path, "w", encoding="utf-8") as fh:
                 json.dump(bad, fh)
             self.assertIsNone(self.r.load_master(self.dir, self.clips), label)
-        os.remove(os.path.join(self.dir, "clip-02.mp4"))
-        with open(path, "w") as fh:
+        with open(path, "w", encoding="utf-8") as fh:
             json.dump(good, fh)
+        self.assertIsNone(
+            self.r.load_master(self.dir, self.clips, expected_signature="f" * 64),
+            "signature mismatch",
+        )
+        os.remove(os.path.join(self.dir, "clip-02.mp4"))
         self.assertIsNone(self.r.load_master(self.dir, self.clips), "missing clip file")
         open(os.path.join(self.dir, "clip-02.mp4"), "wb").close()
         self.assertIsNone(self.r.load_master(self.dir, self.clips), "empty clip file")
-        with open(path, "w") as fh:
+        with open(path, "w", encoding="utf-8") as fh:
             fh.write("{not json")
-        self.assertIsNone(self.r.load_master(self.dir, self.clips), "corrupt timeline")
+        self.assertIsNone(self.r.load_master(self.dir, self.clips), "corrupt manifest")
         self.assertIsNone(self.r.load_master(os.path.join(self.tmp, "nope"), self.clips))
 
     def test_render_reuses_master_and_skips_dota(self):
@@ -866,7 +867,7 @@ class MasterTapeTests(unittest.TestCase):
         self.assertEqual(seen["paths"], [os.path.join(self.dir, "clip-01.mp4"),
                                          os.path.join(self.dir, "clip-02.mp4")])
         self.assertTrue(os.path.isfile(out))
-        self.assertTrue(os.path.isfile(os.path.join(self.dir, "timeline.json")))
+        self.assertTrue(os.path.isfile(os.path.join(self.dir, recorder.MASTER_MANIFEST_NAME)))
 
     def test_master_hit_unaffected_by_render_options_and_forwards_to_compositor(self):
         self._publish()
@@ -946,25 +947,16 @@ class CameraMasterTapeTests(unittest.TestCase):
         target_clips = clips if clips is not None else self.clips
         with mock.patch.object(recorder, "probe_duration", return_value=30.0):
             self.r.persist_master(self.dir, target_clips, self._recorded(), self.meta, self.tick_rate)
-        timeline = os.path.join(self.dir, recorder.TIMELINE_NAME)
-        with open(timeline, encoding="utf-8") as fh:
-            return json.load(fh), timeline
+        manifest_path = os.path.join(self.dir, recorder.MASTER_MANIFEST_NAME)
+        with open(manifest_path, encoding="utf-8") as fh:
+            return json.load(fh), manifest_path
 
-    def test_load_master_legacy_reuse_and_camera_mode_invalidation(self):
+    def test_load_master_camera_mode_invalidation_and_reload(self):
         import json
-        timeline, path = self._publish()
-        self.assertEqual(timeline["clips"][0]["camera_mode"], "hero_chase")
+        manifest, _path = self._publish()
+        self.assertEqual(manifest["clips"][0]["camera"]["mode"], "hero_chase")
 
-        # 1. Legacy timeline.json (no camera_mode or camera key) stays 100% reusable for hero_chase clips
-        legacy = json.loads(json.dumps(timeline))
-        for c in legacy["clips"]:
-            c.pop("camera_mode", None)
-            c.pop("camera", None)
-        with open(path, "w", encoding="utf-8") as fh:
-            json.dump(legacy, fh)
-        self.assertIsNotNone(self.r.load_master(self.dir, self.clips))
-
-        # 2. Upgrading a clip to player_view MUST invalidate the legacy hero_chase master tape
+        # 1. Upgrading a clip to player_view MUST invalidate the hero_chase master tape
         upgraded = [
             Clip(
                 id=self.clips[0].id, label=self.clips[0].label,
@@ -978,12 +970,11 @@ class CameraMasterTapeTests(unittest.TestCase):
         ]
         self.assertIsNone(self.r.load_master(self.dir, upgraded))
 
-        # 3. Persisting player_view clips stores camera/camera_mode/tags and hits on reload,
+        # 2. Persisting player_view clips stores camera.mode/reason and hits on reload,
         #    while rejecting fallback back to hero_chase.
         saved, _ = self._publish(upgraded)
-        self.assertEqual(saved["clips"][0]["camera_mode"], "player_view")
         self.assertEqual(saved["clips"][0]["camera"]["mode"], "player_view")
-        self.assertEqual(saved["clips"][0]["tags"], ["long_range"])
+        self.assertEqual(saved["clips"][0]["camera"]["reason"], "rule:skillshot_long_range")
         self.assertIsNotNone(self.r.load_master(self.dir, upgraded))
         self.assertIsNone(self.r.load_master(self.dir, self.clips))
 
@@ -1357,13 +1348,12 @@ class CaptureStatsTests(unittest.TestCase):
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 
-    def test_persist_master_writes_capture_stats_without_breaking_schema_or_signature(self):
+    def test_persist_master_writes_capture_stats_without_breaking_v2_schema(self):
         import json
         tmp = tempfile.mkdtemp(prefix="rec-master-stats-")
         try:
             clips, _, tick_rate = parse_highlights(HIGHLIGHTS)
             meta = recorder.parse_match_meta(HIGHLIGHTS)
-            sig_before = recorder.clips_signature(clips)
             r = ReplayRenderer(
                 outputs_dir=os.path.join(tmp, "out"),
                 work_dir=os.path.join(tmp, "work"),
@@ -1378,20 +1368,20 @@ class CaptureStatsTests(unittest.TestCase):
                     fh.write(b"fake-video-data")
             stats_1 = {"total_frames": 1800, "dup_frames": 18, "dup_ratio": 0.01, "eff_fps": 59.4, "max_dup_run": 1}
             r._clip_capture_stats[p1] = stats_1
-            # p2 has no capture_stats -> must be omitted from timeline.json
+            # p2 has no capture_stats -> must be omitted from master.json
 
             mdir = r.master_dir(meta)
             with mock.patch.object(recorder, "probe_duration", return_value=30.0):
-                r.persist_master(mdir, clips, [p1, p2], meta, tick_rate)
+                r.persist_master(mdir, clips, [p1, p2], meta, tick_rate, signature="d" * 64)
 
-            with open(os.path.join(mdir, recorder.TIMELINE_NAME), encoding="utf-8") as fh:
-                tl = json.load(fh)
-            self.assertEqual(tl["schema_version"], 1)
-            self.assertEqual(recorder.clips_signature(clips), sig_before)
-            self.assertEqual(tl["clips"][0]["capture_stats"], stats_1)
-            self.assertNotIn("capture_stats", tl["clips"][1])
+            with open(os.path.join(mdir, recorder.MASTER_MANIFEST_NAME), encoding="utf-8") as fh:
+                mf = json.load(fh)
+            self.assertEqual(mf["schema_version"], 2)
+            self.assertEqual(mf["signature"], "d" * 64)
+            self.assertEqual(mf["clips"][0]["capture_stats"], stats_1)
+            self.assertNotIn("capture_stats", mf["clips"][1])
             # Master tape with capture_stats stays 100% reusable by load_master
-            self.assertIsNotNone(r.load_master(mdir, clips))
+            self.assertIsNotNone(r.load_master(mdir, clips, expected_signature="d" * 64))
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 

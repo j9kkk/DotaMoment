@@ -42,10 +42,11 @@ import tempfile
 import threading
 import time
 import urllib.parse
-from typing import Callable, Dict, Optional
+from typing import Any, Callable, Dict, Iterable, Mapping, Optional, Sequence, Tuple
 
 import requests
 
+import asset_cache
 import compositor
 import cover
 import recorder
@@ -55,6 +56,12 @@ import vconsole
 log = logging.getLogger("worker")
 
 AUTH_ERROR_MSG = "worker 鉴权失败 (401)，请检查 WORKER_TOKEN 配置"
+PROTOCOL_ERROR_MSG = "worker 协议版本不兼容 (426 Upgrade Required)，请升级 renderer 镜像"
+WORKER_PROTOCOL_VERSION = 2
+DEFAULT_WORKER_FEATURES: Tuple[str, ...] = (
+    "segmenter.standard",
+    "segmenter.montage",
+)
 
 
 def format_user_error(exc: Exception) -> str:
@@ -84,6 +91,10 @@ class WorkerStopped(RuntimeError):
 
 class WorkerAuthError(requests.HTTPError):
     """Raised when the control plane rejects worker credentials with 401."""
+
+
+class WorkerProtocolError(requests.HTTPError):
+    """Raised when the control plane rejects worker protocol version with 426."""
 
 
 def _default_poster_time(video_path: str,
@@ -235,7 +246,9 @@ class ControlPlane:
                  worker_token: Optional[str] = None,
                  worker_id: Optional[str] = None,
                  capability: Optional[str] = None,
-                 accept_reuse_on_gpu: Optional[bool] = None) -> None:
+                 accept_reuse_on_gpu: Optional[bool] = None,
+                 node_id: Optional[str] = None,
+                 features: Optional[Sequence[str]] = None) -> None:
         self.base_url = base_url.rstrip("/")
         self.session = session or requests.Session()
         self.timeout = timeout
@@ -252,6 +265,20 @@ class ControlPlane:
         if accept_reuse_on_gpu is None:
             accept_reuse_on_gpu = os.environ.get("GPU_WORKER_ACCEPT_REUSE", "1").strip().lower() not in ("0", "false", "no", "off")
         self.accept_reuse_on_gpu = bool(accept_reuse_on_gpu)
+        if node_id is None:
+            node_id = (
+                os.environ.get("MASTER_NODE_ID", "").strip()
+                or os.environ.get("WORKER_NODE_ID", "").strip()
+                or "local"
+            )
+        self.node_id = str(node_id).strip() or "local"
+        if features is None:
+            env_feats = os.environ.get("WORKER_FEATURES", "").strip()
+            if env_feats:
+                features = [f.strip() for f in env_feats.split(",") if f.strip()]
+            else:
+                features = list(DEFAULT_WORKER_FEATURES)
+        self.features: Tuple[str, ...] = tuple(dict.fromkeys(str(f).strip() for f in features if str(f).strip()))
         # A container-wide HTTP_PROXY must not be applied to the control plane on
         # loopback (the renderer image exports the host proxy for Steam/CDN).
         host = urllib.parse.urlparse(self.base_url).hostname
@@ -265,6 +292,8 @@ class ControlPlane:
                 headers["X-Worker-ID"] = self.worker_id
             headers["X-Worker-Capability"] = self.capability
             headers["X-Worker-Accept-Reuse"] = "1" if self.accept_reuse_on_gpu else "0"
+            headers["X-Worker-Node-ID"] = self.node_id
+            headers["X-Worker-Protocol-Version"] = str(WORKER_PROTOCOL_VERSION)
 
     def _url(self, path: str) -> str:
         if path.startswith("http://") or path.startswith("https://"):
@@ -272,14 +301,46 @@ class ControlPlane:
         return self.base_url + (path if path.startswith("/") else "/" + path)
 
     def claim(self) -> Optional[Dict]:
-        resp = self.session.post(self._url("/api/worker/claim"), timeout=self.timeout)
+        payload = {
+            "worker_id": self.worker_id,
+            "node_id": self.node_id,
+            "protocol_version": WORKER_PROTOCOL_VERSION,
+            "capabilities": [self.capability],
+            "features": list(self.features),
+        }
+        resp = self.session.post(
+            self._url("/api/worker/claim"),
+            json=payload,
+            timeout=self.timeout,
+        )
         if resp.status_code == 204:
             return None
         if resp.status_code == 401:
             log.error(AUTH_ERROR_MSG)
             raise WorkerAuthError(AUTH_ERROR_MSG, response=resp)
+        if resp.status_code == 426:
+            log.error("%s: %s", PROTOCOL_ERROR_MSG, resp.text[:200])
+            raise WorkerProtocolError(PROTOCOL_ERROR_MSG, response=resp)
         resp.raise_for_status()
         return resp.json()
+
+    def fetch_asset_by_sha256(self, digest: str) -> Iterable[bytes]:
+        """Stream a content-addressed template asset from ``GET /api/worker/assets/sha256/{hash}``."""
+        sha = str(digest or "").strip().lower()
+        if not asset_cache.is_valid_sha256(sha):
+            raise asset_cache.AssetCacheError("非法素材 SHA-256: %r" % (digest,))
+        with self.session.get(
+            self._url("/api/worker/assets/sha256/%s" % sha),
+            stream=True,
+            timeout=120,
+        ) as resp:
+            if resp.status_code == 401:
+                log.error("%s (fetch_asset sha256=%s)", AUTH_ERROR_MSG, sha[:12])
+                raise WorkerAuthError(AUTH_ERROR_MSG, response=resp)
+            resp.raise_for_status()
+            for chunk in resp.iter_content(chunk_size=1 << 16):
+                if chunk:
+                    yield chunk
 
     def heartbeat(self, job_id: str, stage: str, progress: int,
                   message: str = "",
@@ -384,26 +445,101 @@ class ControlPlane:
         except ValueError:
             return {"ok": True}
 
-    def upload_master_to_s3(self, match_id: int, steam32_id: int, master_dir: str,
-                            hud_mode: str, size: str, fps: int, clips_hash: str) -> bool:
-        """Upload local master tape files via control-plane presigned PUT URLs and commit index."""
-        tl_path = os.path.join(master_dir, recorder.TIMELINE_NAME)
-        if not os.path.isfile(tl_path):
-            return False
-        with open(tl_path, "r", encoding="utf-8") as fh:
+    def _read_master_dir_payload(self, master_dir: str) -> Optional[Tuple[Dict[str, Any], Optional[Dict[str, Any]], Dict[str, str], int]]:
+        """Read ``master.json``, optional ``highlights.snapshot.json``, and clip file sizes."""
+        mf_path = os.path.join(master_dir, recorder.MASTER_MANIFEST_NAME)
+        if not os.path.isfile(mf_path):
+            return None
+        with open(mf_path, "r", encoding="utf-8") as fh:
             manifest = json.load(fh)
         entries = manifest.get("clips") or []
-        files_meta = [{"name": recorder.TIMELINE_NAME, "content_type": "application/json"}]
-        file_paths = {recorder.TIMELINE_NAME: tl_path}
-        total_bytes = os.path.getsize(tl_path)
+        file_paths: Dict[str, str] = {recorder.MASTER_MANIFEST_NAME: mf_path}
+        total_bytes = os.path.getsize(mf_path)
+        snap_data: Optional[Dict[str, Any]] = None
+        snap_path = os.path.join(master_dir, recorder.HIGHLIGHTS_SNAPSHOT_NAME)
+        if os.path.isfile(snap_path):
+            with open(snap_path, "r", encoding="utf-8") as sfh:
+                snap_data = json.load(sfh)
+            file_paths[recorder.HIGHLIGHTS_SNAPSHOT_NAME] = snap_path
+            total_bytes += os.path.getsize(snap_path)
         for item in entries:
             name = os.path.basename(str(item.get("file") or ""))
             full = os.path.join(master_dir, name)
             if not name or not os.path.isfile(full):
-                return False
-            files_meta.append({"name": name, "content_type": "video/mp4"})
+                return None
             file_paths[name] = full
             total_bytes += os.path.getsize(full)
+        return manifest, snap_data, file_paths, total_bytes
+
+    def commit_local_master(
+        self,
+        match_id: int,
+        steam32_id: int,
+        master_dir: str,
+        signature: str,
+        *,
+        recorder_profile: Optional[Mapping[str, Any]] = None,
+        analysis_id: str = "",
+        analyzer_version: str = "",
+    ) -> bool:
+        """Register a locally persisted v2 master tape in the control plane ``master_tapes`` index."""
+        loaded = self._read_master_dir_payload(master_dir)
+        if loaded is None:
+            return False
+        manifest, snap_data, _file_paths, total_bytes = loaded
+        prof = dict(recorder_profile or manifest.get("recorder_profile") or {})
+        payload: Dict[str, Any] = {
+            "match_id": int(match_id),
+            "steam32_id": int(steam32_id),
+            "storage_backend": "local",
+            "node_id": self.node_id,
+            "local_dir": master_dir,
+            "recorder_profile": prof,
+            "signature": signature,
+            "clips_hash": signature,
+            "manifest": manifest,
+            "total_bytes": int(total_bytes),
+        }
+        if snap_data is not None:
+            payload["highlights_snapshot"] = snap_data
+        if analysis_id:
+            payload["analysis_id"] = str(analysis_id)
+        av = str(analyzer_version or manifest.get("analyzer_version") or "").strip()
+        if av:
+            payload["analyzer_version"] = av
+        resp = self.session.post(
+            self._url("/api/worker/masters/commit"),
+            json=payload,
+            timeout=self.timeout,
+        )
+        if resp.status_code in (401, 404):
+            return False
+        resp.raise_for_status()
+        return True
+
+    def upload_master_to_s3(
+        self,
+        match_id: int,
+        steam32_id: int,
+        master_dir: str,
+        hud_mode: str,
+        size: str,
+        fps: int,
+        clips_hash: str,
+        *,
+        recorder_profile: Optional[Mapping[str, Any]] = None,
+        analysis_id: str = "",
+        analyzer_version: str = "",
+    ) -> bool:
+        """Upload local v2 master tape (clips + ``highlights.snapshot.json`` + ``master.json``) to S3 and commit."""
+        loaded = self._read_master_dir_payload(master_dir)
+        if loaded is None:
+            return False
+        manifest, snap_data, file_paths, total_bytes = loaded
+        files_meta = []
+        for name in file_paths:
+            ct = "application/json" if name.endswith(".json") else "video/mp4"
+            files_meta.append({"name": name, "content_type": ct})
 
         resp = self.session.post(
             self._url("/api/worker/masters/presign-upload"),
@@ -433,45 +569,72 @@ class ControlPlane:
                 put_resp = requests.put(put_url, data=fh, headers={"Content-Type": ct}, timeout=600)
                 put_resp.raise_for_status()
 
+        prof = dict(recorder_profile or manifest.get("recorder_profile") or {})
+        commit_body: Dict[str, Any] = {
+            "match_id": int(match_id),
+            "steam32_id": int(steam32_id),
+            "storage_backend": "s3",
+            "node_id": "s3",
+            "hud_mode": hud_mode,
+            "size": size,
+            "fps": int(fps),
+            "recorder_profile": prof,
+            "signature": clips_hash,
+            "clips_hash": clips_hash,
+            "storage_prefix": storage_prefix,
+            "manifest": manifest,
+            "total_bytes": int(total_bytes),
+        }
+        if snap_data is not None:
+            commit_body["highlights_snapshot"] = snap_data
+        if analysis_id:
+            commit_body["analysis_id"] = str(analysis_id)
+        av = str(analyzer_version or manifest.get("analyzer_version") or "").strip()
+        if av:
+            commit_body["analyzer_version"] = av
         commit_resp = self.session.post(
             self._url("/api/worker/masters/commit"),
-            json={
-                "match_id": int(match_id),
-                "steam32_id": int(steam32_id),
-                "hud_mode": hud_mode,
-                "size": size,
-                "fps": int(fps),
-                "clips_hash": clips_hash,
-                "storage_prefix": storage_prefix,
-                "manifest": manifest,
-                "total_bytes": int(total_bytes),
-            },
+            json=commit_body,
             timeout=self.timeout,
         )
         commit_resp.raise_for_status()
         return True
 
-    def download_master_from_s3(self, match_id: int, steam32_id: int,
-                                master_dir: str, expected_clips_hash: str) -> bool:
-        """Fetch a matching remote S3 master tape into local ``master_dir`` atomically."""
-        resp = self.session.get(
-            self._url("/api/worker/masters/%d/%d/presign-download" % (int(match_id), int(steam32_id))),
-            timeout=self.timeout,
-        )
+    def download_master_from_s3(
+        self,
+        match_id: int,
+        steam32_id: int,
+        master_dir: str,
+        expected_clips_hash: str,
+        *,
+        remote_url: Optional[str] = None,
+    ) -> bool:
+        """Fetch a matching remote S3 v2 master tape into local ``master_dir`` atomically."""
+        if remote_url:
+            url = self._url(remote_url)
+        else:
+            path = "/api/worker/masters/%d/%d/presign-download" % (int(match_id), int(steam32_id))
+            if expected_clips_hash:
+                path += "?signature=" + urllib.parse.quote(expected_clips_hash, safe="")
+            url = self._url(path)
+        resp = self.session.get(url, timeout=self.timeout)
         if resp.status_code != 200:
             return False
         data = resp.json()
         if not data.get("available"):
             return False
-        remote_hash = str(data.get("clips_hash") or "")
+        remote_hash = str(data.get("signature") or data.get("clips_hash") or "")
         if expected_clips_hash and remote_hash and remote_hash != expected_clips_hash:
             return False
         files = data.get("files") or []
         if not files:
             return False
         os.makedirs(master_dir, exist_ok=True)
-        # Download clips first, publish timeline.json last so load_master never sees a partial tape.
-        ordered = sorted(files, key=lambda x: (1 if x.get("name") == recorder.TIMELINE_NAME else 0, str(x.get("name") or "")))
+        # Download clips & snapshot first, publish master.json LAST so load_master never sees a partial tape.
+        ordered = sorted(
+            files,
+            key=lambda x: (1 if x.get("name") == recorder.MASTER_MANIFEST_NAME else 0, str(x.get("name") or "")),
+        )
         for item in ordered:
             name = os.path.basename(str(item.get("name") or ""))
             get_url = str(item.get("get_url") or "")
@@ -479,13 +642,23 @@ class ControlPlane:
                 return False
             dst = os.path.join(master_dir, name)
             tmp = dst + ".s3tmp"
-            with requests.get(get_url, stream=True, timeout=600) as r:
-                r.raise_for_status()
-                with open(tmp, "wb") as fh:
-                    for chunk in r.iter_content(chunk_size=1 << 20):
-                        if chunk:
-                            fh.write(chunk)
-            os.replace(tmp, dst)
+            try:
+                with requests.get(get_url, stream=True, timeout=600) as r:
+                    r.raise_for_status()
+                    with open(tmp, "wb") as fh:
+                        for chunk in r.iter_content(chunk_size=1 << 20):
+                            if chunk:
+                                fh.write(chunk)
+                        fh.flush()
+                        os.fsync(fh.fileno())
+                os.replace(tmp, dst)
+            except BaseException:
+                try:
+                    if os.path.exists(tmp):
+                        os.unlink(tmp)
+                except OSError:
+                    pass
+                raise
         return True
 
 
@@ -559,7 +732,10 @@ class RenderWorker:
                  worker_id: Optional[str] = None,
                  capability: Optional[str] = None,
                  accept_reuse_on_gpu: Optional[bool] = None,
-                 master_sync_enabled: Optional[bool] = None) -> None:
+                 master_sync_enabled: Optional[bool] = None,
+                 node_id: Optional[str] = None,
+                 features: Optional[Sequence[str]] = None,
+                 asset_cache_dir: Optional[str] = None) -> None:
         if capability is None:
             capability = os.environ.get("WORKER_CAPABILITY", WORKER_CAP_FULL)
         self.capability = normalize_worker_capability(capability)
@@ -568,7 +744,9 @@ class RenderWorker:
         self.master_sync_enabled = bool(master_sync_enabled)
         self.plane = plane or ControlPlane(
             server_url, worker_token=worker_token, worker_id=worker_id,
-            capability=self.capability, accept_reuse_on_gpu=accept_reuse_on_gpu)
+            capability=self.capability, accept_reuse_on_gpu=accept_reuse_on_gpu,
+            node_id=node_id, features=features)
+        self.node_id = getattr(self.plane, "node_id", None) or (node_id or "local")
         self.dota2_dir = dota2_dir
         self.work_dir = work_dir
         self.outputs_dir = outputs_dir
@@ -579,6 +757,12 @@ class RenderWorker:
         self.clips_dir = clips_dir or os.environ.get("CLIPS_DIR", "/data/clips")
         self.templates_dir = (templates_dir or os.environ.get("TEMPLATES_DIR")
                               or templates.default_templates_dir())
+        self.asset_cache_dir = (
+            asset_cache_dir
+            or os.environ.get("ASSET_CACHE_DIR")
+            or os.path.join(self.work_dir, "asset-cache")
+        )
+        self.asset_cache = asset_cache.AssetCache(self.asset_cache_dir)
         self.hud_mode = hud_mode or os.environ.get("HUD_MODE", recorder.HUD_MODE_CLEAN)
         if force_rerecord is None:
             force_rerecord = os.environ.get("FORCE_RERECORD", "0") == "1"
@@ -601,10 +785,27 @@ class RenderWorker:
                 lock.release()
         return _ctx()
 
-    def _default_renderer(self, progress, template: templates.Template,
-                          dem_resolver: Optional[Callable[[], str]] = None) -> recorder.ReplayRenderer:
-        fetcher = self.plane.download_master_from_s3 if self.master_sync_enabled else None
+    def _default_renderer(
+        self,
+        progress,
+        template: templates.Template,
+        dem_resolver: Optional[Callable[[], str]] = None,
+        *,
+        master_directive: Optional[Mapping[str, Any]] = None,
+    ) -> recorder.ReplayRenderer:
+        directive_action = (
+            str(master_directive.get("action") or "").strip().lower()
+            if isinstance(master_directive, Mapping)
+            else ""
+        )
+        allow_remote_fetch = self.master_sync_enabled or directive_action == "reuse_s3"
+        fetcher = self.plane.download_master_from_s3 if allow_remote_fetch else None
         publisher = self.plane.upload_master_to_s3 if self.master_sync_enabled else None
+        local_committer = (
+            self.plane.commit_local_master
+            if hasattr(self.plane, "commit_local_master")
+            else None
+        )
         return recorder.ReplayRenderer(
             dota2_dir=self.dota2_dir, outputs_dir=self.outputs_dir,
             work_dir=tempfile.mkdtemp(prefix="render-", dir=self.work_dir),
@@ -618,7 +819,9 @@ class RenderWorker:
             progress=progress,
             diag_dir=os.path.join(self.work_dir, "failed"),
             compose_only=(self.capability == WORKER_CAP_COMPOSE_ONLY),
+            node_id=self.node_id,
             gpu_lock_factory=self._gpu_lock_cm,
+            local_master_committer=local_committer,
             remote_master_fetcher=fetcher,
             remote_master_publisher=publisher,
             dem_resolver=dem_resolver)
@@ -653,7 +856,7 @@ class RenderWorker:
     def _claim(self) -> Optional[Dict]:
         try:
             return self.plane.claim()
-        except WorkerAuthError:
+        except (WorkerAuthError, WorkerProtocolError):
             self._stop.wait(max(self.poll_interval * 4, 30.0))
             return None
         except requests.RequestException as exc:
@@ -661,17 +864,50 @@ class RenderWorker:
             self._stop.wait(max(self.poll_interval, 2.0))
             return None
 
+    def _resolve_template(self, job: Dict) -> templates.Template:
+        """Build a ``Template`` from Claim v2 ``template_snapshot`` + ``AssetCache``, or fall back by id."""
+        snapshot = job.get("template_snapshot")
+        if isinstance(snapshot, Mapping):
+            tid = str(snapshot.get("id") or "").strip()
+            fetcher = (
+                self.plane.fetch_asset_by_sha256
+                if hasattr(self.plane, "fetch_asset_by_sha256")
+                else None
+            )
+            resolved_assets = self.asset_cache.ensure_template_assets(
+                snapshot,
+                fetcher=fetcher,
+                templates_dir=self.templates_dir,
+            )
+            return templates.Template.from_snapshot(
+                snapshot,
+                directory=os.path.join(self.templates_dir, tid) if tid else "",
+                resolved_assets=resolved_assets,
+            )
+        template_id = str(job.get("template_id") or templates.default_template_id())
+        return templates.load_template(template_id, self.templates_dir)
+
     # -- one job ------------------------------------------------------------ #
     def process(self, job: Dict) -> None:
         job_id = str(job.get("job_id") or "")
         if not job_id:
             log.error("claim returned a job without job_id: %r", job)
             return
-        template_id = str(job.get("template_id") or templates.DEFAULT_TEMPLATE_ID)
+        snapshot = job.get("template_snapshot")
+        template_id = (
+            str(snapshot.get("id") or "")
+            if isinstance(snapshot, Mapping)
+            else str(job.get("template_id") or "")
+        )
         raw_opts = job.get("render_options")
         render_options = dict(raw_opts) if isinstance(raw_opts, dict) else None
-        log.info("job %s: match=%s steam32=%s template=%s options=%s", job_id, job.get("match_id"),
-                 job.get("steam32_id"), template_id, render_options or {})
+        master_directive = job.get("master") if isinstance(job.get("master"), Mapping) else None
+        analysis_id = str(job.get("analysis_id") or "")
+        log.info("job %s: match=%s steam32=%s template=%s master_action=%s options=%s",
+                 job_id, job.get("match_id"), job.get("steam32_id"),
+                 template_id or "<default>",
+                 (master_directive.get("action") if master_directive else "legacy"),
+                 render_options or {})
         cancelled_by_plane = threading.Event()
 
         def abort_active_render() -> None:
@@ -708,9 +944,9 @@ class RenderWorker:
         renderer = None
         outer_lock: Optional[GpuRenderLock] = None
         try:
-            # Resolve the template first: a missing/invalid template must fail
-            # the job with a clear reason without waiting for the GPU lock.
-            template = templates.load_template(template_id, self.templates_dir)
+            # Resolve the template first (consuming Claim v2 template_snapshot + AssetCache):
+            # a missing/invalid template or corrupted asset fails fast without taking GPU lock.
+            template = self._resolve_template(job)
             if cancelled_by_plane.is_set():
                 log.info("job %s aborted before render start", job_id)
                 return
@@ -720,6 +956,7 @@ class RenderWorker:
                 renderer = self._default_renderer(
                     progress, template,
                     dem_resolver=lambda: self._resolve_replay(job, work, progress),
+                    master_directive=master_directive,
                 )
             else:
                 # Backward-compatible path for custom/mock renderer_factory in tests.
@@ -743,11 +980,14 @@ class RenderWorker:
                     log.info("job %s aborted before render start", job_id)
                     return
 
+            render_kwargs: Dict[str, Any] = {}
             if render_options:
-                video = renderer.render(job.get("highlights") or {}, dem, job_id,
-                                        render_options=render_options)
-            else:
-                video = renderer.render(job.get("highlights") or {}, dem, job_id)
+                render_kwargs["render_options"] = render_options
+            if master_directive is not None and recorder._accepts_kwarg(renderer.render, "master_directive"):
+                render_kwargs["master_directive"] = master_directive
+            if analysis_id and recorder._accepts_kwarg(renderer.render, "analysis_id"):
+                render_kwargs["analysis_id"] = analysis_id
+            video = renderer.render(job.get("highlights") or {}, dem, job_id, **render_kwargs)
 
             # Release outer lock (if any) immediately after render() so poster/cover/upload never block GPU.
             if outer_lock is not None:

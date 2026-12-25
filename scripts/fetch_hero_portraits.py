@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Fetch official Dota 2 hero portraits from Valve CDN into templates/_assets/heroes/.
 
-Defaults to fetching the complete Dota 2 hero roster parsed from
-``internal/analyzer/heroes.go`` (merged with ``renderer/heroes.py::HERO_CN_MAP``),
+Defaults to fetching the complete Dota 2 hero roster from
+``renderer/catalog.json`` (via ``catalog_loader``),
 and optionally merges live OpenDota ``/api/heroes`` when ``--opendota`` is set.
 Existing valid PNG files are skipped unless ``--force`` is set.
 """
@@ -22,7 +22,8 @@ from typing import Iterable, List, Tuple
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(REPO_ROOT, "renderer"))
 
-from heroes import HERO_CN_MAP, hero_slug  # noqa: E402
+import catalog_loader  # noqa: E402
+from heroes import hero_slug  # noqa: E402
 
 VALVE_HERO_CDN = "https://cdn.cloudflare.steamstatic.com/apps/dota2/images/dota_react/heroes/%s.png"
 OPENDOTA_HEROES_API = "https://api.opendota.com/api/heroes"
@@ -72,9 +73,7 @@ def load_heroes_from_opendota(timeout: int = 15) -> List[str]:
 
 
 def collect_all_hero_slugs(include_opendota: bool = False) -> List[str]:
-    raw: List[str] = []
-    raw.extend(load_heroes_from_go())
-    raw.extend(HERO_CN_MAP.keys())
+    raw: List[str] = list(catalog_loader.load_catalog().hero_cn_by_slug.keys())
     if include_opendota:
         raw.extend(load_heroes_from_opendota())
     seen = set()

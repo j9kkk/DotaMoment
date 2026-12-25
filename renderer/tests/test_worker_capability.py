@@ -52,34 +52,43 @@ class ScopedGpuLockAndCapabilityTests(unittest.TestCase):
     def _publish_local_master(self):
         mdir = os.path.join(self.clips_dir, "96001_40001")
         os.makedirs(mdir, exist_ok=True)
-        with open(os.path.join(mdir, "clip-01.mp4"), "wb") as fh:
+        clip_path = os.path.join(mdir, "clip-01.mp4")
+        with open(clip_path, "wb") as fh:
             fh.write(b"x" * 128)
-        tl = {
-            "schema_version": 1,
+        prof = recorder.build_recorder_profile(1920, 1080, 60, "clean")
+        manifest = {
+            "schema_version": recorder.MASTER_SCHEMA_VERSION,
             "match_id": 96001,
             "steam32_id": 40001,
-            "hud_mode": "clean",
-            "size": "1920x1080",
-            "fps": 60,
+            "signature": "a" * 64,
+            "recorder_profile": prof,
+            "recorder_profile_hash": recorder.recorder_profile_hash(prof),
+            "storage_backend": "local",
+            "node_id": "local",
+            "analyzer_version": "v2.0.0",
+            "created_at": 1700000000,
             "clips": [
                 {
-                    "id": "clip-1",
                     "file": "clip-01.mp4",
                     "start_tick": 1000,
                     "end_tick": 1600,
-                    "camera_mode": "hero_chase",
+                    "duration_sec": 20.0,
+                    "sha256": hashlib.sha256(b"x" * 128).hexdigest(),
+                    "camera": {"mode": "hero_chase", "reason": "default"},
                 }
             ],
         }
-        with open(os.path.join(mdir, "timeline.json"), "w", encoding="utf-8") as fh:
-            json.dump(tl, fh)
+        with open(os.path.join(mdir, recorder.MASTER_MANIFEST_NAME), "w", encoding="utf-8") as fh:
+            json.dump(manifest, fh)
         return mdir
 
-    def test_clips_signature_matches_go_contract(self):
-        clips, _, _ = recorder.parse_highlights(SAMPLE_HIGHLIGHTS)
-        sig = recorder.clips_signature(clips)
-        expected = hashlib.sha256(b"clip-1|1000|1600|hero_chase").hexdigest()
-        self.assertEqual(sig, expected)
+    def test_python_has_no_clips_signature_and_profile_hash_matches_go(self):
+        self.assertFalse(hasattr(recorder, "clips_signature"))
+        prof = recorder.build_recorder_profile(1920, 1080, 60, "clean")
+        expected = hashlib.sha256(
+            b'{"width":1920,"height":1080,"fps":60,"hud_mode":"clean"}'
+        ).hexdigest()
+        self.assertEqual(recorder.recorder_profile_hash(prof), expected)
 
     def test_master_hit_never_acquires_gpu_lock(self):
         self._publish_local_master()

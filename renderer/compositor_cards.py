@@ -12,6 +12,10 @@ from compositor_assets import (
     _paste_portrait_badge, _require_pil,
     find_font, format_text, load_font, wrap_text,
 )
+from style_registry import (
+    CALLOUT_STYLES, CARD_STYLES, HEADLINE_STYLES,
+    get_callout_theme, get_card_theme, get_headline_theme,
+)
 from templates import Template
 
 def _gradient_canvas(width: int, height: int,
@@ -24,6 +28,7 @@ def _gradient_canvas(width: int, height: int,
     return Image.composite(bottom, base, mask)
 
 
+@CARD_STYLES.register("esports_pro", "phonk_dark")
 def _render_esports_card_png(template: Template, kind: str, context: Mapping[str, Any],
                              out_path: str) -> str:
     """Render an esports-broadcast / Phonk intro or outro card with KDA & portrait."""
@@ -31,18 +36,16 @@ def _render_esports_card_png(template: Template, kind: str, context: Mapping[str
     w, h = template.width, template.height
     unit = min(w, h)
     accent = _hex_to_rgb(template.badge.accent_color)
-    is_phonk = card.style == "phonk_dark"
+    theme = get_card_theme(card.style)
 
-    top_bg = (9, 6, 14) if is_phonk else (8, 12, 22)
-    bot_bg = (22, 9, 24) if is_phonk else (18, 26, 44)
-    canvas = _gradient_canvas(w, h, top_bg, bot_bg).convert("RGBA")
+    canvas = _gradient_canvas(w, h, theme.top_bg, theme.bottom_bg).convert("RGBA")
 
     # Atmospheric radial accent spotlight behind centre
     spot = Image.new("RGBA", (w, h), (0, 0, 0, 0))
     sd = ImageDraw.Draw(spot)
     rx, ry = int(w * 0.42), int(h * 0.28)
     sd.ellipse((w // 2 - rx, h // 2 - ry, w // 2 + rx, h // 2 + ry),
-               fill=accent + (52 if is_phonk else 42,))
+               fill=accent + (theme.spot_alpha,))
     if ImageFilter is not None:
         spot = spot.filter(ImageFilter.GaussianBlur(radius=max(32, int(unit * 0.08))))
     canvas.alpha_composite(spot)
@@ -50,12 +53,11 @@ def _render_esports_card_png(template: Template, kind: str, context: Mapping[str
     # Diagonal esports energy slashes & corner frame brackets
     deco = Image.new("RGBA", (w, h), (0, 0, 0, 0))
     dd = ImageDraw.Draw(deco)
-    slash_alpha = 26 if is_phonk else 20
     dd.polygon([(int(w * 0.72), 0), (int(w * 0.86), 0),
-                (int(w * 0.62), h), (int(w * 0.48), h)], fill=accent + (slash_alpha,))
+                (int(w * 0.62), h), (int(w * 0.48), h)], fill=accent + (theme.slash_alpha,))
     dd.polygon([(int(w * 0.89), 0), (int(w * 0.93), 0),
                 (int(w * 0.69), h), (int(w * 0.65), h)], fill=(255, 255, 255, 16))
-    if is_phonk:
+    if theme.scanlines:
         for sy in range(0, h, 8):
             dd.line([(0, sy), (w, sy)], fill=(0, 0, 0, 34), width=1)
     # Corner L-brackets
@@ -118,7 +120,7 @@ def _render_esports_card_png(template: Template, kind: str, context: Mapping[str
     title_lines = wrap_text(draw, title, title_font, int(w * 0.84))[:2]
     title_line_h = int(title_font.size * 1.18)
     for line in title_lines:
-        if is_phonk:
+        if theme.rgb_split_title:
             draw.text((w // 2 - 4, cursor_y + title_line_h // 2), line, font=title_font,
                       fill=(0, 245, 212, 180), anchor="mm")
             draw.text((w // 2 + 4, cursor_y + title_line_h // 2), line, font=title_font,
@@ -189,14 +191,11 @@ def _render_esports_card_png(template: Template, kind: str, context: Mapping[str
     return out_path
 
 
-def render_card_png(template: Template, kind: str, context: Mapping[str, Any],
-                    out_path: str) -> str:
-    """Render the intro or outro card at the template's exact canvas size."""
-    if kind not in ("intro", "outro"):
-        raise ValueError("kind 必须是 intro/outro，实际 %r" % (kind,))
+@CARD_STYLES.register("classic")
+def _render_classic_card_png(template: Template, kind: str, context: Mapping[str, Any],
+                             out_path: str) -> str:
+    """Render the classic gradient intro/outro card."""
     card = template.intro if kind == "intro" else template.outro
-    if card.style in ("esports_pro", "phonk_dark"):
-        return _render_esports_card_png(template, kind, context, out_path)
     w, h = template.width, template.height
     unit = min(w, h)
     img = _gradient_canvas(w, h)
@@ -243,7 +242,18 @@ def render_card_png(template: Template, kind: str, context: Mapping[str, Any],
     return out_path
 
 
+def render_card_png(template: Template, kind: str, context: Mapping[str, Any],
+                    out_path: str) -> str:
+    """Render the intro or outro card via :data:`style_registry.CARD_STYLES`."""
+    if kind not in ("intro", "outro"):
+        raise ValueError("kind 必须是 intro/outro，实际 %r" % (kind,))
+    card = template.intro if kind == "intro" else template.outro
+    renderer = CARD_STYLES.resolve(card.style)
+    return renderer(template, kind, context, out_path)
 
+
+
+@HEADLINE_STYLES.register("douyin_viral", "phonk_cyber")
 def _render_viral_headline_png(template: Template, context: Mapping[str, Any],
                                out_path: str) -> str:
     """Render viral Douyin / Phonk vertical framing PNG respecting Douyin safe zones.
@@ -264,7 +274,7 @@ def _render_viral_headline_png(template: Template, context: Mapping[str, Any],
     w, h = template.width, template.height
     accent_rgb = _hex_to_rgb(hl.accent_color or template.badge.accent_color)
     secondary_rgb = _hex_to_rgb(hl.secondary_color or "#ffffff")
-    is_phonk = hl.style == "phonk_cyber"
+    theme = get_headline_theme(hl.style)
 
     top_title = format_text(hl.top_title_template, context).strip()
     top_subtitle = format_text(hl.top_subtitle_template, context).strip()
@@ -277,8 +287,8 @@ def _render_viral_headline_png(template: Template, context: Mapping[str, Any],
     # Top scrim strictly above gameplay band
     if fg_y0 > 24:
         top_alpha = Image.linear_gradient("L").resize((w, fg_y0)).point(
-            lambda v: int((255 - v) * (215 if is_phonk else 195) / 255))
-        top_scrim = Image.new("RGBA", (w, fg_y0), (10, 6, 16, 0) if is_phonk else (6, 10, 20, 0))
+            lambda v: int((255 - v) * theme.top_scrim_alpha / 255))
+        top_scrim = Image.new("RGBA", (w, fg_y0), theme.scrim_rgb + (0,))
         top_scrim.putalpha(top_alpha)
         img.alpha_composite(top_scrim, (0, 0))
 
@@ -287,7 +297,7 @@ def _render_viral_headline_png(template: Template, context: Mapping[str, Any],
     if bot_h > 24:
         bot_alpha = Image.linear_gradient("L").resize((w, bot_h)).point(
             lambda v: int(v * 175 / 255))
-        bot_scrim = Image.new("RGBA", (w, bot_h), (10, 6, 16, 0) if is_phonk else (6, 10, 20, 0))
+        bot_scrim = Image.new("RGBA", (w, bot_h), theme.scrim_rgb + (0,))
         bot_scrim.putalpha(bot_alpha)
         img.alpha_composite(bot_scrim, (0, fg_y1))
 
@@ -300,7 +310,7 @@ def _render_viral_headline_png(template: Template, context: Mapping[str, Any],
     top_start = max(int(h * 0.072), 120)
     top_limit = max(top_start + 80, fg_y0 - 22)
 
-    if is_phonk:
+    if theme.ghost_hero_bg:
         ghost = str(context.get("hero_name") or "DOTA 2").upper()
         gfont = load_font(find_font(True), max(54, int(w * 0.125)))
         draw.text((w // 2, min(top_limit - 40, top_start + 95)), ghost,
@@ -330,9 +340,8 @@ def _render_viral_headline_png(template: Template, context: Mapping[str, Any],
             pill_h = min(row_h, (pb[3] - pb[1]) + 26)
             py0 = cur_y + (row_h - pill_h) // 2
             pill_w = min(pill_w, int(w * 0.88) - (pw_port + gap))
-            fill_bg = (22, 8, 24, 215) if is_phonk else (12, 18, 32, 220)
             draw.rounded_rectangle((rx, py0, rx + pill_w, py0 + pill_h),
-                                   radius=pill_h // 2, fill=fill_bg,
+                                   radius=pill_h // 2, fill=theme.pill_bg,
                                    outline=accent_rgb + (235,), width=2)
             draw.text((rx + pill_w // 2, py0 + pill_h // 2), pill_text,
                       font=pfont, fill=accent_rgb + (255,), anchor="mm")
@@ -355,7 +364,7 @@ def _render_viral_headline_png(template: Template, context: Mapping[str, Any],
 
         for idx_l, line in enumerate(lines):
             cy = ty + lh // 2
-            if is_phonk:
+            if theme.rgb_split_title:
                 draw = ImageDraw.Draw(img)
                 draw.text((w // 2 - 4, cy), line, font=tfont,
                           fill=(0, 245, 212, 200), anchor="mm")
@@ -413,9 +422,8 @@ def _render_viral_headline_png(template: Template, context: Mapping[str, Any],
             plate_h = sh + 28
             px0 = left_margin
             py0 = dock_y
-            bg_col = (16, 8, 22, 225) if is_phonk else (10, 14, 24, 225)
             draw.rounded_rectangle((px0, py0, px0 + plate_w, py0 + plate_h),
-                                   radius=12, fill=bg_col,
+                                   radius=12, fill=theme.dock_bg,
                                    outline=accent_rgb + (180,), width=2)
             draw.rounded_rectangle((px0 + 10, py0 + 8, px0 + 17, py0 + plate_h - 8),
                                    radius=3, fill=accent_rgb + (255,))
@@ -440,18 +448,12 @@ def _render_viral_headline_png(template: Template, context: Mapping[str, Any],
     return out_path
 
 
-
-def render_headline_png(template: Template, context: Mapping[str, Any],
-                        out_path: str) -> str:
-    """Render a full-frame transparent PNG for Douyin-style top/bottom headlines.
-
-    Leaves the centre gameplay band completely transparent so the Dota 2 footage
-    is never occluded while framing it with a bold top title and bottom stats bar.
-    """
+@HEADLINE_STYLES.register("classic")
+def _render_classic_headline_png(template: Template, context: Mapping[str, Any],
+                                 out_path: str) -> str:
+    """Render the classic transparent top/bottom headline overlay."""
     _require_pil()
     hl = template.headline
-    if hl.style in ("douyin_viral", "phonk_cyber"):
-        return _render_viral_headline_png(template, context, out_path)
     w, h = template.width, template.height
     unit = min(w, h)
     accent_rgb = _hex_to_rgb(hl.accent_color or template.badge.accent_color)
@@ -553,8 +555,17 @@ def render_headline_png(template: Template, context: Mapping[str, Any],
     return out_path
 
 
-def render_callout_png(template: Template, text: str, out_path: str,
-                       *, label_cn: str = "") -> str:
+def render_headline_png(template: Template, context: Mapping[str, Any],
+                        out_path: str) -> str:
+    """Render a full-frame transparent PNG via :data:`style_registry.HEADLINE_STYLES`."""
+    _require_pil()
+    renderer = HEADLINE_STYLES.resolve(template.headline.style)
+    return renderer(template, context, out_path)
+
+
+@CALLOUT_STYLES.register("esports_bar", "phonk_bar", "minimal_caption")
+def _render_themed_callout_png(template: Template, text: str, out_path: str,
+                               *, label_cn: str = "") -> str:
     """Render a semi-transparent esports lower-third PNG card for ``clip.summary``."""
     _require_pil()
     summary = " ".join(str(text or "").split())
@@ -565,8 +576,7 @@ def render_callout_png(template: Template, text: str, out_path: str,
     unit = min(w, h)
     accent = _hex_to_rgb(template.badge.accent_color)
     style = getattr(template.callout, "style", "esports_bar")
-    is_phonk = style == "phonk_bar"
-    is_minimal = style == "minimal_caption"
+    theme = get_callout_theme(style)
 
     font_size = max(22, int(round(unit * 0.029)))
     font = load_font(find_font(True), font_size)
@@ -576,7 +586,7 @@ def render_callout_png(template: Template, text: str, out_path: str,
     probe = ImageDraw.Draw(Image.new("RGBA", (8, 8)))
 
     tag_text = " ".join(str(label_cn or "").split())
-    if len(tag_text) > 8 or is_minimal:
+    if len(tag_text) > 8 or theme.hide_tag:
         tag_text = ""
 
     pad_x = max(18, int(font_size * 0.75))
@@ -611,15 +621,8 @@ def render_callout_png(template: Template, text: str, out_path: str,
     img = Image.new("RGBA", (plate_w, plate_h), (0, 0, 0, 0))
     draw = ImageDraw.Draw(img)
 
-    if is_phonk:
-        bg_rgba = (16, 8, 22, 214)
-        border_rgba = accent + (225,)
-    elif is_minimal:
-        bg_rgba = (8, 12, 20, 185)
-        border_rgba = (255, 255, 255, 70)
-    else:
-        bg_rgba = (10, 15, 28, 208)
-        border_rgba = accent + (195,)
+    bg_rgba = theme.bg_rgba
+    border_rgba = theme.fixed_border if theme.fixed_border is not None else accent + (theme.border_alpha,)
 
     draw.rounded_rectangle(
         (1, 1, plate_w - 2, plate_h - 2),
@@ -657,6 +660,15 @@ def render_callout_png(template: Template, text: str, out_path: str,
     os.makedirs(os.path.dirname(out_path) or ".", exist_ok=True)
     img.save(out_path, "PNG")
     return out_path
+
+
+def render_callout_png(template: Template, text: str, out_path: str,
+                       *, label_cn: str = "") -> str:
+    """Render a combat callout PNG via :data:`style_registry.CALLOUT_STYLES`."""
+    _require_pil()
+    style = getattr(template.callout, "style", "esports_bar")
+    renderer = CALLOUT_STYLES.resolve(style)
+    return renderer(template, text, out_path, label_cn=label_cn)
 
 
 

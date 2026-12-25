@@ -32,7 +32,6 @@ from ffmpeg.overlays import (
     watermark_overlay_xy,
 )
 from ffmpeg.segmenters import (
-    HIGH_IMPACT_TYPES,
     MontageSegmenter,
     Segmenter,
     StandardSegmenter,
@@ -50,7 +49,6 @@ from ffmpeg.segmenters import (
 __all__ = [
     "ComposePlan",
     "GraphicAndAudioInputs",
-    "HIGH_IMPACT_TYPES",
     "InputRegistry",
     "MontagePlan",
     "MontageSegmenter",

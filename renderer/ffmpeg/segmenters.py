@@ -6,6 +6,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
 
 import audio_beats
 import montage
+from catalog_loader import is_high_impact_scene
 from compositor_assets import _fg_band_rect, quality_encode_args
 from ffmpeg.audio import _audio_chain, _phase_audio_chain, append_bgm_and_sfx_filters
 from ffmpeg.encode import finalize_ffmpeg_cmd
@@ -23,8 +24,6 @@ from ffmpeg.graph import (
 from ffmpeg.overlays import append_common_overlays
 from templates import Template
 
-HIGH_IMPACT_TYPES = frozenset({"rampage", "ultra_kill", "burst_delete"})
-
 
 def _clip_eligible_for_hit_stop(
     label: str,
@@ -33,9 +32,7 @@ def _clip_eligible_for_hit_stop(
 ) -> bool:
     if float(clip_score or 0.0) >= 50.0:
         return True
-    norm_type = str(clip_type or "").strip().lower().replace(" ", "_")
-    norm_lbl = str(label or "").strip().lower().replace(" ", "_")
-    return norm_type in HIGH_IMPACT_TYPES or norm_lbl in HIGH_IMPACT_TYPES
+    return is_high_impact_scene(clip_type=clip_type, label=label)
 
 
 # --------------------------------------------------------------------------- #

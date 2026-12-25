@@ -13,7 +13,7 @@ from __future__ import annotations
 import json
 import os
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Dict, List, Mapping, Optional, Tuple
 
 from heroes import (
@@ -21,7 +21,6 @@ from heroes import (
     hero_display_name, hero_slug,
 )
 
-DEFAULT_TEMPLATE_ID = "cinema-combat-16x9"
 TEMPLATE_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
 RESOLVED_BUNDLE_FILENAME = "resolved_templates.json"
 
@@ -187,14 +186,53 @@ class Template:
     status: str = "ga"
     tags: Tuple[str, ...] = ()
     assets: Tuple[AssetRef, ...] = ()
-    required_features: Tuple[str, ...] = ("base_v2",)
+    required_features: Tuple[str, ...] = ("segmenter.standard",)
     events: Tuple[EventPlugin, ...] = ()
+    resolved_assets: Tuple[Tuple[str, str], ...] = ()
+
+    def with_resolved_assets(self, asset_map: Mapping[str, str]) -> "Template":
+        """Return a copy of this template with ``AssetCache`` resolved local paths."""
+        items = tuple(sorted((str(k).replace("\\", "/"), str(v)) for k, v in asset_map.items() if k and v))
+        return replace(self, resolved_assets=items)
+
+    def resolve_asset(self, rel_path: str) -> Optional[str]:
+        """Look up a pre-fetched local asset path from ``resolved_assets``."""
+        if not rel_path or not self.resolved_assets:
+            return None
+        norm = str(rel_path).strip().replace("\\", "/")
+        while norm.startswith("./"):
+            norm = norm[2:]
+        while norm.startswith("../"):
+            norm = norm[3:]
+        asset_dict = dict(self.resolved_assets)
+        candidates = [norm]
+        if self.id and not norm.startswith(self.id + "/") and not norm.startswith("_assets/"):
+            candidates.append(f"{self.id}/{norm}")
+        for cand in candidates:
+            hit = asset_dict.get(cand)
+            if hit and os.path.isfile(hit):
+                return hit
+        return None
+
+    def resolve_hero_portrait(self, slug: str) -> Optional[str]:
+        """Resolve a cached hero portrait across supported image extensions."""
+        clean = str(slug or "").strip().lower()
+        if not clean:
+            return None
+        for ext in (".png", ".jpg", ".jpeg", ".webp"):
+            hit = self.resolve_asset(f"_assets/heroes/{clean}{ext}")
+            if hit:
+                return hit
+        return None
 
     def bgm_path(self) -> Optional[str]:
-        """Absolute BGM path, or ``None`` when the template ships no BGM."""
+        """Absolute BGM path (checking ``AssetCache`` first), or ``None``."""
         name = (self.audio.bgm_file or "").strip()
         if not name:
             return None
+        cached = self.resolve_asset(name)
+        if cached:
+            return cached
         if os.path.isabs(name):
             return name
         return os.path.join(self.directory, name)
@@ -205,6 +243,7 @@ class Template:
         data: Mapping[str, Any],
         *,
         directory: str = "",
+        resolved_assets: Optional[Mapping[str, str]] = None,
     ) -> "Template":
         """Deserialize a Go-resolved ``TemplateSpec v2`` dict (zero YAML/merge logic)."""
         if not isinstance(data, Mapping):
@@ -374,8 +413,21 @@ class Template:
                 status=str(data.get("status") or "ga"),
                 tags=tuple(str(t) for t in (data.get("tags") or [])),
                 assets=assets,
-                required_features=tuple(str(f) for f in (data.get("required_features") or ("base_v2",))),
+                required_features=tuple(
+                    str(f)
+                    for f in (
+                        data.get("required_features")
+                        or (
+                            ("segmenter.montage",)
+                            if str(ed_d.get("mode") or "none").strip().lower() != "none"
+                            else ("segmenter.standard",)
+                        )
+                    )
+                ),
                 events=events,
+                resolved_assets=tuple(
+                    sorted((str(k).replace("\\", "/"), str(v)) for k, v in (resolved_assets or {}).items() if k and v)
+                ),
             )
         except (KeyError, TypeError, ValueError) as exc:
             raise TemplateError("模板快照 %s 字段缺失或类型非法: %s" % (tid, exc)) from exc
@@ -402,7 +454,7 @@ def default_resolved_bundle_path() -> str:
     return os.path.join(os.path.dirname(os.path.abspath(__file__)), RESOLVED_BUNDLE_FILENAME)
 
 
-def _load_resolved_bundle(bundle_path: Optional[str] = None) -> Dict[str, Mapping[str, Any]]:
+def _load_resolved_bundle_raw(bundle_path: Optional[str] = None) -> Mapping[str, Any]:
     path = bundle_path or default_resolved_bundle_path()
     if not os.path.isfile(path):
         raise TemplateError("找不到 Go 导出的已解析模板包: %s" % path)
@@ -411,14 +463,34 @@ def _load_resolved_bundle(bundle_path: Optional[str] = None) -> Dict[str, Mappin
             raw = json.load(fh)
     except (OSError, ValueError) as exc:
         raise TemplateError("读取已解析模板包 %s 失败: %s" % (path, exc)) from exc
-    items = raw.get("templates") if isinstance(raw, Mapping) else None
-    if not isinstance(items, list):
+    if not isinstance(raw, Mapping) or not isinstance(raw.get("templates"), list):
         raise TemplateError("已解析模板包 %s 缺少 templates 数组" % path)
+    return raw
+
+
+def _load_resolved_bundle(bundle_path: Optional[str] = None) -> Dict[str, Mapping[str, Any]]:
+    raw = _load_resolved_bundle_raw(bundle_path)
+    items = raw["templates"]
     by_id: Dict[str, Mapping[str, Any]] = {}
     for item in items:
         if isinstance(item, Mapping) and item.get("id"):
             by_id[str(item["id"])] = item
     return by_id
+
+
+def default_template_id(bundle_path: Optional[str] = None) -> str:
+    """Return the default template ID from Go-exported ``resolved_templates.json``."""
+    raw = _load_resolved_bundle_raw(bundle_path)
+    explicit = str(raw.get("default_template_id") or "").strip()
+    if explicit and TEMPLATE_ID_RE.match(explicit):
+        return explicit
+    for item in raw["templates"]:
+        if isinstance(item, Mapping) and item.get("is_default") and item.get("id"):
+            return str(item["id"])
+    ids = sorted(str(item["id"]) for item in raw["templates"] if isinstance(item, Mapping) and item.get("id"))
+    if not ids:
+        raise TemplateError("已解析模板包中没有任何模板")
+    return ids[0]
 
 
 # --------------------------------------------------------------------------- #

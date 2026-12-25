@@ -602,11 +602,15 @@ def save_beat_map(audio_path: str, beat_map: BeatMap) -> str:
     return sidecar
 
 
-def load_beat_map(audio_path: Optional[str]) -> Optional[BeatMap]:
-    """Load ``<audio_stem>.beats.json`` if present and valid, else ``None``."""
-    if not audio_path:
+def load_beat_map(
+    audio_path: Optional[str],
+    *,
+    sidecar_path: Optional[str] = None,
+) -> Optional[BeatMap]:
+    """Load ``<audio_stem>.beats.json`` (or explicit ``sidecar_path``) if present and valid."""
+    if not audio_path and not sidecar_path:
         return None
-    sidecar = _sidecar_path(audio_path)
+    sidecar = sidecar_path or _sidecar_path(str(audio_path))
     if not os.path.isfile(sidecar):
         return None
     try:

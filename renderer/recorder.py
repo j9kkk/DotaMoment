@@ -42,7 +42,7 @@ from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 import compositor
 import heroes
 from compositor import probe_duration
-from templates import DEFAULT_TEMPLATE_ID, Template, load_template
+from templates import Template, default_template_id, load_template
 from vconsole import VConsole2, VConsoleClosedError, VConsoleDisconnectedError, VConsoleError
 
 log = logging.getLogger("recorder")
@@ -249,27 +249,100 @@ def _accepts_kwarg(fn: Callable[..., Any], name: str) -> bool:
     return False
 
 
-def clips_signature(clips: Sequence["Clip"]) -> str:
-    """Deterministic SHA-256 over clip (id, start_tick, end_tick, camera_mode[, cues]).
+def build_recorder_profile(
+    width: int,
+    height: int,
+    fps: int,
+    hud_mode: str,
+    graphics_profile: str = "",
+) -> Dict[str, Any]:
+    """Build a normalized RecorderProfile dict matching Go ``jobs.RecorderProfile``."""
+    prof: Dict[str, Any] = {
+        "width": int(width) if int(width) > 0 else 1920,
+        "height": int(height) if int(height) > 0 else 1080,
+        "fps": int(fps) if int(fps) > 0 else 60,
+        "hud_mode": str(hud_mode or HUD_MODE_CLEAN).strip().lower() or HUD_MODE_CLEAN,
+    }
+    gp = str(graphics_profile or "").strip()
+    if gp:
+        prof["graphics_profile"] = gp
+    return prof
 
-    Matches Go ``jobs.ClipsSignature`` byte-for-byte. When a clip has no camera
-    cues, emits the exact legacy ``id|start_tick|end_tick|cam`` line so existing
-    master tapes remain 100% cache hits.
-    """
-    if not clips:
-        return ""
-    lines = []
-    for c in clips:
-        cam = "player_view" if str(c.camera_mode or "").strip().lower() == "player_view" else "hero_chase"
-        base = "%s|%d|%d|%s" % (str(c.id).strip(), int(c.start_tick), int(c.end_tick), cam)
-        raw_cues = c.camera.get("cues") if isinstance(c.camera, Mapping) else None
-        cues = normalize_camera_cues(raw_cues)
-        if cues:
-            cues_json = json.dumps([[a, m, s, sh] for (a, m, s, sh) in cues], separators=(",", ":"))
-            lines.append("%s|%s" % (base, cues_json))
-        else:
-            lines.append(base)
-    return hashlib.sha256("\n".join(lines).encode("utf-8")).hexdigest()
+
+def recorder_profile_hash(profile: Mapping[str, Any]) -> str:
+    """Deterministic SHA-256 over normalized RecorderProfile (matches Go ``RecorderProfile.Hash``)."""
+    norm = build_recorder_profile(
+        int(profile.get("width") or 1920),
+        int(profile.get("height") or 1080),
+        int(profile.get("fps") or 60),
+        str(profile.get("hud_mode") or HUD_MODE_CLEAN),
+        str(profile.get("graphics_profile") or ""),
+    )
+    raw = json.dumps(norm, separators=(",", ":")).encode("utf-8")
+    return hashlib.sha256(raw).hexdigest()
+
+
+def _file_sha256(path: str) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as fh:
+        while True:
+            chunk = fh.read(1 << 20)
+            if not chunk:
+                break
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _sanitize_camera_plan(clip: "Clip") -> Dict[str, Any]:
+    """Return a strict ``CameraPlan`` object matching ``highlights.v2.schema.json``."""
+    mode = _normalize_cue_mode(clip.camera_mode)
+    reason = ""
+    cues_out: List[Dict[str, Any]] = []
+    if isinstance(clip.camera, Mapping):
+        if clip.camera.get("mode"):
+            mode = _normalize_cue_mode(clip.camera.get("mode"))
+        reason = str(clip.camera.get("reason") or "")
+        raw_cues = clip.camera.get("cues")
+        if isinstance(raw_cues, (list, tuple)):
+            for cue in raw_cues:
+                if not isinstance(cue, Mapping):
+                    continue
+                raw_at = cue.get("at_sec")
+                if raw_at is None or isinstance(raw_at, bool):
+                    continue
+                try:
+                    at_sec = float(raw_at)
+                except (TypeError, ValueError):
+                    continue
+                if not math.isfinite(at_sec) or at_sec < 0.0:
+                    continue
+                item: Dict[str, Any] = {
+                    "at_sec": at_sec,
+                    "mode": _normalize_cue_mode(cue.get("mode")),
+                }
+                raw_slot = cue.get("subject_slot")
+                if raw_slot is not None and not isinstance(raw_slot, bool):
+                    try:
+                        slot_i = int(raw_slot)
+                        if (0 <= slot_i <= 9) or (128 <= slot_i <= 132):
+                            item["subject_slot"] = slot_i
+                    except (TypeError, ValueError):
+                        pass
+                if "shoulder_view" in cue and cue.get("shoulder_view") is not None:
+                    item["shoulder_view"] = bool(cue.get("shoulder_view"))
+                cues_out.append(item)
+    plan: Dict[str, Any] = {"mode": mode, "reason": reason}
+    if cues_out:
+        plan["cues"] = cues_out
+    return plan
+
+
+def _default_node_id() -> str:
+    return (
+        os.environ.get("MASTER_NODE_ID", "").strip()
+        or os.environ.get("WORKER_NODE_ID", "").strip()
+        or "local"
+    )
 
 
 class DotaCrashError(RenderError):
@@ -338,10 +411,13 @@ PANEL_PARK_MOUSE = (960, 540)
 #: the scene — measured delta 42-45 on 1080p probe frames, 12 is a safe floor.
 PANEL_TOGGLE_DELTA = 12.0
 
-#: Master-tape contract (consumed by the P1 template engine).
-TIMELINE_SCHEMA_VERSION = 1
-TIMELINE_NAME = "timeline.json"
+#: Master-tape v2 contract (strictly conforms to docs/schemas/master.v2.schema.json).
+MASTER_SCHEMA_VERSION = 2
+MASTER_MANIFEST_NAME = "master.json"
+HIGHLIGHTS_SNAPSHOT_NAME = "highlights.snapshot.json"
 CLIP_FILE_PATTERN = "clip-%02d.mp4"
+_MASTER_CLIP_FILE_RE = re.compile(r"^[a-zA-Z0-9._-]+\.mp4$")
+_MASTER_SIG_RE = re.compile(r"^[a-f0-9]{16,64}$")
 
 #: Capture-health observability thresholds (duplicate-frame / effective FPS probe).
 #: ``max_dup_run`` counts consecutive duplicate-frame comparisons (a value of ``k``
@@ -723,17 +799,19 @@ ClipSpec = Clip
 
 @dataclass(frozen=True)
 class MatchMeta:
-    """Replay identity & optional match stats carried into timeline/compositor."""
+    """Replay identity & optional match stats carried into master manifest/compositor."""
     match_id: int
     steam32_id: int
     player_slot: int
     hero_name: str
+    hero_slug: str = ""
     hero_cn: str = ""
     kills: Optional[int] = None
     deaths: Optional[int] = None
     assists: Optional[int] = None
     win: Optional[bool] = None
     match_duration_sec: Optional[float] = None
+    analyzer_version: str = ""
 
 
 def _opt_int(payload: Dict, key: str) -> Optional[int]:
@@ -761,17 +839,28 @@ def parse_match_meta(payload: Dict) -> MatchMeta:
         raise ValueError("highlights 不是 JSON 对象")
     try:
         win_raw = payload.get("win")
+        raw_slug = str(payload.get("hero_slug") or "").strip()
+        raw_name = str(payload.get("hero_name") or "").strip()
+        if not raw_name and raw_slug:
+            raw_name = raw_slug if raw_slug.startswith("npc_dota_hero_") else ("npc_dota_hero_" + raw_slug)
+        resolved_slug = heroes.hero_slug(raw_slug or raw_name)
+        kda_tuple = heroes.extract_kda_tuple(payload)
+        dur = _opt_float(payload, "duration_sec")
+        if dur is None:
+            dur = _opt_float(payload, "match_duration_sec")
         return MatchMeta(
             match_id=int(payload["match_id"]),
             steam32_id=int(payload["steam32_id"]),
             player_slot=int(payload.get("player_slot") or 0),
-            hero_name=str(payload.get("hero_name") or ""),
+            hero_name=raw_name,
+            hero_slug=resolved_slug,
             hero_cn=str(payload.get("hero_cn") or "").strip(),
-            kills=_opt_int(payload, "kills"),
-            deaths=_opt_int(payload, "deaths"),
-            assists=_opt_int(payload, "assists"),
+            kills=kda_tuple[0] if kda_tuple is not None else _opt_int(payload, "kills"),
+            deaths=kda_tuple[1] if kda_tuple is not None else _opt_int(payload, "deaths"),
+            assists=kda_tuple[2] if kda_tuple is not None else _opt_int(payload, "assists"),
             win=win_raw if isinstance(win_raw, bool) else None,
-            match_duration_sec=_opt_float(payload, "match_duration_sec"),
+            match_duration_sec=dur,
+            analyzer_version=str(payload.get("analyzer_version") or "").strip(),
         )
     except (KeyError, TypeError, ValueError) as exc:
         raise ValueError("highlights 缺少对局标识: %s" % (exc,)) from exc
@@ -953,9 +1042,11 @@ class ReplayRenderer:
                  diag_dir: Optional[str] = None,
                  startup_retries: int = 1,
                  compose_only: bool = False,
+                 node_id: Optional[str] = None,
                  gpu_lock_factory: Optional[Callable[[], Any]] = None,
-                 remote_master_fetcher: Optional[Callable[[int, int, str, str], bool]] = None,
-                 remote_master_publisher: Optional[Callable[[int, int, str, str, str, int, str], None]] = None,
+                 local_master_committer: Optional[Callable[..., Any]] = None,
+                 remote_master_fetcher: Optional[Callable[..., bool]] = None,
+                 remote_master_publisher: Optional[Callable[..., Any]] = None,
                  dem_resolver: Optional[Callable[[], str]] = None) -> None:
         if hud_mode not in HUD_MODES:
             raise ValueError("非法 HUD_MODE %r（可选 %s）" % (hud_mode, "/".join(HUD_MODES)))
@@ -969,14 +1060,15 @@ class ReplayRenderer:
         self.vconsole_host = vconsole_host
         self.vconsole_port = vconsole_port
         self.vconsole_wait = vconsole_wait
-        # Composition is always template-driven (P1): the caller may hand in a
-        # loaded Template (worker) or just a template id (probes/tests).
+        # Composition is always template-driven: the caller hands in a Go-resolved
+        # Template snapshot (worker) or a template id (probes/tests).
         self.template = template or load_template(
-            template_id or DEFAULT_TEMPLATE_ID, templates_dir)
+            template_id or default_template_id(), templates_dir)
         self.keep_clips = keep_clips
         self.clips_dir = clips_dir
         self.force_rerecord = force_rerecord
         self.hud_mode = hud_mode
+        self.node_id = str(node_id).strip() if node_id else _default_node_id()
         self.render_options = dict(render_options) if isinstance(render_options, dict) else {}
         self.progress = progress
         self.work_dir = work_dir or os.path.join("/tmp", "render-%d" % int(time.time()))
@@ -1001,6 +1093,7 @@ class ReplayRenderer:
         self.supports_scoped_gpu_lock = True
         self.compose_only = bool(compose_only)
         self.gpu_lock_factory = gpu_lock_factory
+        self.local_master_committer = local_master_committer
         self.remote_master_fetcher = remote_master_fetcher
         self.remote_master_publisher = remote_master_publisher
         self.dem_resolver = dem_resolver
@@ -1721,37 +1814,75 @@ class ReplayRenderer:
                  self.template.id, quality, probe_duration(out_path), out_path)
         return out_path
 
-    # -- master tape: clean clips + timeline.json (P1 contract) -------------- #
+    # -- master tape v2: clean clips + master.json + highlights.snapshot.json #
     def master_dir(self, meta: MatchMeta) -> str:
         return os.path.join(self.clips_dir, "%d_%d" % (meta.match_id, meta.steam32_id))
 
-    def load_master(self, master_dir: str, clips: Sequence[Clip]) -> Optional[List[str]]:
-        """Return the master clip paths when ``master_dir`` holds a reusable tape.
+    def recorder_profile(self, override: Optional[Mapping[str, Any]] = None) -> Dict[str, Any]:
+        if isinstance(override, Mapping):
+            return build_recorder_profile(
+                int(override.get("width") or self.width),
+                int(override.get("height") or self.height),
+                int(override.get("fps") or self.fps),
+                str(override.get("hud_mode") or self.hud_mode),
+                str(override.get("graphics_profile") or ""),
+            )
+        return build_recorder_profile(self.width, self.height, int(self.fps), self.hud_mode)
 
-        Reusable means: same ``hud_mode`` / ``size`` / ``fps``, every
-        ``clip.id/start_tick/end_tick`` matches ``clips`` in order, and every
-        referenced ``clip-*.mp4`` exists and is non-empty. A corrupt
-        ``timeline.json`` (including a non-numeric ``fps``) degrades to ``None``
-        so the caller re-records instead of crashing.
+    def load_master(
+        self,
+        master_dir: str,
+        clips: Sequence[Clip],
+        *,
+        expected_signature: str = "",
+        expected_profile: Optional[Mapping[str, Any]] = None,
+    ) -> Optional[List[str]]:
+        """Return the master clip paths when ``master_dir`` holds a reusable v2 tape.
+
+        Strictly checks ``master.json`` (``schema_version == 2``), Go-issued
+        ``signature`` (when provided), ``recorder_profile`` (width/height/fps/hud_mode),
+        per-clip ``start_tick``/``end_tick``/``camera`` (without positional ``clip.id``),
+        and non-empty ``clip-*.mp4`` files on disk.
         """
         try:
-            with open(os.path.join(master_dir, TIMELINE_NAME), "r", encoding="utf-8") as fh:
-                timeline = json.load(fh)
+            with open(os.path.join(master_dir, MASTER_MANIFEST_NAME), "r", encoding="utf-8") as fh:
+                manifest = json.load(fh)
         except (OSError, ValueError):
             return None
-        if not isinstance(timeline, dict):
+        if not isinstance(manifest, dict):
             return None
-        if timeline.get("schema_version") != TIMELINE_SCHEMA_VERSION:
+        if manifest.get("schema_version") != MASTER_SCHEMA_VERSION:
+            return None
+
+        sig_want = str(expected_signature or "").strip()
+        if sig_want:
+            sig_got = str(manifest.get("signature") or "").strip()
+            if sig_got != sig_want:
+                return None
+
+        raw_prof = manifest.get("recorder_profile")
+        if not isinstance(raw_prof, Mapping):
             return None
         try:
-            fps_matches = int(timeline.get("fps") or 0) == int(self.fps)
+            raw_fps = raw_prof.get("fps")
+            raw_w = raw_prof.get("width")
+            raw_h = raw_prof.get("height")
+            if any(isinstance(v, bool) or v is None for v in (raw_fps, raw_w, raw_h)):
+                return None
+            got_prof = build_recorder_profile(
+                int(raw_w),
+                int(raw_h),
+                int(raw_fps),
+                str(raw_prof.get("hud_mode") or ""),
+                str(raw_prof.get("graphics_profile") or ""),
+            )
         except (TypeError, ValueError):
             return None
-        if (timeline.get("hud_mode") != self.hud_mode
-                or timeline.get("size") != self.size
-                or not fps_matches):
+        want_prof = self.recorder_profile(expected_profile)
+        if recorder_profile_hash(got_prof) != recorder_profile_hash(want_prof):
             return None
-        entries = timeline.get("clips")
+
+        entries = manifest.get("clips")
         if not isinstance(entries, list) or len(entries) != len(clips):
             return None
         paths: List[str] = []
@@ -1759,49 +1890,60 @@ class ReplayRenderer:
             if not isinstance(entry, dict):
                 return None
             try:
-                same = (str(entry.get("id")) == clip.id
-                        and int(entry["start_tick"]) == clip.start_tick
-                        and int(entry["end_tick"]) == clip.end_tick)
+                same_ticks = (
+                    int(entry["start_tick"]) == clip.start_tick
+                    and int(entry["end_tick"]) == clip.end_tick
+                )
             except (KeyError, TypeError, ValueError):
                 return None
-            if not same:
+            if not same_ticks:
                 return None
             saved_cam = entry.get("camera")
-            raw_saved_mode = entry.get("camera_mode") or (
-                saved_cam.get("mode") if isinstance(saved_cam, dict) else None
-            )
-            saved_mode = str(raw_saved_mode or "hero_chase").strip().lower()
-            if saved_mode not in VIEW_MODE_TO_SPEC:
-                saved_mode = "hero_chase"
+            if not isinstance(saved_cam, Mapping):
+                return None
+            saved_mode = _normalize_cue_mode(saved_cam.get("mode"))
             if saved_mode != clip.camera_mode:
                 return None
-            saved_raw_cues = entry.get("camera_cues")
-            if saved_raw_cues is None and isinstance(saved_cam, dict):
-                saved_raw_cues = saved_cam.get("cues")
+            saved_raw_cues = saved_cam.get("cues")
             want_raw_cues = clip.camera.get("cues") if isinstance(clip.camera, Mapping) else None
             if normalize_camera_cues(saved_raw_cues) != normalize_camera_cues(want_raw_cues):
                 return None
             name = os.path.basename(str(entry.get("file") or ""))
+            if not name or not _MASTER_CLIP_FILE_RE.match(name):
+                return None
             path = os.path.join(master_dir, name)
-            if not name or not os.path.isfile(path) or os.path.getsize(path) <= 0:
+            if not os.path.isfile(path) or os.path.getsize(path) <= 0:
                 return None
             paths.append(path)
         return paths
 
-    def persist_master(self, master_dir: str, clips: Sequence[Clip],
-                       clip_paths: Sequence[str], meta: MatchMeta,
-                       tick_rate: int,
-                       capture_stats: Optional[Sequence[Optional[Mapping[str, Any]]]] = None) -> List[str]:
-        """Publish the un-badged clips + ``timeline.json`` atomically.
+    def persist_master(
+        self,
+        master_dir: str,
+        clips: Sequence[Clip],
+        clip_paths: Sequence[str],
+        meta: MatchMeta,
+        tick_rate: int,
+        capture_stats: Optional[Sequence[Optional[Mapping[str, Any]]]] = None,
+        *,
+        signature: str = "",
+        recorder_profile: Optional[Mapping[str, Any]] = None,
+        recorder_profile_hash_override: str = "",
+        highlights_snapshot: Optional[Mapping[str, Any]] = None,
+        storage_backend: str = "local",
+        node_id: str = "",
+    ) -> List[str]:
+        """Publish clean clips + ``highlights.snapshot.json`` + ``master.json`` v2 atomically.
 
-        Every file lands through a ``.tmp`` + ``os.replace`` pair and the
-        timeline is written last, so a half-published tape never looks complete
-        to :meth:`load_master`.
+        All clip MP4 files are fsynced first, then ``highlights.snapshot.json``
+        is written atomically, and ``master.json`` (conforming strictly to
+        ``docs/schemas/master.v2.schema.json``) is committed LAST via ``fsync``
+        + ``os.replace`` so readers never observe a half-written tape.
         """
         if len(clips) != len(clip_paths):
             raise ValueError("clips 与录制产物数量不一致")
         os.makedirs(master_dir, exist_ok=True)
-        entries: List[Dict] = []
+        entries: List[Dict[str, Any]] = []
         published: List[str] = []
         for i, (clip, src) in enumerate(zip(clips, clip_paths), start=1):
             name = CLIP_FILE_PATTERN % i
@@ -1810,40 +1952,28 @@ class ReplayRenderer:
             try:
                 if os.path.exists(tmp):
                     os.unlink(tmp)
-                # Fast path: zero-copy hardlink when work_dir and clips_dir
-                # share the same mount (e.g. /data). Falls back to copy+fsync
-                # across devices/filesystems.
                 os.link(src, tmp)
+                with open(tmp, "rb") as sync_fh:
+                    os.fsync(sync_fh.fileno())
             except OSError:
                 with open(src, "rb") as fin, open(tmp, "wb") as fout:
                     shutil.copyfileobj(fin, fout, length=1 << 20)
                     fout.flush()
                     os.fsync(fout.fileno())
+            clip_sha = _file_sha256(tmp)
             os.replace(tmp, dst)
             published.append(dst)
-            entry: Dict = {
-                "id": clip.id,
+            dur = round(float(probe_duration(dst)), 3)
+            if dur <= 0.0:
+                dur = round(max(0.001, clip.duration), 3)
+            entry: Dict[str, Any] = {
                 "file": name,
-                "type": clip.type,
-                "label": clip.label,
-                "start_tick": clip.start_tick,
-                "end_tick": clip.end_tick,
-                "start_sec": clip.start_sec,
-                "end_sec": clip.end_sec,
-                "duration_sec": round(probe_duration(dst), 3),
-                "score": int(clip.score) if float(clip.score).is_integer() else clip.score,
+                "start_tick": int(clip.start_tick),
+                "end_tick": int(clip.end_tick),
+                "duration_sec": dur,
+                "sha256": clip_sha,
+                "camera": _sanitize_camera_plan(clip),
             }
-            if clip.label_cn:
-                entry["label_cn"] = clip.label_cn
-            if clip.summary:
-                entry["summary"] = clip.summary
-            if clip.key_events:
-                entry["key_events"] = list(clip.key_events)
-            if clip.tags:
-                entry["tags"] = list(clip.tags)
-            entry["camera_mode"] = clip.camera_mode
-            if clip.camera:
-                entry["camera"] = dict(clip.camera)
             if capture_stats is not None:
                 clip_stats: Optional[Mapping[str, Any]] = (
                     capture_stats[i - 1] if (i - 1) < len(capture_stats) else None
@@ -1853,30 +1983,61 @@ class ReplayRenderer:
                 if clip_stats is None:
                     clip_stats = self._clip_capture_stats.get(clip.id)
             if isinstance(clip_stats, Mapping):
-                entry["capture_stats"] = dict(clip_stats)
+                entry["capture_stats"] = {
+                    "total_frames": int(clip_stats["total_frames"]),
+                    "dup_frames": int(clip_stats["dup_frames"]),
+                    "dup_ratio": float(clip_stats["dup_ratio"]),
+                    "eff_fps": float(clip_stats["eff_fps"]),
+                    "max_dup_run": int(clip_stats["max_dup_run"]),
+                }
             entries.append(entry)
-        timeline = {
-            "schema_version": TIMELINE_SCHEMA_VERSION,
-            "match_id": meta.match_id,
-            "steam32_id": meta.steam32_id,
-            "player_slot": meta.player_slot,
-            "hero_name": meta.hero_name,
-            "tick_rate": tick_rate,
-            "size": self.size,
-            "fps": self.fps,
-            "hud_mode": self.hud_mode,
+
+        # Write highlights.snapshot.json sidecar before committing master.json.
+        if isinstance(highlights_snapshot, Mapping):
+            snap_path = os.path.join(master_dir, HIGHLIGHTS_SNAPSHOT_NAME)
+            snap_tmp = snap_path + ".tmp"
+            with open(snap_tmp, "w", encoding="utf-8") as sfh:
+                json.dump(dict(highlights_snapshot), sfh, ensure_ascii=False, indent=2)
+                sfh.write("\n")
+                sfh.flush()
+                os.fsync(sfh.fileno())
+            os.replace(snap_tmp, snap_path)
+
+        prof = self.recorder_profile(recorder_profile)
+        prof_hash = (
+            str(recorder_profile_hash_override or "").strip()
+            or recorder_profile_hash(prof)
+        )
+        sig = str(signature or "").strip()
+        if not _MASTER_SIG_RE.match(sig):
+            sig = "0" * 64
+        backend = "s3" if str(storage_backend or "").strip().lower() == "s3" else "local"
+        resolved_node = str(node_id or self.node_id or "local").strip() or "local"
+        analyzer_ver = str(meta.analyzer_version or "").strip() or "v2.0.0"
+
+        manifest: Dict[str, Any] = {
+            "schema_version": MASTER_SCHEMA_VERSION,
+            "match_id": int(meta.match_id),
+            "steam32_id": int(meta.steam32_id),
+            "signature": sig,
+            "recorder_profile": prof,
+            "recorder_profile_hash": prof_hash,
+            "storage_backend": backend,
+            "node_id": resolved_node,
+            "analyzer_version": analyzer_ver,
+            "created_at": max(1, int(time.time())),
             "clips": entries,
         }
-        path = os.path.join(master_dir, TIMELINE_NAME)
+        path = os.path.join(master_dir, MASTER_MANIFEST_NAME)
         tmp = path + ".tmp"
         with open(tmp, "w", encoding="utf-8") as fh:
-            json.dump(timeline, fh, ensure_ascii=False, indent=2)
+            json.dump(manifest, fh, ensure_ascii=False, indent=2)
             fh.write("\n")
             fh.flush()
             os.fsync(fh.fileno())
         os.replace(tmp, path)
-        log.info("master tape published: %s (%d clips, hud_mode=%s)",
-                 master_dir, len(published), self.hud_mode)
+        log.info("master tape v2 published: %s (%d clips, hud_mode=%s, sig=%s)",
+                 master_dir, len(published), prof["hud_mode"], sig[:12])
         return published
 
     def _save_failure_diagnostics(self, exc: Exception) -> Optional[str]:
@@ -1974,8 +2135,16 @@ class ReplayRenderer:
             shutil.rmtree(old_dir, ignore_errors=True)
 
     # -- orchestration ------------------------------------------------------ #
-    def render(self, highlights: Dict, dem_path: str, job_id: str,
-               render_options: Optional[Dict] = None) -> str:
+    def render(
+        self,
+        highlights: Dict,
+        dem_path: str,
+        job_id: str,
+        render_options: Optional[Dict] = None,
+        *,
+        master_directive: Optional[Mapping[str, Any]] = None,
+        analysis_id: str = "",
+    ) -> str:
         """Full pipeline: master reuse | launch → capture → persist → compose."""
         clips, spectator_index, tick_rate = parse_highlights(highlights)
         meta = parse_match_meta(highlights)
@@ -1986,7 +2155,25 @@ class ReplayRenderer:
         effective_opts = render_options if render_options is not None else self.render_options
         os.makedirs(self.work_dir, exist_ok=True)
         os.makedirs(self.outputs_dir, exist_ok=True)
-        master_dir = self.master_dir(meta)
+
+        directive = master_directive if isinstance(master_directive, Mapping) else {}
+        action = str(directive.get("action") or "").strip().lower()
+        directive_sig = str(directive.get("signature") or "").strip()
+        directive_prof = (
+            directive.get("recorder_profile")
+            if isinstance(directive.get("recorder_profile"), Mapping)
+            else None
+        )
+        directive_prof_hash = str(directive.get("recorder_profile_hash") or "").strip()
+        directive_local_dir = str(directive.get("local_dir") or "").strip()
+        directive_remote_url = str(directive.get("remote_url") or "").strip()
+        directive_node_id = str(directive.get("node_id") or self.node_id or "local").strip()
+
+        master_dir = (
+            directive_local_dir
+            if (action == "reuse_local" and directive_local_dir)
+            else self.master_dir(meta)
+        )
         final = os.path.join(self.outputs_dir, "%s.mp4" % job_id)
         labels = [c.label for c in clips]
         clip_events = [c.relative_peak_events() for c in clips]
@@ -2007,30 +2194,54 @@ class ReplayRenderer:
                 return contextlib.nullcontext()
             return self.gpu_lock_factory()
 
-        def _try_load_or_fetch_master(clips_sig: str) -> Optional[List[str]]:
+        def _try_load_or_fetch_master() -> Optional[List[str]]:
             if self.force_rerecord:
                 return None
-            found = self.load_master(master_dir, clips)
+            found = self.load_master(
+                master_dir,
+                clips,
+                expected_signature=directive_sig,
+                expected_profile=directive_prof,
+            )
             if found:
                 return found
-            if self.remote_master_fetcher is not None and meta.match_id > 0 and meta.steam32_id > 0:
+            allow_remote = action in ("", "reuse_s3")
+            if allow_remote and self.remote_master_fetcher is not None and meta.match_id > 0 and meta.steam32_id > 0:
                 try:
-                    fetched = self.remote_master_fetcher(meta.match_id, meta.steam32_id, master_dir, clips_sig)
+                    if _accepts_kwarg(self.remote_master_fetcher, "remote_url"):
+                        fetched = self.remote_master_fetcher(
+                            meta.match_id,
+                            meta.steam32_id,
+                            master_dir,
+                            directive_sig,
+                            remote_url=directive_remote_url or None,
+                        )
+                    else:
+                        fetched = self.remote_master_fetcher(
+                            meta.match_id,
+                            meta.steam32_id,
+                            master_dir,
+                            directive_sig,
+                        )
                 except Exception as exc:  # noqa: BLE001 - best-effort remote cache
                     log.warning("拉取远端母带失败（降级本地录制）: %s", exc)
                     fetched = False
                 if fetched:
-                    return self.load_master(master_dir, clips)
+                    return self.load_master(
+                        master_dir,
+                        clips,
+                        expected_signature=directive_sig,
+                        expected_profile=directive_prof,
+                    )
             return None
 
-        clips_sig = clips_signature(clips)
         try:
             # 1. Fast path: check local (or remote S3) master tape WITHOUT taking the GPU lock.
             master_clips = None
             mlock = MasterDirLock(master_dir)
             mlock.acquire(stop=self._stop_event)
             try:
-                master_clips = _try_load_or_fetch_master(clips_sig)
+                master_clips = _try_load_or_fetch_master()
             finally:
                 mlock.release()
 
@@ -2048,7 +2259,8 @@ class ReplayRenderer:
 
             if self.compose_only:
                 raise MasterMissError(
-                    "compose_only 节点未命中匹配母带 (dir=%s, sig=%s)" % (master_dir, clips_sig[:12])
+                    "compose_only 节点未命中匹配母带 (dir=%s, sig=%s)"
+                    % (master_dir, directive_sig[:12])
                 )
 
             # 2. Cold record path: acquire GPU lock ONLY for Dota 2 launch + capture + master persist.
@@ -2059,7 +2271,7 @@ class ReplayRenderer:
                 mlock = MasterDirLock(master_dir)
                 mlock.acquire(stop=self._stop_event)
                 try:
-                    master_clips = _try_load_or_fetch_master(clips_sig)
+                    master_clips = _try_load_or_fetch_master()
                 finally:
                     mlock.release()
 
@@ -2104,19 +2316,63 @@ class ReplayRenderer:
                     mlock = MasterDirLock(master_dir)
                     mlock.acquire(stop=self._stop_event)
                     try:
-                        master_clips = self.persist_master(master_dir, clips, recorded, meta, tick_rate)
+                        master_clips = self.persist_master(
+                            master_dir,
+                            clips,
+                            recorded,
+                            meta,
+                            tick_rate,
+                            signature=directive_sig,
+                            recorder_profile=directive_prof,
+                            recorder_profile_hash_override=directive_prof_hash,
+                            highlights_snapshot=highlights,
+                            node_id=directive_node_id,
+                        )
                     finally:
                         mlock.release()
 
-            # 3. GPU lock is now released: best-effort sync master tape to S3, then composite unlocked.
-            if not self.master_reused and self.remote_master_publisher is not None and meta.match_id > 0 and meta.steam32_id > 0:
-                try:
-                    self.remote_master_publisher(
-                        meta.match_id, meta.steam32_id, master_dir,
-                        self.hud_mode, self.size, int(self.fps), clips_sig,
-                    )
-                except Exception as exc:  # noqa: BLE001 - best-effort S3 sync must never fail render
-                    log.warning("同步母带至对象存储失败（忽略，不影响成片合成）: %s", exc)
+            # 3. GPU lock is now released: best-effort commit local index & sync S3, then composite unlocked.
+            if not self.master_reused and meta.match_id > 0 and meta.steam32_id > 0:
+                if self.local_master_committer is not None and _MASTER_SIG_RE.match(directive_sig):
+                    try:
+                        self.local_master_committer(
+                            meta.match_id,
+                            meta.steam32_id,
+                            master_dir,
+                            directive_sig,
+                            recorder_profile=self.recorder_profile(directive_prof),
+                            analysis_id=analysis_id,
+                            analyzer_version=meta.analyzer_version,
+                        )
+                    except Exception as exc:  # noqa: BLE001 - best-effort local index commit
+                        log.warning("登记本地母带索引失败（忽略，不影响成片合成）: %s", exc)
+                if self.remote_master_publisher is not None:
+                    try:
+                        if _accepts_kwarg(self.remote_master_publisher, "analysis_id"):
+                            self.remote_master_publisher(
+                                meta.match_id,
+                                meta.steam32_id,
+                                master_dir,
+                                self.hud_mode,
+                                self.size,
+                                int(self.fps),
+                                directive_sig,
+                                recorder_profile=self.recorder_profile(directive_prof),
+                                analysis_id=analysis_id,
+                                analyzer_version=meta.analyzer_version,
+                            )
+                        else:
+                            self.remote_master_publisher(
+                                meta.match_id,
+                                meta.steam32_id,
+                                master_dir,
+                                self.hud_mode,
+                                self.size,
+                                int(self.fps),
+                                directive_sig,
+                            )
+                    except Exception as exc:  # noqa: BLE001 - best-effort S3 sync must never fail render
+                        log.warning("同步母带至对象存储失败（忽略，不影响成片合成）: %s", exc)
 
             if self.master_reused:
                 self._report("loading_replay", 5,

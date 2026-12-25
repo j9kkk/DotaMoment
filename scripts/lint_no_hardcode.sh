@@ -42,8 +42,8 @@ if [[ ! -f "$HEROES_YAML" ]]; then
   exit 2
 fi
 
-# Exact exempt paths: SSOT directory (internal/catalog/) and its two generated artifacts.
-EXEMPT_RE='^(internal/catalog/|renderer/catalog\.json:|frontend/src/types/catalog\.gen\.ts:)'
+# Exact exempt paths: SSOT directory (internal/catalog/) and its Go-generated artifacts.
+EXEMPT_RE='^(internal/catalog/|renderer/catalog\.json:|renderer/resolved_templates\.json:|frontend/src/types/catalog\.gen\.ts:)'
 # Pure comment lines (Go/TS/JS //, /*, *, Python #) for literal-content rules.
 COMMENT_LINE_RE='^[^:]+:[0-9]+:[[:space:]]*(//|#|/\*|\*)'
 

@@ -128,7 +128,7 @@ def build_cover_metadata(
     width, height = cover_dimensions(template)
     is_vertical = height > width
 
-    hero_name = str(hl.get("hero_name") or "").strip()
+    hero_name = str(hl.get("hero_name") or hl.get("hero_slug") or "").strip()
     slug = heroes.hero_slug(hero_name)
     hero_cn_name = " ".join(str(hl.get("hero_cn") or "").split())
     if not hero_cn_name and hero_name:
@@ -137,7 +137,11 @@ def build_cover_metadata(
         hero_cn_name = "DOTA 2"
 
     resolved_tpl_dir = _resolve_templates_dir(template, templates_dir)
-    portrait_path = heroes.find_hero_portrait(slug or hero_name, resolved_tpl_dir) if (slug or hero_name) else None
+    portrait_path = None
+    if slug and template is not None and hasattr(template, "resolve_hero_portrait"):
+        portrait_path = template.resolve_hero_portrait(slug)
+    if not portrait_path and (slug or hero_name):
+        portrait_path = heroes.find_hero_portrait(slug or hero_name, resolved_tpl_dir)
 
     top_clip = select_top_clip(hl)
     top_title_cn, top_label_raw = select_top_highlight(hl)

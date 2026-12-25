@@ -16,7 +16,8 @@ except ImportError:  # pragma: no cover - host unit tests without Pillow
     ImageFilter = None  # type: ignore[assignment]
     ImageFont = None  # type: ignore[assignment]
 
-from heroes import clip_label_cn, find_hero_portrait, hero_display_name
+from heroes import clip_label_cn, find_hero_portrait, hero_display_name, hero_slug
+from style_registry import BADGE_STYLES
 from templates import (
     Template, build_text_context, default_templates_dir, format_template_text,
 )
@@ -169,6 +170,10 @@ def resolve_bgm_path(template: Template, bgm_option: Optional[str] = None,
             log.warning("非法 BGM 标识 %r，降级为无 BGM", opt)
             return None
         for ext in BGM_EXTENSIONS:
+            cached = template.resolve_asset(f"_assets/bgm/{opt}{ext}")
+            if cached:
+                return cached
+        for ext in BGM_EXTENSIONS:
             candidate = os.path.join(bgm_dir, opt + ext)
             if os.path.isfile(candidate):
                 return candidate
@@ -182,6 +187,10 @@ def resolve_bgm_path(template: Template, bgm_option: Optional[str] = None,
         return tpl_bgm
     raw_name = (template.audio.bgm_file or "").strip()
     if _BGM_ID_RE.match(raw_name):
+        for ext in BGM_EXTENSIONS:
+            cached = template.resolve_asset(f"_assets/bgm/{raw_name}{ext}")
+            if cached:
+                return cached
         for ext in BGM_EXTENSIONS:
             candidate = os.path.join(bgm_dir, raw_name + ext)
             if os.path.isfile(candidate):
@@ -252,7 +261,10 @@ def _load_hero_portrait(template: Template, context: Mapping[str, Any],
     hero_key = str(context.get("hero_slug") or context.get("hero_name") or "").strip()
     if not hero_key:
         return None
-    path = find_hero_portrait(hero_key, _resolve_templates_root(template))
+    slug = hero_slug(hero_key)
+    path = template.resolve_hero_portrait(slug) if slug else None
+    if not path:
+        path = find_hero_portrait(hero_key, _resolve_templates_root(template))
     if not path:
         return None
     try:
@@ -381,6 +393,41 @@ def _draw_esports_bezel(canvas: Image.Image, template: Template,
 
 
 
+def _draw_badge_phonk_slash(draw, poly, x0, y0, x1, y1, skew, accent):
+    draw.polygon(poly, fill=(14, 6, 18, 232))
+    draw.line([poly[0], poly[1]], fill=(0, 245, 212, 240), width=3)
+    draw.line([poly[3], poly[2]], fill=accent + (255,), width=4)
+    slash = [(x0 + skew, y0), (x0 + skew + 14, y0), (x0 + 14, y1), (x0, y1)]
+    draw.polygon(slash, fill=accent + (255,))
+
+
+def _draw_badge_douyin_fire(draw, poly, x0, y0, x1, y1, skew, accent):
+    draw.polygon(poly, fill=(12, 10, 18, 230), outline=accent + (245,))
+    draw.line([poly[0], poly[1]], fill=accent + (255,), width=3)
+    draw.line([poly[3], poly[2]], fill=(255, 65, 92, 245), width=3)
+    left_bar = [(x0 + skew, y0), (x0 + skew + 16, y0), (x0 + 16, y1), (x0, y1)]
+    draw.polygon(left_bar, fill=accent + (255,))
+    right_bar = [(x1 - 12, y0), (x1, y0), (x1 - skew, y1), (x1 - skew - 12, y1)]
+    draw.polygon(right_bar, fill=(255, 65, 92, 245))
+
+
+def _draw_badge_esports_banner(draw, poly, x0, y0, x1, y1, skew, accent):
+    draw.polygon(poly, fill=(10, 15, 26, 232))
+    draw.line([poly[0], poly[1], poly[2], poly[3], poly[0]], fill=accent + (235,), width=3)
+    stripe = [(x0 + skew, y0), (x0 + skew + 18, y0), (x0 + 18, y1), (x0, y1)]
+    draw.polygon(stripe, fill=accent + (255,))
+    stripe2 = [(x0 + skew + 24, y0), (x0 + skew + 30, y0), (x0 + 30, y1), (x0 + 24, y1)]
+    draw.polygon(stripe2, fill=(255, 255, 255, 190))
+
+
+_BADGE_CHROME = {
+    "phonk_slash": (_draw_badge_phonk_slash, True),
+    "douyin_fire": (_draw_badge_douyin_fire, False),
+    "esports_banner": (_draw_badge_esports_banner, False),
+}
+
+
+@BADGE_STYLES.register("esports_banner", "phonk_slash", "douyin_fire")
 def _render_styled_badge_png(template: Template, label: str, out_path: str,
                              *, label_cn: Optional[str] = None) -> str:
     """Render upgraded viral badge styles (esports_banner / phonk_slash / douyin_fire)."""
@@ -432,32 +479,8 @@ def _render_styled_badge_png(template: Template, label: str, out_path: str,
     img.alpha_composite(glow)
 
     draw = ImageDraw.Draw(img)
-    if badge.style == "phonk_slash":
-        fill_col = (14, 6, 18, 232)
-        draw.polygon(poly, fill=fill_col)
-        # Top & bottom neon laser edges
-        draw.line([poly[0], poly[1]], fill=(0, 245, 212, 240), width=3)
-        draw.line([poly[3], poly[2]], fill=accent + (255,), width=4)
-        # Left diagonal crimson slash
-        slash = [(x0 + skew, y0), (x0 + skew + 14, y0), (x0 + 14, y1), (x0, y1)]
-        draw.polygon(slash, fill=accent + (255,))
-    elif badge.style == "douyin_fire":
-        fill_col = (12, 10, 18, 230)
-        draw.polygon(poly, fill=fill_col, outline=accent + (245,))
-        draw.line([poly[0], poly[1]], fill=accent + (255,), width=3)
-        draw.line([poly[3], poly[2]], fill=(255, 65, 92, 245), width=3)
-        left_bar = [(x0 + skew, y0), (x0 + skew + 16, y0), (x0 + 16, y1), (x0, y1)]
-        draw.polygon(left_bar, fill=accent + (255,))
-        right_bar = [(x1 - 12, y0), (x1, y0), (x1 - skew, y1), (x1 - skew - 12, y1)]
-        draw.polygon(right_bar, fill=(255, 65, 92, 245))
-    else:  # esports_banner
-        fill_col = (10, 15, 26, 232)
-        draw.polygon(poly, fill=fill_col)
-        draw.line([poly[0], poly[1], poly[2], poly[3], poly[0]], fill=accent + (235,), width=3)
-        stripe = [(x0 + skew, y0), (x0 + skew + 18, y0), (x0 + 18, y1), (x0, y1)]
-        draw.polygon(stripe, fill=accent + (255,))
-        stripe2 = [(x0 + skew + 24, y0), (x0 + skew + 30, y0), (x0 + 30, y1), (x0 + 24, y1)]
-        draw.polygon(stripe2, fill=(255, 255, 255, 190))
+    chrome_fn, rgb_split = _BADGE_CHROME.get(badge.style, _BADGE_CHROME["esports_banner"])
+    chrome_fn(draw, poly, x0, y0, x1, y1, skew, accent)
 
     cx = img.width // 2 + 4
     if en_sub:
@@ -467,7 +490,7 @@ def _render_styled_badge_png(template: Template, label: str, out_path: str,
         main_y = (y0 + y1) // 2
         sub_y = 0
 
-    if badge.style == "phonk_slash":
+    if rgb_split:
         draw.text((cx - 3, main_y), cn_title, font=main_font, fill=(0, 245, 212, 210), anchor="mm")
         draw.text((cx + 3, main_y), cn_title, font=main_font, fill=accent + (220,), anchor="mm")
     draw.text((cx, main_y), cn_title, font=main_font, fill=(255, 255, 255, 255),
@@ -480,12 +503,11 @@ def _render_styled_badge_png(template: Template, label: str, out_path: str,
     return out_path
 
 
-def render_badge_png(template: Template, label: str, out_path: str,
-                     *, label_cn: Optional[str] = None) -> str:
-    """Render a transparent highlight badge (plate + accent bar + bold label)."""
+@BADGE_STYLES.register("pill")
+def _render_pill_badge_png(template: Template, label: str, out_path: str,
+                           *, label_cn: Optional[str] = None) -> str:
+    """Render the classic rounded pill highlight badge."""
     _require_pil()
-    if template.badge.style != "pill":
-        return _render_styled_badge_png(template, label, out_path, label_cn=label_cn)
     unit = min(template.width, template.height)
     font_size = max(24, int(round(unit * 0.05)))
     font = load_font(find_font(True), font_size)
@@ -519,6 +541,14 @@ def render_badge_png(template: Template, label: str, out_path: str,
     os.makedirs(os.path.dirname(out_path) or ".", exist_ok=True)
     img.save(out_path, "PNG")
     return out_path
+
+
+def render_badge_png(template: Template, label: str, out_path: str,
+                     *, label_cn: Optional[str] = None) -> str:
+    """Render a transparent highlight badge via :data:`style_registry.BADGE_STYLES`."""
+    _require_pil()
+    renderer = BADGE_STYLES.resolve(template.badge.style)
+    return renderer(template, label, out_path, label_cn=label_cn)
 
 
 def render_watermark_png(template: Template, text: str, out_path: str) -> str:

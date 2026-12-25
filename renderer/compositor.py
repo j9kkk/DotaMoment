@@ -36,7 +36,7 @@ from compositor_cards import (  # noqa: F401 - re-exported for callers/tests
     render_callout_png, render_card_png, render_headline_png,
 )
 from ffmpeg import (  # noqa: F401 - re-exported from renderer/ffmpeg/
-    ComposePlan, HIGH_IMPACT_TYPES, InputRegistry, MontagePlan,
+    ComposePlan, InputRegistry, MontagePlan,
     MontageSegmenter, Segment, Segmenter, StandardSegmenter,
     _atempo_chain, _audio_chain, _clip_eligible_for_hit_stop, _clip_fx_filters,
     _color_grade_filters, _has_ffmpeg_filter, _impact_shake_filters,
@@ -112,7 +112,18 @@ def compose_template(template: Template, clip_paths: Sequence[str], labels: Sequ
         bgm = resolve_bgm_path(template, opts.get("bgm"))
         segmenter = select_segmenter(template)
         if isinstance(segmenter, MontageSegmenter):
-            beat_map = audio_beats.load_beat_map(bgm) if bgm else None
+            beats_sidecar = None
+            if bgm and template.resolved_assets:
+                for rel_p, local_p in template.resolved_assets:
+                    if local_p == bgm:
+                        stem_rel, _ = os.path.splitext(rel_p)
+                        beats_sidecar = template.resolve_asset(stem_rel + ".beats.json")
+                        break
+            beat_map = (
+                audio_beats.load_beat_map(bgm, sidecar_path=beats_sidecar)
+                if bgm
+                else None
+            )
             grid = beat_map or montage.default_beat_grid(template.editing.preset or template.editing.mode)
 
             def _detect_one(args: Tuple[int, str, float]) -> float:

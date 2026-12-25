@@ -740,7 +740,7 @@ export function HighlightPreviewModal({
                               <span
                                 className="pill info"
                                 data-testid={`preview-camera-${row.id}`}
-                                title={cameraReasonCN(row.camera.reason)}
+                                title={cameraReasonCN(row.camera.reason, row.camera.mode)}
                               >
                                 第一视角
                               </span>

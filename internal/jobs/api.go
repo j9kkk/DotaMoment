@@ -1749,6 +1749,7 @@ func (s *Server) handleClaim(w http.ResponseWriter, r *http.Request) {
 
 	checkRemote := s.masterPresigner() != nil
 	matcher := func(j *Job, remoteHashes map[string]string) bool {
+		analyzer.NormalizeHighlightsCameras(j.Highlights)
 		if s.Store.MatchesLocalMasterTape(j) {
 			return true
 		}
@@ -1769,6 +1770,7 @@ func (s *Server) handleClaim(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
+	analyzer.NormalizeHighlightsCameras(job.Highlights)
 	matchedLocal, matchedRemote := s.matchJobMasterTape(job)
 	s.recordWorkerClaimWithCapability(workerID, capability)
 
@@ -2562,6 +2564,7 @@ func (s *Server) analyzeWithForce(jobID string, matchID, steam32ID int64, opts *
 		fail("解析回放失败: 解析结果为空")
 		return
 	}
+	analyzer.NormalizeHighlightsCameras(h)
 	// 无论是否命中预览缓存，均必须强制校验 len(h.Clips) == 0，绝不把 0 片段推进 ready_to_render。
 	if len(h.Clips) == 0 {
 		if len(customClips) > 0 {
@@ -2969,14 +2972,19 @@ func toAnalyzerCustomClips(customClips []CustomClipReq) []analyzer.CustomClipInp
 	}
 	out := make([]analyzer.CustomClipInput, len(customClips))
 	for i, cc := range customClips {
+		cam := analyzer.NormalizeCameraPlan(cc.Camera)
+		summary := strings.TrimSpace(cc.Summary)
+		if cam == nil || cam.Mode != analyzer.ViewModePlayerView {
+			summary = stripPlayerViewSummaryTag(summary)
+		}
 		out[i] = analyzer.CustomClipInput{
 			StartSec: cc.StartSec,
 			EndSec:   cc.EndSec,
 			Label:    cc.Label,
 			Type:     cc.Type,
 			Tags:     cc.Tags,
-			Camera:   cc.Camera,
-			Summary:  cc.Summary,
+			Camera:   cam,
+			Summary:  summary,
 		}
 	}
 	return out

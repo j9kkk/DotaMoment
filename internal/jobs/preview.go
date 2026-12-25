@@ -347,6 +347,7 @@ func (s *Server) runPreviewAnalyze(matchID, steam32ID int64, call *previewCall) 
 	if h == nil {
 		return nil, errors.New("解析结果为空")
 	}
+	analyzer.NormalizeHighlightsCameras(h)
 
 	call.setProgress("highlights_ready", 100, "高光识别完成")
 	now := time.Now()
@@ -360,12 +361,17 @@ func (s *Server) buildPreviewResponse(matchID, steam32ID int64, h *analyzer.High
 	clips := make([]PreviewClip, 0, len(h.Clips))
 	for _, c := range h.Clips {
 		labelCN := previewClipLabelCN(c)
+		cam := analyzer.NormalizeCameraPlan(c.Camera)
+		summary := c.Summary
+		if cam == nil || cam.Mode != analyzer.ViewModePlayerView {
+			summary = stripPlayerViewSummaryTag(summary)
+		}
 		clips = append(clips, PreviewClip{
 			ID:        c.ID,
 			Type:      c.Type,
 			Label:     c.Label,
 			LabelCN:   labelCN,
-			Summary:   c.Summary,
+			Summary:   summary,
 			StartTick: c.StartTick,
 			EndTick:   c.EndTick,
 			StartSec:  c.StartSec,
@@ -373,7 +379,7 @@ func (s *Server) buildPreviewResponse(matchID, steam32ID int64, h *analyzer.High
 			Score:     c.Score,
 			KeyEvents: c.KeyEvents,
 			Tags:      c.Tags,
-			Camera:    c.Camera,
+			Camera:    cam,
 		})
 	}
 	return PreviewResponse{

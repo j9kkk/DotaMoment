@@ -55,6 +55,7 @@ func TestBuildPreviewResponsePropagatesTagsAndCamera(t *testing.T) {
 		},
 	}
 
+	// 默认关闭 ALLOW_PLAYER_VIEW：preview 响应自动将 player_view 规范化为 hero_chase，保留 Reason。
 	resp := srv.buildPreviewResponse(h.MatchID, h.Steam32ID, h, false)
 	if len(resp.Clips) != 2 {
 		t.Fatalf("expected 2 clips, got %d", len(resp.Clips))
@@ -63,12 +64,19 @@ func TestBuildPreviewResponsePropagatesTagsAndCamera(t *testing.T) {
 	if len(c0.Tags) != 2 || c0.Tags[0] != "long_range" || c0.Tags[1] != "blink_read" {
 		t.Fatalf("unexpected tags: %+v", c0.Tags)
 	}
-	if c0.Camera == nil || c0.Camera.Mode != analyzer.ViewModePlayerView || c0.Camera.Reason != "rule:skillshot_long_range" {
-		t.Fatalf("unexpected camera: %+v", c0.Camera)
+	if c0.Camera == nil || c0.Camera.Mode != analyzer.ViewModeHeroChase || c0.Camera.Reason != "rule:skillshot_long_range" {
+		t.Fatalf("unexpected default camera: %+v", c0.Camera)
 	}
 	c1 := resp.Clips[1]
 	if len(c1.Tags) != 0 || c1.Camera != nil {
 		t.Fatalf("expected empty tags/nil camera on clip-2, got tags=%+v camera=%+v", c1.Tags, c1.Camera)
+	}
+
+	// 开启 ALLOW_PLAYER_VIEW=1 时保留 player_view。
+	t.Setenv("ALLOW_PLAYER_VIEW", "1")
+	respPV := srv.buildPreviewResponse(h.MatchID, h.Steam32ID, h, false)
+	if respPV.Clips[0].Camera == nil || respPV.Clips[0].Camera.Mode != analyzer.ViewModePlayerView || respPV.Clips[0].Camera.Reason != "rule:skillshot_long_range" {
+		t.Fatalf("expected player_view when ALLOW_PLAYER_VIEW=1, got %+v", respPV.Clips[0].Camera)
 	}
 
 	raw, err := json.Marshal(resp)
@@ -183,8 +191,9 @@ func TestBuildPreviewResponsePropagatesSummaryAndKeyEventDesc(t *testing.T) {
 	}
 
 	// Verify CustomClipReq preserves Type, Tags, Camera, Summary through Normalize/Equal & toAnalyzerCustomClips
+	// (default migrates player_view -> hero_chase while keeping reason; ALLOW_PLAYER_VIEW=1 keeps player_view).
 	cam := &analyzer.CameraPlan{Mode: analyzer.ViewModePlayerView, Reason: "rule:skillshot_long_range"}
-	opts := (&RenderOptions{
+	rawOpts := &RenderOptions{
 		CustomClips: []CustomClipReq{
 			{
 				StartSec: 600,
@@ -197,13 +206,22 @@ func TestBuildPreviewResponsePropagatesSummaryAndKeyEventDesc(t *testing.T) {
 			},
 		},
 		ClipSource: "preview",
-	}).Normalize()
+	}
+	opts := rawOpts.Normalize()
 	if !opts.Equal(opts) {
 		t.Fatalf("expected normalized RenderOptions to equal itself")
 	}
 	inputs := toAnalyzerCustomClips(opts.CustomClips)
 	if len(inputs) != 1 || inputs[0].Type != "skirmish" || inputs[0].Summary != "河道连续收割敌方双核" ||
-		len(inputs[0].Tags) != 2 || inputs[0].Camera == nil || inputs[0].Camera.Mode != analyzer.ViewModePlayerView {
-		t.Fatalf("toAnalyzerCustomClips did not preserve metadata: %+v", inputs)
+		len(inputs[0].Tags) != 2 || inputs[0].Camera == nil ||
+		inputs[0].Camera.Mode != analyzer.ViewModeHeroChase || inputs[0].Camera.Reason != "rule:skillshot_long_range" {
+		t.Fatalf("toAnalyzerCustomClips did not normalize default metadata as expected: %+v", inputs)
+	}
+
+	t.Setenv("ALLOW_PLAYER_VIEW", "1")
+	optsPV := rawOpts.Normalize()
+	inputsPV := toAnalyzerCustomClips(optsPV.CustomClips)
+	if len(inputsPV) != 1 || inputsPV[0].Camera == nil || inputsPV[0].Camera.Mode != analyzer.ViewModePlayerView {
+		t.Fatalf("toAnalyzerCustomClips should preserve player_view under ALLOW_PLAYER_VIEW=1: %+v", inputsPV)
 	}
 }

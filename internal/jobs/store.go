@@ -129,14 +129,19 @@ func (o *RenderOptions) Normalize() *RenderOptions {
 					}
 				}
 			}
+			cam := analyzer.NormalizeCameraPlan(c.Camera)
+			summary := strings.TrimSpace(c.Summary)
+			if cam == nil || cam.Mode != analyzer.ViewModePlayerView {
+				summary = stripPlayerViewSummaryTag(summary)
+			}
 			out.CustomClips[i] = CustomClipReq{
 				StartSec: c.StartSec,
 				EndSec:   c.EndSec,
 				Label:    strings.TrimSpace(c.Label),
 				Type:     strings.TrimSpace(c.Type),
 				Tags:     tags,
-				Camera:   cloneCameraPlan(c.Camera),
-				Summary:  strings.TrimSpace(c.Summary),
+				Camera:   cam,
+				Summary:  summary,
 			}
 		}
 		out.ClipSource = strings.TrimSpace(o.ClipSource)
@@ -211,26 +216,25 @@ func (o *RenderOptions) Equal(other *RenderOptions) bool {
 	return true
 }
 
-func cloneCameraPlan(p *analyzer.CameraPlan) *analyzer.CameraPlan {
-	if p == nil {
+func stripPlayerViewSummaryTag(summary string) string {
+	const tag = "（第一视角）"
+	if !strings.Contains(summary, tag) {
+		return summary
+	}
+	return strings.TrimSpace(strings.ReplaceAll(summary, tag, ""))
+}
+
+func normalizeHighlightsCopy(h *analyzer.Highlights) *analyzer.Highlights {
+	if h == nil {
 		return nil
 	}
-	cp := &analyzer.CameraPlan{
-		Mode:   p.Mode,
-		Reason: strings.TrimSpace(p.Reason),
+	cp := *h
+	if len(h.Clips) > 0 {
+		cp.Clips = make([]analyzer.Clip, len(h.Clips))
+		copy(cp.Clips, h.Clips)
 	}
-	if len(p.Cues) > 0 {
-		cp.Cues = make([]analyzer.CameraCue, len(p.Cues))
-		for i, cue := range p.Cues {
-			c := cue
-			if cue.SubjectSlot != nil {
-				v := *cue.SubjectSlot
-				c.SubjectSlot = &v
-			}
-			cp.Cues[i] = c
-		}
-	}
-	return cp
+	analyzer.NormalizeHighlightsCameras(&cp)
+	return &cp
 }
 
 func customClipReqEqual(a, b CustomClipReq) bool {
@@ -842,6 +846,7 @@ func (s *Store) GetValidPreview(matchID, steam32ID int64, now time.Time) (*Match
 	if err := json.Unmarshal([]byte(raw), &h); err != nil {
 		return nil, fmt.Errorf("解析 match_previews.highlights_json 失败: %w", err)
 	}
+	analyzer.NormalizeHighlightsCameras(&h)
 	return &MatchPreview{
 		MatchID:    matchID,
 		Steam32ID:  steam32ID,
@@ -919,7 +924,8 @@ func (s *Store) UpsertPreview(matchID, steam32ID int64, h *analyzer.Highlights, 
 	if !expiresAt.After(now) {
 		expiresAt = now.Add(24 * time.Hour)
 	}
-	raw, err := json.Marshal(h)
+	norm := normalizeHighlightsCopy(h)
+	raw, err := json.Marshal(norm)
 	if err != nil {
 		return fmt.Errorf("序列化预览高光失败: %w", err)
 	}
@@ -1811,7 +1817,8 @@ func (s *Store) SetError(id, reason string) error {
 
 // SetReadyToRender 保存高光并把 analyzing 任务置为 ready_to_render（不覆盖已超时任务）。
 func (s *Store) SetReadyToRender(id string, h *analyzer.Highlights, replayPath string) error {
-	raw, err := json.Marshal(h)
+	norm := normalizeHighlightsCopy(h)
+	raw, err := json.Marshal(norm)
 	if err != nil {
 		return err
 	}
@@ -2056,6 +2063,7 @@ func (s *Store) ClaimNextWithCapability(
 		if err != nil {
 			return nil, err
 		}
+		analyzer.NormalizeHighlightsCameras(j.Highlights)
 		return s.commitClaimTx(tx, j, workerID)
 	}
 
@@ -2071,6 +2079,7 @@ func (s *Store) ClaimNextWithCapability(
 			rows.Close()
 			return nil, serr
 		}
+		analyzer.NormalizeHighlightsCameras(j.Highlights)
 		candidates = append(candidates, j)
 	}
 	if err := rows.Err(); err != nil {
@@ -2151,8 +2160,22 @@ func (s *Store) ClaimNextWithCapability(
 
 func (s *Store) commitClaimTx(tx *sql.Tx, j *Job, workerID string) (*Job, error) {
 	now := time.Now().Unix()
-	res, err := tx.Exec(`UPDATE jobs SET status = ?, stage = ?, stage_detail = '', progress = ?, worker_id = ?, render_started_at = ?, updated_at = ? WHERE id = ? AND status = ?`,
-		StatusRendering, "claimed", 0, workerID, now, now, j.ID, StatusReadyToRender)
+	var (
+		res sql.Result
+		err error
+	)
+	if j.Highlights != nil {
+		analyzer.NormalizeHighlightsCameras(j.Highlights)
+		raw, merr := json.Marshal(j.Highlights)
+		if merr != nil {
+			return nil, merr
+		}
+		res, err = tx.Exec(`UPDATE jobs SET status = ?, stage = ?, stage_detail = '', progress = ?, worker_id = ?, highlights = ?, render_started_at = ?, updated_at = ? WHERE id = ? AND status = ?`,
+			StatusRendering, "claimed", 0, workerID, string(raw), now, now, j.ID, StatusReadyToRender)
+	} else {
+		res, err = tx.Exec(`UPDATE jobs SET status = ?, stage = ?, stage_detail = '', progress = ?, worker_id = ?, render_started_at = ?, updated_at = ? WHERE id = ? AND status = ?`,
+			StatusRendering, "claimed", 0, workerID, now, now, j.ID, StatusReadyToRender)
+	}
 	if err != nil {
 		return nil, err
 	}

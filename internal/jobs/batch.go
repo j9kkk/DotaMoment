@@ -805,6 +805,7 @@ func (s *Server) analyzeBatch(jobIDs []string, matchID, steam32ID int64, opts *R
 		failAll("解析回放失败: 解析结果为空")
 		return
 	}
+	analyzer.NormalizeHighlightsCameras(h)
 	// 无论是否命中预览缓存，均必须强制校验 len(h.Clips) == 0，绝不把 0 片段推进 ready_to_render。
 	if len(h.Clips) == 0 {
 		if len(customClips) > 0 {

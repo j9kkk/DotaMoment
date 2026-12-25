@@ -429,6 +429,7 @@ func (s *Server) matchJobMasterTape(job *Job) (localHit bool, remoteTape *Master
 	if s == nil || s.Store == nil || job == nil || job.NeedsRecord {
 		return false, nil
 	}
+	analyzer.NormalizeHighlightsCameras(job.Highlights)
 	if s.Store.MatchesLocalMasterTape(job) {
 		return true, nil
 	}

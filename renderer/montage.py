@@ -105,6 +105,17 @@ def _clamp(val: float, lo: float, hi: float) -> float:
     return max(lo, min(hi, val))
 
 
+def _snap_to_frame(t: float, fps: int, *, hi: Optional[float] = None) -> float:
+    """Snap a timestamp (seconds) onto the nearest ``1/fps`` frame grid point."""
+    frame_rate = max(1, int(fps))
+    n = int(round(max(0.0, float(t)) * frame_rate))
+    if hi is not None:
+        max_n = int(math.floor(max(0.0, float(hi)) * frame_rate + 1e-6))
+        if n > max_n:
+            n = max_n
+    return round(n / float(frame_rate), 6)
+
+
 # --------------------------------------------------------------------------- #
 # 1. Climax peak detection (key-event anchor + ±1.5s local transient calibration)
 # --------------------------------------------------------------------------- #
@@ -471,7 +482,8 @@ def plan_clip_phases(duration: float, peak_t: float, *,
                      slow_speed: float = 0.50,
                      hit_stop_sec: float = 0.0,
                      beat_grid: Optional[Any] = None,
-                     transition_out: float = 0.0) -> List[SubPhase]:
+                     transition_out: float = 0.0,
+                     fps: int = 60) -> List[SubPhase]:
     """Carve a raw master clip into beat-locked speed-ramped combat phases.
 
     Accepts either an :class:`audio_beats.BeatMap` or a :class:`BeatGrid` as
@@ -485,6 +497,9 @@ def plan_clip_phases(duration: float, peak_t: float, *,
     - ``exit`` (~1.12x, clamped ``[0.92, 1.30]``) sized so
       ``unit_duration - transition_out`` is an **exact integer number of bars**,
       keeping the next fight locked to the musical grid with zero drift.
+    - All phase source boundaries (``src_start`` / ``src_end``) are snapped to the
+      ``1/fps`` frame grid with exact contiguity, and every non-climax seam
+      enforces ``phases[i].zoom_end == phases[i+1].zoom_start``.
     """
     duration = max(0.5, float(duration))
     peak_t = _clamp(float(peak_t), min(1.0, duration * 0.25), max(duration - 0.6, duration * 0.5))
@@ -493,6 +508,7 @@ def plan_clip_phases(duration: float, peak_t: float, *,
     bar = float(grid.bar_sec)
     buildup_target = _clamp(float(fast_speed), BUILDUP_SPEED_MIN, BUILDUP_SPEED_MAX)
     tr_out = max(0.0, float(transition_out))
+    frame_rate = max(1, int(fps))
 
     if not speed_ramp:
         if trim_dead_air and duration > target_clip_sec:
@@ -500,29 +516,37 @@ def plan_clip_phases(duration: float, peak_t: float, *,
             win_end = min(duration, win_start + target_clip_sec)
         else:
             win_start, win_end = 0.0, duration
-        return [SubPhase("full", round(win_start, 3), round(win_end, 3), 1.0,
+        s0 = _snap_to_frame(win_start, frame_rate, hi=duration)
+        s1 = _snap_to_frame(win_end, frame_rate, hi=duration)
+        if s1 <= s0:
+            s1 = _snap_to_frame(duration, frame_rate, hi=duration)
+        return [SubPhase("full", s0, s1, 1.0,
                          1.0, 1.0, impact_hit=False)]
 
     # Anchor climax impact tightly right on the kill blow (0.08s lead -> 0.16s at 0.5x slow-mo)
-    c_start = round(_clamp(peak_t - 0.08, min(0.5, duration * 0.2), max(0.5, duration - 0.65)), 3)
+    c_start = _snap_to_frame(
+        _clamp(peak_t - 0.08, min(0.5, duration * 0.2), max(0.5, duration - 0.65)),
+        frame_rate, hi=duration,
+    )
     avail_post = max(0.4, duration - c_start)
 
     # Pre-climax bar budget: buildup (~1.25x) + 1-bar real-time engage (1.0x)
     phases: List[SubPhase] = []
     if c_start >= bar + 1.8 and trim_dead_air:
-        engage_out = bar
-        e_start = round(c_start - engage_out, 3)
+        e_start = _snap_to_frame(c_start - bar, frame_rate, hi=c_start)
+        actual_engage_out = max(0.05, c_start - e_start)
         avail_b = e_start
         # 2 bars buildup + 1 bar engage = 3 bars pre-drop for ~10s+ targets, else 1+1 = 2 bars
         want_buildup_bars = (
             2 if (avail_b >= 2.0 * bar * BUILDUP_SPEED_MIN and target_clip_sec >= 10.0) else 1
         )
-        buildup_out = want_buildup_bars * bar
+        # Compensate engage's 1/fps frame snap so (buildup + engage) hits exact integer bars
+        buildup_out = max(0.5, (want_buildup_bars + 1) * bar - actual_engage_out)
         if avail_b >= buildup_out * BUILDUP_SPEED_MIN:
             target_src = min(avail_b, buildup_out * buildup_target)
             b_speed = _clamp(target_src / buildup_out, BUILDUP_SPEED_MIN, BUILDUP_SPEED_MAX)
             b_src = min(avail_b, buildup_out * b_speed)
-            win_start = round(max(0.0, e_start - b_src), 3)
+            win_start = _snap_to_frame(max(0.0, e_start - b_src), frame_rate, hi=e_start)
             actual_b_src = max(0.05, e_start - win_start)
             b_speed = round(_clamp(actual_b_src / buildup_out, BUILDUP_SPEED_MIN, BUILDUP_SPEED_MAX), 4)
             phases.append(SubPhase(
@@ -531,7 +555,7 @@ def plan_clip_phases(duration: float, peak_t: float, *,
             ))
             phases.append(SubPhase(
                 "engage", e_start, c_start,
-                speed=1.0, zoom_start=1.03, zoom_end=1.09, impact_hit=False,
+                speed=1.0, zoom_start=1.04, zoom_end=1.10, impact_hit=False,
             ))
         else:
             # Not enough pre-roll for buildup: keep exact 1-bar engage
@@ -540,28 +564,34 @@ def plan_clip_phases(duration: float, peak_t: float, *,
                 speed=1.0, zoom_start=1.02, zoom_end=1.08, impact_hit=False,
             ))
     elif c_start >= bar:
-        e_start = round(c_start - bar, 3)
+        e_start = _snap_to_frame(c_start - bar, frame_rate, hi=c_start)
+        actual_engage_out = max(0.05, c_start - e_start)
+        has_buildup = False
         if not trim_dead_air and e_start >= bar * BUILDUP_SPEED_MIN:
             b_bars = max(1, int(round((e_start / buildup_target) / bar)))
-            while b_bars > 1 and e_start < b_bars * bar * BUILDUP_SPEED_MIN:
+            while b_bars > 1 and e_start < ((b_bars + 1) * bar - actual_engage_out) * BUILDUP_SPEED_MIN:
                 b_bars -= 1
-            b_out = b_bars * bar
+            b_out = max(0.5, (b_bars + 1) * bar - actual_engage_out)
             if e_start >= b_out * BUILDUP_SPEED_MIN:
                 b_speed = _clamp(e_start / b_out, BUILDUP_SPEED_MIN, BUILDUP_SPEED_MAX)
                 b_src = min(e_start, b_out * b_speed)
-                win_start = round(max(0.0, e_start - b_src), 3)
+                win_start = _snap_to_frame(max(0.0, e_start - b_src), frame_rate, hi=e_start)
                 actual_b_src = max(0.05, e_start - win_start)
                 b_speed = round(_clamp(actual_b_src / b_out, BUILDUP_SPEED_MIN, BUILDUP_SPEED_MAX), 4)
                 phases.append(SubPhase(
                     "buildup", win_start, e_start,
                     speed=b_speed, zoom_start=1.0, zoom_end=1.04, impact_hit=False,
                 ))
+                has_buildup = True
         phases.append(SubPhase(
             "engage", e_start, c_start,
-            speed=1.0, zoom_start=1.03, zoom_end=1.09, impact_hit=False,
+            speed=1.0,
+            zoom_start=(1.04 if has_buildup else 1.02),
+            zoom_end=(1.10 if has_buildup else 1.08),
+            impact_hit=False,
         ))
     elif c_start >= 2.0 * beat:
-        e_start = round(c_start - 2.0 * beat, 3)
+        e_start = _snap_to_frame(c_start - 2.0 * beat, frame_rate, hi=c_start)
         phases.append(SubPhase(
             "engage", e_start, c_start,
             speed=1.0, zoom_start=1.02, zoom_end=1.08, impact_hit=False,
@@ -585,16 +615,18 @@ def plan_clip_phases(duration: float, peak_t: float, *,
     climax_src = min(avail_post, moving_out * slow_target)
     if climax_src < moving_out * slow_target * 0.75:
         moving_out = max(0.8 - applied_hs, round(climax_src / slow_target, 3))
-    c_end = round(min(duration, c_start + climax_src), 3)
-    actual_slow = round(_clamp((c_end - c_start) / max(0.2, moving_out), lo_slow, hi_slow), 4)
+    c_end = _snap_to_frame(min(duration, c_start + climax_src), frame_rate, hi=duration)
+    actual_c_src = max(0.05, c_end - c_start)
+    actual_slow = round(_clamp(actual_c_src / max(0.2, moving_out), lo_slow, hi_slow), 4)
     if applied_hs > 0.0 and actual_slow >= 0.70:
         applied_hs = 0.0
-        actual_slow = round(_clamp((c_end - c_start) / max(0.2, climax_out), lo_slow, hi_slow), 4)
+        actual_slow = round(_clamp(actual_c_src / max(0.2, climax_out), lo_slow, hi_slow), 4)
 
     z_peak = max(1.0, float(climax_zoom))
+    climax_zoom_end = max(1.04, z_peak - 0.08)
     phases.append(SubPhase(
         "climax", c_start, c_end,
-        speed=actual_slow, zoom_start=z_peak, zoom_end=max(1.04, z_peak - 0.08),
+        speed=actual_slow, zoom_start=z_peak, zoom_end=climax_zoom_end,
         impact_hit=True, hit_stop_sec=applied_hs,
     ))
 
@@ -615,18 +647,19 @@ def plan_clip_phases(duration: float, peak_t: float, *,
         ex_speed = _clamp(desired_src / exit_out, EXIT_SPEED_MIN, EXIT_SPEED_MAX)
         ex_src = min(rem_src, exit_out * ex_speed)
         if ex_src >= 0.45:
-            ex_end = round(min(duration, c_end + ex_src), 3)
-            actual_ex_src = max(0.05, ex_end - c_end)
-            raw_speed = actual_ex_src / exit_out
-            if raw_speed >= EXIT_SPEED_MIN:
-                ex_speed = round(_clamp(raw_speed, EXIT_SPEED_MIN, EXIT_SPEED_MAX), 4)
-            else:
-                # Ultra-short post-peak tail fallback: relax floor slightly to preserve bar lock
-                ex_speed = round(_clamp(raw_speed, 0.70, EXIT_SPEED_MAX), 4)
-            phases.append(SubPhase(
-                "exit", c_end, ex_end,
-                speed=ex_speed, zoom_start=1.05, zoom_end=1.0, impact_hit=False,
-            ))
+            ex_end = _snap_to_frame(min(duration, c_end + ex_src), frame_rate, hi=duration)
+            if ex_end > c_end:
+                actual_ex_src = max(0.05, ex_end - c_end)
+                raw_speed = actual_ex_src / exit_out
+                if raw_speed >= EXIT_SPEED_MIN:
+                    ex_speed = round(_clamp(raw_speed, EXIT_SPEED_MIN, EXIT_SPEED_MAX), 4)
+                else:
+                    # Ultra-short post-peak tail fallback: relax floor slightly to preserve bar lock
+                    ex_speed = round(_clamp(raw_speed, 0.70, EXIT_SPEED_MAX), 4)
+                phases.append(SubPhase(
+                    "exit", c_end, ex_end,
+                    speed=ex_speed, zoom_start=climax_zoom_end, zoom_end=1.0, impact_hit=False,
+                ))
 
     return phases
 
@@ -635,16 +668,19 @@ def plan_hook_cuts(clip_durations: Sequence[float], peaks: Sequence[float],
                    max_cuts: int = 3, cut_sec: float = 1.15, *,
                    beat_grid: Optional[Any] = None,
                    flash_transition: float = 0.12,
-                   exit_transition: float = 0.28) -> List[Tuple[int, SubPhase]]:
+                   exit_transition: float = 0.28,
+                   fps: int = 60) -> List[Tuple[int, SubPhase]]:
     """Build a beat-locked cold-open flash-cut hook from the hottest kill moments.
 
     Every cut advances on exact half-bars / bars so Fight 1 lands squarely on
-    Bar 2 (1–2 hooks) or Bar 3 (3 hooks) with zero drift.
+    Bar 2 (1–2 hooks) or Bar 3 (3 hooks) with zero drift, with source cut
+    boundaries aligned to the ``1/fps`` frame grid.
     """
     if not clip_durations or len(clip_durations) != len(peaks):
         return []
     grid = beat_grid or BeatGrid(bpm=128.0)
     beat = float(grid.beat_sec)
+    frame_rate = max(1, int(fps))
     count = min(max_cuts, len(clip_durations))
 
     if len(clip_durations) == 1:
@@ -670,8 +706,8 @@ def plan_hook_cuts(clip_durations: Sequence[float], peaks: Sequence[float],
         want_out = n_beats * beat + tr_out
         # Anchor directly on the hero kill (0.10s lead-in so impact explodes immediately)
         src_len = min(dur, want_out)
-        s0 = round(_clamp(pk - 0.10, 0.0, max(0.0, dur - src_len)), 3)
-        s1 = round(min(dur, s0 + src_len), 3)
+        s0 = _snap_to_frame(_clamp(pk - 0.10, 0.0, max(0.0, dur - src_len)), frame_rate, hi=dur)
+        s1 = _snap_to_frame(min(dur, s0 + src_len), frame_rate, hi=dur)
         if s1 - s0 >= 0.45:
             speed = round(_clamp((s1 - s0) / want_out, 0.65, 1.35), 4)
             chosen.append((ci, SubPhase(

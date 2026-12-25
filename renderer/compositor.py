@@ -147,6 +147,7 @@ def build_montage_plan(template: Template, clip_paths: Sequence[str],
         hook_cuts = montage.plan_hook_cuts(
             clip_durations, peaks, max_cuts=3,
             beat_grid=grid, flash_transition=flash_tr, exit_transition=hook_exit_tr,
+            fps=fps,
         )
         for hi, (ci, hphase) in enumerate(hook_cuts):
             cmd.extend(["-ss", "%.3f" % hphase.src_start, "-t", "%.3f" % hphase.src_duration,
@@ -188,6 +189,7 @@ def build_montage_plan(template: Template, clip_paths: Sequence[str],
             hit_stop_sec=c_hit_stop,
             beat_grid=grid,
             transition_out=(main_tr if has_next_unit else 0.0),
+            fps=fps,
         )
         ev_list = clip_events[ci] if (clip_events is not None and ci < len(clip_events)) else None
         src_micro = montage.detect_micro_hit_offsets(ev_list, pk) if ev_list else []

@@ -1,0 +1,72 @@
+{
+  "case_id": "9135204570_106418825",
+  "match_id": 9135204570,
+  "steam32_id": 106418825,
+  "hero_npc": "npc_dota_hero_bex",
+  "hero_cn": "贝格和波格",
+  "clip_count": 2,
+  "clips": [
+    {
+      "id": "clip-1",
+      "type": "solo_kill",
+      "label": "HERO KILL",
+      "label_cn": "精准单杀",
+      "summary": "Bex Howling Mass击杀米拉娜",
+      "start_tick": 14308,
+      "end_tick": 14668,
+      "start_sec": 342.67,
+      "end_sec": 354.67,
+      "score": 38,
+      "key_events": [
+        {
+          "sec": 350.67,
+          "type": "kill",
+          "target": "npc_dota_hero_mirana",
+          "role": "climax",
+          "weight": 5,
+          "detail": "bex_howling_mass",
+          "desc": "Bex Howling Mass 击杀 米拉娜",
+          "target_slot": 3
+        }
+      ],
+      "tags": [
+        "solo_kill"
+      ],
+      "camera": {
+        "mode": "hero_chase",
+        "reason": "default"
+      }
+    },
+    {
+      "id": "clip-2",
+      "type": "solo_kill",
+      "label": "HERO KILL",
+      "label_cn": "精准单杀",
+      "summary": "Bex Shriek击杀斯拉达",
+      "start_tick": 17632,
+      "end_tick": 17918,
+      "start_sec": 453.47,
+      "end_sec": 463,
+      "score": 38,
+      "key_events": [
+        {
+          "sec": 459,
+          "type": "kill",
+          "target": "npc_dota_hero_slardar",
+          "role": "climax",
+          "weight": 5,
+          "detail": "bex_shriek",
+          "desc": "Bex Shriek 击杀 斯拉达",
+          "target_slot": 4
+        }
+      ],
+      "tags": [
+        "solo_kill"
+      ],
+      "camera": {
+        "mode": "hero_chase",
+        "reason": "default"
+      }
+    }
+  ]
+}

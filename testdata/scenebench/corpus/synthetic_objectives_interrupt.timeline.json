@@ -1,0 +1,75 @@
+{
+  "case_id": "synthetic_objectives_interrupt",
+  "match_id": 9999000002,
+  "steam32_id": 100002,
+  "hero_npc": "npc_dota_hero_rubick",
+  "hero_cn": "拉比克",
+  "timeline": {
+    "MatchID": 9999000002,
+    "TickRate": 30,
+    "GameStartTick": 3000,
+    "DurationSec": 2100,
+    "Winner": 2,
+    "Target": {
+      "Index": 0,
+      "Slot": 0,
+      "Steam32": 100002,
+      "Team": 2,
+      "HeroNPC": "npc_dota_hero_rubick",
+      "HasPRStats": true,
+      "PRKills": 2,
+      "PRDeaths": 1,
+      "PRAssists": 10
+    },
+    "Players": {
+      "0": {"Index": 0, "Slot": 0, "Steam32": 100002, "Team": 2, "HeroNPC": "npc_dota_hero_rubick"},
+      "1": {"Index": 1, "Slot": 1, "Steam32": 100003, "Team": 2, "HeroNPC": "npc_dota_hero_juggernaut"},
+      "5": {"Index": 5, "Slot": 128, "Steam32": 200011, "Team": 3, "HeroNPC": "npc_dota_hero_enigma"},
+      "6": {"Index": 6, "Slot": 129, "Steam32": 200012, "Team": 3, "HeroNPC": "npc_dota_hero_lion"},
+      "7": {"Index": 7, "Slot": 130, "Steam32": 200013, "Team": 3, "HeroNPC": "npc_dota_hero_lina"}
+    },
+    "KillsCount": 2,
+    "DeathsCount": 1,
+    "AssistsCount": 10,
+    "Kills": [
+      {"Sec": 405, "Attacker": "npc_dota_hero_rubick", "Target": "npc_dota_hero_lion", "Inflictor": "rubick_fade_bolt"}
+    ],
+    "Deaths": [
+      {"Sec": 405, "Victim": "npc_dota_hero_lion", "Attacker": "npc_dota_hero_rubick", "TargetParticipated": true, "TargetKilled": true},
+      {"Sec": 1505, "Victim": "npc_dota_hero_enigma", "Attacker": "npc_dota_hero_juggernaut", "AssistPlayers": [0], "TargetParticipated": true, "TargetKilled": false},
+      {"Sec": 1508, "Victim": "npc_dota_hero_lion", "Attacker": "npc_dota_hero_juggernaut", "AssistPlayers": [0], "TargetParticipated": true, "TargetKilled": false},
+      {"Sec": 1511, "Victim": "npc_dota_hero_lina", "Attacker": "npc_dota_hero_juggernaut", "AssistPlayers": [0], "TargetParticipated": true, "TargetKilled": false}
+    ],
+    "Damages": [
+      {"Sec": 398, "Attacker": "npc_dota_hero_lion", "AttackerIsHero": true, "Target": "npc_dota_hero_juggernaut", "Value": 300, "RemainingHP": 180, "MaxHP": 1200},
+      {"Sec": 402, "Attacker": "npc_dota_hero_rubick", "AttackerIsHero": true, "Target": "npc_dota_hero_lion", "Inflictor": "rubick_fade_bolt", "Value": 260, "RemainingHP": 200, "MaxHP": 1000}
+    ],
+    "Teleports": [
+      {"Sec": 400, "Hero": "npc_dota_hero_rubick", "X": 2000, "Y": 2000}
+    ],
+    "HeroPositions": {
+      "npc_dota_hero_rubick": [
+        {"Sec": 395, "X": -4000, "Y": -4000},
+        {"Sec": 400, "X": 2000, "Y": 2000}
+      ],
+      "npc_dota_hero_juggernaut": [
+        {"Sec": 398, "X": 2100, "Y": 2050},
+        {"Sec": 400, "X": 2100, "Y": 2050}
+      ],
+      "npc_dota_hero_lion": [
+        {"Sec": 400, "X": 2150, "Y": 2100},
+        {"Sec": 405, "X": 2150, "Y": 2100}
+      ]
+    },
+    "Interrupts": [
+      {"Sec": 800, "Interrupter": "npc_dota_hero_rubick", "Target": "npc_dota_hero_enigma", "Ability": "enigma_black_hole"}
+    ],
+    "Roshans": [
+      {"Sec": 1100, "KillerTeam": 3, "FromChat": true},
+      {"Sec": 1500, "KillerTeam": 2, "FromChat": true}
+    ],
+    "AegisPickups": [
+      {"Sec": 1102, "PlayerIdx": 0, "HeroNPC": "npc_dota_hero_rubick", "FromCombatLog": true}
+    ]
+  }
+}

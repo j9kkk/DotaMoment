@@ -1,0 +1,67 @@
+{
+  "case_id": "synthetic_multikills",
+  "match_id": 9999000001,
+  "steam32_id": 100001,
+  "hero_npc": "npc_dota_hero_phantom_assassin",
+  "hero_cn": "幻影刺客",
+  "timeline": {
+    "MatchID": 9999000001,
+    "TickRate": 30,
+    "GameStartTick": 3000,
+    "DurationSec": 1800,
+    "Winner": 2,
+    "Target": {
+      "Index": 0,
+      "Slot": 0,
+      "Steam32": 100001,
+      "Team": 2,
+      "HeroNPC": "npc_dota_hero_phantom_assassin",
+      "HasPRStats": true,
+      "PRKills": 9,
+      "PRDeaths": 0,
+      "PRAssists": 2
+    },
+    "Players": {
+      "0": {"Index": 0, "Slot": 0, "Steam32": 100001, "Team": 2, "HeroNPC": "npc_dota_hero_phantom_assassin"},
+      "5": {"Index": 5, "Slot": 128, "Steam32": 200001, "Team": 3, "HeroNPC": "npc_dota_hero_crystal_maiden"},
+      "6": {"Index": 6, "Slot": 129, "Steam32": 200002, "Team": 3, "HeroNPC": "npc_dota_hero_lion"},
+      "7": {"Index": 7, "Slot": 130, "Steam32": 200003, "Team": 3, "HeroNPC": "npc_dota_hero_lina"},
+      "8": {"Index": 8, "Slot": 131, "Steam32": 200004, "Team": 3, "HeroNPC": "npc_dota_hero_sniper"},
+      "9": {"Index": 9, "Slot": 132, "Steam32": 200005, "Team": 3, "HeroNPC": "npc_dota_hero_axe"}
+    },
+    "KillsCount": 9,
+    "DeathsCount": 0,
+    "AssistsCount": 2,
+    "Kills": [
+      {"Sec": 600, "Attacker": "npc_dota_hero_phantom_assassin", "Target": "npc_dota_hero_crystal_maiden"},
+      {"Sec": 604, "Attacker": "npc_dota_hero_phantom_assassin", "Target": "npc_dota_hero_lion"},
+      {"Sec": 608, "Attacker": "npc_dota_hero_phantom_assassin", "Target": "npc_dota_hero_lina"},
+      {"Sec": 612, "Attacker": "npc_dota_hero_phantom_assassin", "Target": "npc_dota_hero_sniper"},
+      {"Sec": 1200, "Attacker": "npc_dota_hero_phantom_assassin", "Target": "npc_dota_hero_crystal_maiden"},
+      {"Sec": 1203, "Attacker": "npc_dota_hero_phantom_assassin", "Target": "npc_dota_hero_lion"},
+      {"Sec": 1206, "Attacker": "npc_dota_hero_phantom_assassin", "Target": "npc_dota_hero_lina"},
+      {"Sec": 1209, "Attacker": "npc_dota_hero_phantom_assassin", "Target": "npc_dota_hero_sniper"},
+      {"Sec": 1212, "Attacker": "npc_dota_hero_phantom_assassin", "Target": "npc_dota_hero_axe"}
+    ],
+    "Deaths": [
+      {"Sec": 600, "Victim": "npc_dota_hero_crystal_maiden", "Attacker": "npc_dota_hero_phantom_assassin", "TargetParticipated": true, "TargetKilled": true},
+      {"Sec": 604, "Victim": "npc_dota_hero_lion", "Attacker": "npc_dota_hero_phantom_assassin", "TargetParticipated": true, "TargetKilled": true},
+      {"Sec": 608, "Victim": "npc_dota_hero_lina", "Attacker": "npc_dota_hero_phantom_assassin", "TargetParticipated": true, "TargetKilled": true},
+      {"Sec": 612, "Victim": "npc_dota_hero_sniper", "Attacker": "npc_dota_hero_phantom_assassin", "TargetParticipated": true, "TargetKilled": true},
+      {"Sec": 1200, "Victim": "npc_dota_hero_crystal_maiden", "Attacker": "npc_dota_hero_phantom_assassin", "TargetParticipated": true, "TargetKilled": true},
+      {"Sec": 1203, "Victim": "npc_dota_hero_lion", "Attacker": "npc_dota_hero_phantom_assassin", "TargetParticipated": true, "TargetKilled": true},
+      {"Sec": 1206, "Victim": "npc_dota_hero_lina", "Attacker": "npc_dota_hero_phantom_assassin", "TargetParticipated": true, "TargetKilled": true},
+      {"Sec": 1209, "Victim": "npc_dota_hero_sniper", "Attacker": "npc_dota_hero_phantom_assassin", "TargetParticipated": true, "TargetKilled": true},
+      {"Sec": 1212, "Victim": "npc_dota_hero_axe", "Attacker": "npc_dota_hero_phantom_assassin", "TargetParticipated": true, "TargetKilled": true}
+    ],
+    "Multikills": [
+      {"Sec": 604, "Attacker": "npc_dota_hero_phantom_assassin", "Count": 2},
+      {"Sec": 608, "Attacker": "npc_dota_hero_phantom_assassin", "Count": 3},
+      {"Sec": 612, "Attacker": "npc_dota_hero_phantom_assassin", "Count": 4},
+      {"Sec": 1203, "Attacker": "npc_dota_hero_phantom_assassin", "Count": 2},
+      {"Sec": 1206, "Attacker": "npc_dota_hero_phantom_assassin", "Count": 3},
+      {"Sec": 1209, "Attacker": "npc_dota_hero_phantom_assassin", "Count": 4},
+      {"Sec": 1212, "Attacker": "npc_dota_hero_phantom_assassin", "Count": 5}
+    ]
+  }
+}

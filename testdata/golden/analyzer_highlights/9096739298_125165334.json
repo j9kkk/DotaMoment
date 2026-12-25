@@ -1,0 +1,132 @@
+{
+  "case_id": "9096739298_125165334",
+  "match_id": 9096739298,
+  "steam32_id": 125165334,
+  "hero_npc": "npc_dota_hero_snapfire",
+  "hero_cn": "电炎绝手",
+  "clip_count": 3,
+  "clips": [
+    {
+      "id": "clip-1",
+      "type": "clutch_kill",
+      "label": "CLUTCH KILL",
+      "label_cn": "残血反杀",
+      "summary": "残血 4%极限换掉熊战士",
+      "start_tick": 7436,
+      "end_tick": 7858,
+      "start_sec": 88.33,
+      "end_sec": 102.4,
+      "score": 42,
+      "key_events": [
+        {
+          "sec": 96.33,
+          "type": "low_hp",
+          "role": "setup",
+          "weight": 3,
+          "detail": "hp_4%",
+          "desc": "残血 4%"
+        },
+        {
+          "sec": 97.4,
+          "type": "kill",
+          "target": "npc_dota_hero_ursa",
+          "role": "climax",
+          "weight": 5,
+          "desc": "击杀 熊战士",
+          "target_slot": 130
+        }
+      ],
+      "tags": [
+        "clutch",
+        "clutch_kill",
+        "clutch_trade"
+      ],
+      "camera": {
+        "mode": "hero_chase",
+        "reason": "default"
+      }
+    },
+    {
+      "id": "clip-2",
+      "type": "skillshot_kill",
+      "label": "SKILLSHOT KILL",
+      "label_cn": "预判狙杀",
+      "summary": "超远狙杀，2492码蜥蜴绝吻狙杀暗影恶魔",
+      "start_tick": 15968,
+      "end_tick": 16312,
+      "start_sec": 372.73,
+      "end_sec": 384.2,
+      "score": 68,
+      "key_events": [
+        {
+          "sec": 377.73,
+          "type": "cast",
+          "role": "setup",
+          "weight": 3.5,
+          "detail": "snapfire_mortimer_kisses",
+          "desc": "预判释放 蜥蜴绝吻"
+        },
+        {
+          "sec": 380.2,
+          "type": "kill",
+          "target": "npc_dota_hero_shadow_demon",
+          "role": "climax",
+          "weight": 7,
+          "detail": "snapfire_mortimer_kisses",
+          "desc": "蜥蜴绝吻 击杀 暗影恶魔",
+          "target_slot": 132
+        }
+      ],
+      "tags": [
+        "skillshot",
+        "skillshot_kill",
+        "long_range"
+      ],
+      "camera": {
+        "mode": "hero_chase",
+        "reason": "rule:skillshot_long_range"
+      }
+    },
+    {
+      "id": "clip-3",
+      "type": "clutch_save",
+      "label": "CLUTCH SAVE",
+      "label_cn": "极限救人",
+      "summary": "卫士胫甲极限救下濒危队友马格纳斯",
+      "start_tick": 21568,
+      "end_tick": 21942,
+      "start_sec": 559.4,
+      "end_sec": 571.87,
+      "score": 55,
+      "key_events": [
+        {
+          "sec": 564.4,
+          "type": "ally_low_hp",
+          "target": "npc_dota_hero_magnataur",
+          "role": "setup",
+          "weight": 3,
+          "desc": "队友 马格纳斯 濒危",
+          "target_slot": 1
+        },
+        {
+          "sec": 566.87,
+          "type": "save",
+          "target": "npc_dota_hero_magnataur",
+          "role": "climax",
+          "weight": 7,
+          "detail": "item_guardian_greaves",
+          "desc": "卫士胫甲 救下 马格纳斯",
+          "target_slot": 1
+        }
+      ],
+      "tags": [
+        "clutch_save",
+        "support_play"
+      ],
+      "camera": {
+        "mode": "hero_chase",
+        "reason": "default"
+      }
+    }
+  ]
+}

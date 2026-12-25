@@ -1,0 +1,165 @@
+{
+  "case_id": "9046220000_125998237",
+  "match_id": 9046220000,
+  "steam32_id": 125998237,
+  "hero_npc": "npc_dota_hero_grimstroke",
+  "hero_cn": "天涯墨客",
+  "clip_count": 4,
+  "clips": [
+    {
+      "id": "clip-1",
+      "type": "big_ultimate",
+      "label": "BIG ULTIMATE",
+      "label_cn": "完美团控",
+      "summary": "缚魂完美团控开团，收割潮汐猎人",
+      "start_tick": 34980,
+      "end_tick": 35472,
+      "start_sec": 1028.47,
+      "end_sec": 1044.87,
+      "score": 63,
+      "key_events": [
+        {
+          "sec": 1034.07,
+          "type": "ultimate",
+          "role": "climax",
+          "weight": 8,
+          "detail": "grimstroke_soul_chain",
+          "desc": "缚魂 团控"
+        },
+        {
+          "sec": 1036.47,
+          "type": "kill",
+          "target": "npc_dota_hero_tidehunter",
+          "role": "climax",
+          "weight": 5,
+          "detail": "grimstroke_dark_artistry",
+          "desc": "命运之笔 击杀 潮汐猎人",
+          "target_slot": 128
+        }
+      ],
+      "tags": [
+        "teamfight",
+        "big_ultimate",
+        "teamfight_setup"
+      ],
+      "camera": {
+        "mode": "hero_chase",
+        "reason": "default"
+      }
+    },
+    {
+      "id": "clip-2",
+      "type": "clutch_save",
+      "label": "CLUTCH SAVE",
+      "label_cn": "极限救人",
+      "summary": "微光披风极限救下濒危队友斯拉克",
+      "start_tick": 48332,
+      "end_tick": 48682,
+      "start_sec": 1473.53,
+      "end_sec": 1485.2,
+      "score": 55,
+      "key_events": [
+        {
+          "sec": 1478.53,
+          "type": "ally_low_hp",
+          "target": "npc_dota_hero_slark",
+          "role": "setup",
+          "weight": 3,
+          "desc": "队友 斯拉克 濒危",
+          "target_slot": 4
+        },
+        {
+          "sec": 1480.2,
+          "type": "save",
+          "target": "npc_dota_hero_slark",
+          "role": "climax",
+          "weight": 7,
+          "detail": "item_glimmer_cape",
+          "desc": "微光披风 救下 斯拉克",
+          "target_slot": 4
+        }
+      ],
+      "tags": [
+        "clutch_save",
+        "support_play"
+      ],
+      "camera": {
+        "mode": "hero_chase",
+        "reason": "default"
+      }
+    },
+    {
+      "id": "clip-3",
+      "type": "clutch_save",
+      "label": "CLUTCH SAVE",
+      "label_cn": "极限救人",
+      "summary": "微光披风极限救下濒危队友半人马战行者（高地决战）",
+      "start_tick": 54902,
+      "end_tick": 55260,
+      "start_sec": 1692.53,
+      "end_sec": 1704.47,
+      "score": 61,
+      "key_events": [
+        {
+          "sec": 1697.53,
+          "type": "ally_low_hp",
+          "target": "npc_dota_hero_centaur",
+          "role": "setup",
+          "weight": 3,
+          "desc": "队友 半人马战行者 濒危",
+          "target_slot": 2
+        },
+        {
+          "sec": 1699.47,
+          "type": "save",
+          "target": "npc_dota_hero_centaur",
+          "role": "climax",
+          "weight": 7,
+          "detail": "item_glimmer_cape",
+          "desc": "微光披风 救下 半人马战行者",
+          "target_slot": 2
+        }
+      ],
+      "tags": [
+        "clutch_save",
+        "support_play",
+        "highground_fight"
+      ],
+      "camera": {
+        "mode": "hero_chase",
+        "reason": "default"
+      }
+    },
+    {
+      "id": "clip-4",
+      "type": "teamfight",
+      "label": "TEAMFIGHT",
+      "label_cn": "高能团战",
+      "summary": "高能团战收割巫医（高地决战）",
+      "start_tick": 63866,
+      "end_tick": 64376,
+      "start_sec": 1991.33,
+      "end_sec": 2008.33,
+      "score": 51,
+      "key_events": [
+        {
+          "sec": 1999.93,
+          "type": "kill",
+          "target": "npc_dota_hero_witch_doctor",
+          "role": "climax",
+          "weight": 5,
+          "desc": "击杀 巫医",
+          "target_slot": 129
+        }
+      ],
+      "tags": [
+        "teamfight",
+        "highground_fight"
+      ],
+      "camera": {
+        "mode": "hero_chase",
+        "reason": "default"
+      }
+    }
+  ]
+}

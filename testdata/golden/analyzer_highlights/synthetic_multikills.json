@@ -1,0 +1,146 @@
+{
+  "case_id": "synthetic_multikills",
+  "match_id": 9999000001,
+  "steam32_id": 100001,
+  "hero_npc": "npc_dota_hero_phantom_assassin",
+  "hero_cn": "幻影刺客",
+  "clip_count": 2,
+  "clips": [
+    {
+      "id": "clip-1",
+      "type": "ultra_kill",
+      "label": "ULTRA KILL",
+      "label_cn": "四杀狂飙",
+      "summary": "12秒内四杀狂飙 水晶室女、莱恩、莉娜等4人",
+      "start_tick": 20700,
+      "end_tick": 21510,
+      "start_sec": 590,
+      "end_sec": 617,
+      "score": 85,
+      "key_events": [
+        {
+          "sec": 600,
+          "type": "kill",
+          "target": "npc_dota_hero_crystal_maiden",
+          "role": "climax",
+          "weight": 5,
+          "desc": "击杀 水晶室女",
+          "target_slot": 128
+        },
+        {
+          "sec": 604,
+          "type": "kill",
+          "target": "npc_dota_hero_lion",
+          "role": "climax",
+          "weight": 5,
+          "desc": "击杀 莱恩",
+          "target_slot": 129
+        },
+        {
+          "sec": 608,
+          "type": "kill",
+          "target": "npc_dota_hero_lina",
+          "role": "climax",
+          "weight": 5,
+          "desc": "击杀 莉娜",
+          "target_slot": 130
+        },
+        {
+          "sec": 612,
+          "type": "kill",
+          "target": "npc_dota_hero_sniper",
+          "role": "climax",
+          "weight": 5,
+          "desc": "击杀 狙击手",
+          "target_slot": 131
+        }
+      ],
+      "tags": [
+        "multikill",
+        "ultra_kill",
+        "teamfight"
+      ],
+      "camera": {
+        "mode": "hero_chase",
+        "reason": "default"
+      }
+    },
+    {
+      "id": "clip-2",
+      "type": "rampage",
+      "label": "RAMPAGE",
+      "label_cn": "五杀暴走",
+      "summary": "12秒内五杀暴走 水晶室女、莱恩、莉娜等5人",
+      "start_tick": 38700,
+      "end_tick": 39510,
+      "start_sec": 1190,
+      "end_sec": 1217,
+      "score": 110,
+      "key_events": [
+        {
+          "sec": 1200,
+          "type": "kill",
+          "target": "npc_dota_hero_crystal_maiden",
+          "role": "climax",
+          "weight": 5,
+          "desc": "击杀 水晶室女",
+          "target_slot": 128
+        },
+        {
+          "sec": 1203,
+          "type": "kill",
+          "target": "npc_dota_hero_lion",
+          "role": "climax",
+          "weight": 5,
+          "desc": "击杀 莱恩",
+          "target_slot": 129
+        },
+        {
+          "sec": 1206,
+          "type": "kill",
+          "target": "npc_dota_hero_lina",
+          "role": "climax",
+          "weight": 5,
+          "desc": "击杀 莉娜",
+          "target_slot": 130
+        },
+        {
+          "sec": 1209,
+          "type": "kill",
+          "target": "npc_dota_hero_sniper",
+          "role": "climax",
+          "weight": 5,
+          "desc": "击杀 狙击手",
+          "target_slot": 131
+        },
+        {
+          "sec": 1212,
+          "type": "godlike",
+          "role": "climax",
+          "weight": 7,
+          "desc": "达成超越神杀"
+        },
+        {
+          "sec": 1212,
+          "type": "kill",
+          "target": "npc_dota_hero_axe",
+          "role": "climax",
+          "weight": 5,
+          "desc": "击杀 斧王",
+          "target_slot": 132
+        }
+      ],
+      "tags": [
+        "multikill",
+        "rampage",
+        "teamfight",
+        "godlike",
+        "streak"
+      ],
+      "camera": {
+        "mode": "hero_chase",
+        "reason": "default"
+      }
+    }
+  ]
+}

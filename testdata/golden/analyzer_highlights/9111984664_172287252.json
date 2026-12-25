@@ -1,0 +1,192 @@
+{
+  "case_id": "9111984664_172287252",
+  "match_id": 9111984664,
+  "steam32_id": 172287252,
+  "hero_npc": "npc_dota_hero_invoker",
+  "hero_cn": "祈求者",
+  "clip_count": 4,
+  "clips": [
+    {
+      "id": "clip-1",
+      "type": "skillshot_kill",
+      "label": "SKILLSHOT KILL",
+      "label_cn": "预判狙杀",
+      "summary": "超远狙杀，1902码阳炎冲击(天火)狙杀獸",
+      "start_tick": 22135,
+      "end_tick": 22472,
+      "start_sec": 581.9,
+      "end_sec": 593.13,
+      "score": 68,
+      "key_events": [
+        {
+          "sec": 587.4,
+          "type": "cast",
+          "role": "setup",
+          "weight": 3.5,
+          "detail": "invoker_sun_strike",
+          "desc": "预判释放 阳炎冲击(天火)"
+        },
+        {
+          "sec": 589.13,
+          "type": "kill",
+          "target": "npc_dota_hero_primal_beast",
+          "role": "climax",
+          "weight": 7,
+          "detail": "invoker_sun_strike",
+          "desc": "阳炎冲击(天火) 击杀 獸",
+          "target_slot": 131
+        }
+      ],
+      "tags": [
+        "skillshot",
+        "skillshot_kill",
+        "long_range"
+      ],
+      "camera": {
+        "mode": "hero_chase",
+        "reason": "rule:skillshot_long_range"
+      }
+    },
+    {
+      "id": "clip-2",
+      "type": "skillshot_kill",
+      "label": "SKILLSHOT KILL",
+      "label_cn": "预判狙杀",
+      "summary": "超远狙杀，1670码阳炎冲击(天火)狙杀杰奇洛，同段击杀獸（高地决战）",
+      "start_tick": 36533,
+      "end_tick": 37373,
+      "start_sec": 1061.83,
+      "end_sec": 1089.83,
+      "score": 79,
+      "key_events": [
+        {
+          "sec": 1065.73,
+          "type": "cast",
+          "role": "setup",
+          "weight": 3.5,
+          "detail": "invoker_sun_strike",
+          "desc": "预判释放 阳炎冲击(天火)"
+        },
+        {
+          "sec": 1067.47,
+          "type": "kill",
+          "target": "npc_dota_hero_jakiro",
+          "role": "climax",
+          "weight": 7,
+          "detail": "invoker_sun_strike",
+          "desc": "阳炎冲击(天火) 击杀 杰奇洛",
+          "target_slot": 132
+        },
+        {
+          "sec": 1087,
+          "type": "kill",
+          "target": "npc_dota_hero_primal_beast",
+          "role": "climax",
+          "weight": 5.5,
+          "detail": "invoker_chaos_meteor",
+          "desc": "混沌陨石 击杀 獸",
+          "target_slot": 131
+        }
+      ],
+      "tags": [
+        "skillshot",
+        "skillshot_kill",
+        "long_range",
+        "highground_fight",
+        "skirmish"
+      ],
+      "camera": {
+        "mode": "hero_chase",
+        "reason": "rule:skillshot_long_range"
+      }
+    },
+    {
+      "id": "clip-3",
+      "type": "godlike",
+      "label": "GODLIKE",
+      "label_cn": "超越神杀",
+      "summary": "击杀杰奇洛达成超越神杀",
+      "start_tick": 44810,
+      "end_tick": 45260,
+      "start_sec": 1337.73,
+      "end_sec": 1352.73,
+      "score": 42,
+      "key_events": [
+        {
+          "sec": 1347.73,
+          "type": "godlike",
+          "role": "climax",
+          "weight": 7,
+          "desc": "达成超越神杀"
+        },
+        {
+          "sec": 1347.73,
+          "type": "kill",
+          "target": "npc_dota_hero_jakiro",
+          "role": "climax",
+          "weight": 5,
+          "detail": "invoker_emp",
+          "desc": "电磁脉冲 击杀 杰奇洛",
+          "target_slot": 132
+        }
+      ],
+      "tags": [
+        "godlike",
+        "streak"
+      ],
+      "camera": {
+        "mode": "hero_chase",
+        "reason": "default"
+      }
+    },
+    {
+      "id": "clip-4",
+      "type": "big_ultimate",
+      "label": "BIG ULTIMATE",
+      "label_cn": "完美团控",
+      "summary": "超震声波完美团控多名敌人，助力团战获胜（高地决战）",
+      "start_tick": 60192,
+      "end_tick": 60708,
+      "start_sec": 1850.47,
+      "end_sec": 1867.67,
+      "score": 64,
+      "key_events": [
+        {
+          "sec": 1856.47,
+          "type": "ultimate",
+          "role": "climax",
+          "weight": 8,
+          "detail": "invoker_deafening_blast",
+          "desc": "超震声波 团控"
+        },
+        {
+          "sec": 1861.67,
+          "type": "assist",
+          "target": "npc_dota_hero_phantom_lancer",
+          "role": "aftermath",
+          "weight": 2,
+          "desc": "助攻 幻影长矛手",
+          "target_slot": 128
+        },
+        {
+          "sec": 1861.67,
+          "type": "assist",
+          "target": "npc_dota_hero_pudge",
+          "role": "aftermath",
+          "weight": 2,
+          "desc": "助攻 帕吉",
+          "target_slot": 130
+        }
+      ],
+      "tags": [
+        "big_ultimate",
+        "teamfight_setup",
+        "highground_fight"
+      ],
+      "camera": {
+        "mode": "hero_chase",
+        "reason": "default"
+      }
+    }
+  ]
+}

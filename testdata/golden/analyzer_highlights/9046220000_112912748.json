@@ -1,0 +1,80 @@
+{
+  "case_id": "9046220000_112912748",
+  "match_id": 9046220000,
+  "steam32_id": 112912748,
+  "hero_npc": "npc_dota_hero_bounty_hunter",
+  "hero_cn": "赏金猎人",
+  "clip_count": 2,
+  "clips": [
+    {
+      "id": "clip-1",
+      "type": "solo_kill",
+      "label": "HERO KILL",
+      "label_cn": "精准单杀",
+      "summary": "2022码Bounty Hunter Shuriken Toss击杀巫医",
+      "start_tick": 30858,
+      "end_tick": 31218,
+      "start_sec": 891.07,
+      "end_sec": 903.07,
+      "score": 38,
+      "key_events": [
+        {
+          "sec": 899.07,
+          "type": "kill",
+          "target": "npc_dota_hero_witch_doctor",
+          "role": "climax",
+          "weight": 5,
+          "detail": "bounty_hunter_shuriken_toss",
+          "desc": "Bounty Hunter Shuriken Toss 击杀 巫医",
+          "target_slot": 129
+        }
+      ],
+      "tags": [
+        "solo_kill"
+      ],
+      "camera": {
+        "mode": "hero_chase",
+        "reason": "default"
+      }
+    },
+    {
+      "id": "clip-2",
+      "type": "burst_delete",
+      "label": "BURST DELETE",
+      "label_cn": "瞬间秒杀",
+      "summary": "2秒内高额爆发瞬间秒杀莱恩",
+      "start_tick": 70426,
+      "end_tick": 70712,
+      "start_sec": 2210,
+      "end_sec": 2219.53,
+      "score": 58,
+      "key_events": [
+        {
+          "sec": 2213.6,
+          "type": "burst_start",
+          "target": "npc_dota_hero_lion",
+          "role": "setup",
+          "weight": 3,
+          "desc": "爆发集火 莱恩",
+          "target_slot": 132
+        },
+        {
+          "sec": 2215.53,
+          "type": "kill",
+          "target": "npc_dota_hero_lion",
+          "role": "climax",
+          "weight": 6.5,
+          "desc": "击杀 莱恩",
+          "target_slot": 132
+        }
+      ],
+      "tags": [
+        "burst_delete"
+      ],
+      "camera": {
+        "mode": "hero_chase",
+        "reason": "default"
+      }
+    }
+  ]
+}

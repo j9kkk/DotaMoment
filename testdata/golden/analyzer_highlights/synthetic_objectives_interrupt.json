@@ -1,0 +1,159 @@
+{
+  "case_id": "synthetic_objectives_interrupt",
+  "match_id": 9999000002,
+  "steam32_id": 100002,
+  "hero_npc": "npc_dota_hero_rubick",
+  "hero_cn": "拉比克",
+  "clip_count": 4,
+  "clips": [
+    {
+      "id": "clip-1",
+      "type": "tp_countergank",
+      "label": "TP COUNTERGANK",
+      "label_cn": "千里支援",
+      "summary": "千里传送支援落地反打，击杀莱恩",
+      "start_tick": 14850,
+      "end_tick": 15300,
+      "start_sec": 395,
+      "end_sec": 410,
+      "score": 56,
+      "key_events": [
+        {
+          "sec": 400,
+          "type": "tp_arrival",
+          "role": "setup",
+          "weight": 4,
+          "detail": "item_tpscroll",
+          "desc": "传送支援落地"
+        },
+        {
+          "sec": 405,
+          "type": "kill",
+          "target": "npc_dota_hero_lion",
+          "role": "climax",
+          "weight": 5,
+          "detail": "rubick_fade_bolt",
+          "desc": "弱化能流 击杀 莱恩",
+          "target_slot": 129
+        }
+      ],
+      "tags": [
+        "tp_countergank"
+      ],
+      "camera": {
+        "mode": "hero_chase",
+        "reason": "default"
+      }
+    },
+    {
+      "id": "clip-2",
+      "type": "clutch_interrupt",
+      "label": "CLUTCH INTERRUPT",
+      "label_cn": "极限断大",
+      "summary": "极限打断谜团黑洞",
+      "start_tick": 26850,
+      "end_tick": 27135,
+      "start_sec": 795,
+      "end_sec": 804.5,
+      "score": 58,
+      "key_events": [
+        {
+          "sec": 800,
+          "type": "interrupt",
+          "target": "npc_dota_hero_enigma",
+          "role": "climax",
+          "weight": 7,
+          "detail": "enigma_black_hole",
+          "desc": "打断 谜团 黑洞",
+          "target_slot": 128
+        }
+      ],
+      "tags": [
+        "clutch_interrupt",
+        "ult_interrupt"
+      ],
+      "camera": {
+        "mode": "hero_chase",
+        "reason": "default"
+      }
+    },
+    {
+      "id": "clip-3",
+      "type": "aegis_snatch",
+      "label": "AEGIS SNATCH",
+      "label_cn": "极限抢盾",
+      "summary": "敌方击杀肉山瞬间极限抢下不朽之守护",
+      "start_tick": 35760,
+      "end_tick": 36300,
+      "start_sec": 1092,
+      "end_sec": 1110,
+      "score": 60,
+      "key_events": [
+        {
+          "sec": 1102,
+          "type": "aegis_snatch",
+          "role": "climax",
+          "weight": 10,
+          "desc": "极限抢下不朽盾"
+        }
+      ],
+      "tags": [
+        "objective",
+        "aegis_snatch"
+      ],
+      "camera": {
+        "mode": "hero_chase",
+        "reason": "default"
+      }
+    },
+    {
+      "id": "clip-4",
+      "type": "roshan_wipe",
+      "label": "ROSHAN WIPE",
+      "label_cn": "肉山团灭",
+      "summary": "肉山团战配合队友团灭对手",
+      "start_tick": 47910,
+      "end_tick": 48480,
+      "start_sec": 1497,
+      "end_sec": 1516,
+      "score": 70,
+      "key_events": [
+        {
+          "sec": 1505,
+          "type": "assist",
+          "target": "npc_dota_hero_enigma",
+          "role": "aftermath",
+          "weight": 2,
+          "desc": "助攻 谜团",
+          "target_slot": 128
+        },
+        {
+          "sec": 1508,
+          "type": "assist",
+          "target": "npc_dota_hero_lion",
+          "role": "aftermath",
+          "weight": 2,
+          "desc": "助攻 莱恩",
+          "target_slot": 129
+        },
+        {
+          "sec": 1511,
+          "type": "assist",
+          "target": "npc_dota_hero_lina",
+          "role": "aftermath",
+          "weight": 2,
+          "desc": "助攻 莉娜",
+          "target_slot": 130
+        }
+      ],
+      "tags": [
+        "objective",
+        "roshan_wipe"
+      ],
+      "camera": {
+        "mode": "hero_chase",
+        "reason": "default"
+      }
+    }
+  ]
+}

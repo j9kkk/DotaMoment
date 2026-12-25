@@ -1,0 +1,1702 @@
+{
+  "corpus_cases": 11,
+  "total_clips": 35,
+  "avg_clips_per_case": 3.18,
+  "scenes": {
+    "aegis_snatch": {
+      "scene": "aegis_snatch",
+      "label_cn": "极限抢盾",
+      "hits": 1,
+      "min_score": 60,
+      "avg_score": 60,
+      "max_score": 60
+    },
+    "big_ultimate": {
+      "scene": "big_ultimate",
+      "label_cn": "完美团控",
+      "hits": 2,
+      "min_score": 63,
+      "avg_score": 63.5,
+      "max_score": 64
+    },
+    "burst_delete": {
+      "scene": "burst_delete",
+      "label_cn": "瞬间秒杀",
+      "hits": 1,
+      "min_score": 58,
+      "avg_score": 58,
+      "max_score": 58
+    },
+    "buyback_turnaround": {
+      "scene": "buyback_turnaround",
+      "label_cn": "买活反杀",
+      "hits": 1,
+      "min_score": 70,
+      "avg_score": 70,
+      "max_score": 70
+    },
+    "clutch_interrupt": {
+      "scene": "clutch_interrupt",
+      "label_cn": "极限断大",
+      "hits": 1,
+      "min_score": 58,
+      "avg_score": 58,
+      "max_score": 58
+    },
+    "clutch_kill": {
+      "scene": "clutch_kill",
+      "label_cn": "残血反杀",
+      "hits": 1,
+      "min_score": 42,
+      "avg_score": 42,
+      "max_score": 42
+    },
+    "clutch_save": {
+      "scene": "clutch_save",
+      "label_cn": "极限救人",
+      "hits": 3,
+      "min_score": 55,
+      "avg_score": 57,
+      "max_score": 61
+    },
+    "double_kill": {
+      "scene": "double_kill",
+      "label_cn": "双杀斩获",
+      "hits": 4,
+      "min_score": 48,
+      "avg_score": 49.25,
+      "max_score": 53
+    },
+    "godlike": {
+      "scene": "godlike",
+      "label_cn": "超越神杀",
+      "hits": 1,
+      "min_score": 42,
+      "avg_score": 42,
+      "max_score": 42
+    },
+    "rampage": {
+      "scene": "rampage",
+      "label_cn": "五杀暴走",
+      "hits": 1,
+      "min_score": 110,
+      "avg_score": 110,
+      "max_score": 110
+    },
+    "roshan_wipe": {
+      "scene": "roshan_wipe",
+      "label_cn": "肉山团灭",
+      "hits": 1,
+      "min_score": 70,
+      "avg_score": 70,
+      "max_score": 70
+    },
+    "skillshot_kill": {
+      "scene": "skillshot_kill",
+      "label_cn": "预判狙杀",
+      "hits": 6,
+      "min_score": 68,
+      "avg_score": 71.5,
+      "max_score": 79
+    },
+    "skirmish": {
+      "scene": "skirmish",
+      "label_cn": "连续收割",
+      "hits": 1,
+      "min_score": 46,
+      "avg_score": 46,
+      "max_score": 46
+    },
+    "solo_kill": {
+      "scene": "solo_kill",
+      "label_cn": "精准单杀",
+      "hits": 6,
+      "min_score": 38,
+      "avg_score": 39.67,
+      "max_score": 43
+    },
+    "solo_outplay": {
+      "scene": "solo_outplay",
+      "label_cn": "以少打多",
+      "hits": 1,
+      "min_score": 66,
+      "avg_score": 66,
+      "max_score": 66
+    },
+    "teamfight": {
+      "scene": "teamfight",
+      "label_cn": "高能团战",
+      "hits": 1,
+      "min_score": 51,
+      "avg_score": 51,
+      "max_score": 51
+    },
+    "tp_countergank": {
+      "scene": "tp_countergank",
+      "label_cn": "千里支援",
+      "hits": 1,
+      "min_score": 56,
+      "avg_score": 56,
+      "max_score": 56
+    },
+    "triple_kill": {
+      "scene": "triple_kill",
+      "label_cn": "三杀收割",
+      "hits": 1,
+      "min_score": 50,
+      "avg_score": 50,
+      "max_score": 50
+    },
+    "ultra_kill": {
+      "scene": "ultra_kill",
+      "label_cn": "四杀狂飙",
+      "hits": 1,
+      "min_score": 85,
+      "avg_score": 85,
+      "max_score": 85
+    }
+  },
+  "cases": [
+    {
+      "case_id": "9046220000_112912748",
+      "match_id": 9046220000,
+      "steam32_id": 112912748,
+      "hero_npc": "npc_dota_hero_bounty_hunter",
+      "hero_cn": "赏金猎人",
+      "clip_count": 2,
+      "clips": [
+        {
+          "id": "clip-1",
+          "type": "solo_kill",
+          "label": "HERO KILL",
+          "label_cn": "精准单杀",
+          "summary": "2022码Bounty Hunter Shuriken Toss击杀巫医",
+          "start_tick": 30858,
+          "end_tick": 31218,
+          "start_sec": 891.07,
+          "end_sec": 903.07,
+          "score": 38,
+          "key_events": [
+            {
+              "sec": 899.07,
+              "type": "kill",
+              "target": "npc_dota_hero_witch_doctor",
+              "role": "climax",
+              "weight": 5,
+              "detail": "bounty_hunter_shuriken_toss",
+              "desc": "Bounty Hunter Shuriken Toss 击杀 巫医",
+              "target_slot": 129
+            }
+          ],
+          "tags": [
+            "solo_kill"
+          ],
+          "camera": {
+            "mode": "hero_chase",
+            "reason": "default"
+          }
+        },
+        {
+          "id": "clip-2",
+          "type": "burst_delete",
+          "label": "BURST DELETE",
+          "label_cn": "瞬间秒杀",
+          "summary": "2秒内高额爆发瞬间秒杀莱恩",
+          "start_tick": 70426,
+          "end_tick": 70712,
+          "start_sec": 2210,
+          "end_sec": 2219.53,
+          "score": 58,
+          "key_events": [
+            {
+              "sec": 2213.6,
+              "type": "burst_start",
+              "target": "npc_dota_hero_lion",
+              "role": "setup",
+              "weight": 3,
+              "desc": "爆发集火 莱恩",
+              "target_slot": 132
+            },
+            {
+              "sec": 2215.53,
+              "type": "kill",
+              "target": "npc_dota_hero_lion",
+              "role": "climax",
+              "weight": 6.5,
+              "desc": "击杀 莱恩",
+              "target_slot": 132
+            }
+          ],
+          "tags": [
+            "burst_delete"
+          ],
+          "camera": {
+            "mode": "hero_chase",
+            "reason": "default"
+          }
+        }
+      ]
+    },
+    {
+      "case_id": "9046220000_125998237",
+      "match_id": 9046220000,
+      "steam32_id": 125998237,
+      "hero_npc": "npc_dota_hero_grimstroke",
+      "hero_cn": "天涯墨客",
+      "clip_count": 4,
+      "clips": [
+        {
+          "id": "clip-1",
+          "type": "big_ultimate",
+          "label": "BIG ULTIMATE",
+          "label_cn": "完美团控",
+          "summary": "缚魂完美团控开团，收割潮汐猎人",
+          "start_tick": 34980,
+          "end_tick": 35472,
+          "start_sec": 1028.47,
+          "end_sec": 1044.87,
+          "score": 63,
+          "key_events": [
+            {
+              "sec": 1034.07,
+              "type": "ultimate",
+              "role": "climax",
+              "weight": 8,
+              "detail": "grimstroke_soul_chain",
+              "desc": "缚魂 团控"
+            },
+            {
+              "sec": 1036.47,
+              "type": "kill",
+              "target": "npc_dota_hero_tidehunter",
+              "role": "climax",
+              "weight": 5,
+              "detail": "grimstroke_dark_artistry",
+              "desc": "命运之笔 击杀 潮汐猎人",
+              "target_slot": 128
+            }
+          ],
+          "tags": [
+            "teamfight",
+            "big_ultimate",
+            "teamfight_setup"
+          ],
+          "camera": {
+            "mode": "hero_chase",
+            "reason": "default"
+          }
+        },
+        {
+          "id": "clip-2",
+          "type": "clutch_save",
+          "label": "CLUTCH SAVE",
+          "label_cn": "极限救人",
+          "summary": "微光披风极限救下濒危队友斯拉克",
+          "start_tick": 48332,
+          "end_tick": 48682,
+          "start_sec": 1473.53,
+          "end_sec": 1485.2,
+          "score": 55,
+          "key_events": [
+            {
+              "sec": 1478.53,
+              "type": "ally_low_hp",
+              "target": "npc_dota_hero_slark",
+              "role": "setup",
+              "weight": 3,
+              "desc": "队友 斯拉克 濒危",
+              "target_slot": 4
+            },
+            {
+              "sec": 1480.2,
+              "type": "save",
+              "target": "npc_dota_hero_slark",
+              "role": "climax",
+              "weight": 7,
+              "detail": "item_glimmer_cape",
+              "desc": "微光披风 救下 斯拉克",
+              "target_slot": 4
+            }
+          ],
+          "tags": [
+            "clutch_save",
+            "support_play"
+          ],
+          "camera": {
+            "mode": "hero_chase",
+            "reason": "default"
+          }
+        },
+        {
+          "id": "clip-3",
+          "type": "clutch_save",
+          "label": "CLUTCH SAVE",
+          "label_cn": "极限救人",
+          "summary": "微光披风极限救下濒危队友半人马战行者（高地决战）",
+          "start_tick": 54902,
+          "end_tick": 55260,
+          "start_sec": 1692.53,
+          "end_sec": 1704.47,
+          "score": 61,
+          "key_events": [
+            {
+              "sec": 1697.53,
+              "type": "ally_low_hp",
+              "target": "npc_dota_hero_centaur",
+              "role": "setup",
+              "weight": 3,
+              "desc": "队友 半人马战行者 濒危",
+              "target_slot": 2
+            },
+            {
+              "sec": 1699.47,
+              "type": "save",
+              "target": "npc_dota_hero_centaur",
+              "role": "climax",
+              "weight": 7,
+              "detail": "item_glimmer_cape",
+              "desc": "微光披风 救下 半人马战行者",
+              "target_slot": 2
+            }
+          ],
+          "tags": [
+            "clutch_save",
+            "support_play",
+            "highground_fight"
+          ],
+          "camera": {
+            "mode": "hero_chase",
+            "reason": "default"
+          }
+        },
+        {
+          "id": "clip-4",
+          "type": "teamfight",
+          "label": "TEAMFIGHT",
+          "label_cn": "高能团战",
+          "summary": "高能团战收割巫医（高地决战）",
+          "start_tick": 63866,
+          "end_tick": 64376,
+          "start_sec": 1991.33,
+          "end_sec": 2008.33,
+          "score": 51,
+          "key_events": [
+            {
+              "sec": 1999.93,
+              "type": "kill",
+              "target": "npc_dota_hero_witch_doctor",
+              "role": "climax",
+              "weight": 5,
+              "desc": "击杀 巫医",
+              "target_slot": 129
+            }
+          ],
+          "tags": [
+            "teamfight",
+            "highground_fight"
+          ],
+          "camera": {
+            "mode": "hero_chase",
+            "reason": "default"
+          }
+        }
+      ]
+    },
+    {
+      "case_id": "9096739298_125165334",
+      "match_id": 9096739298,
+      "steam32_id": 125165334,
+      "hero_npc": "npc_dota_hero_snapfire",
+      "hero_cn": "电炎绝手",
+      "clip_count": 3,
+      "clips": [
+        {
+          "id": "clip-1",
+          "type": "clutch_kill",
+          "label": "CLUTCH KILL",
+          "label_cn": "残血反杀",
+          "summary": "残血 4%极限换掉熊战士",
+          "start_tick": 7436,
+          "end_tick": 7858,
+          "start_sec": 88.33,
+          "end_sec": 102.4,
+          "score": 42,
+          "key_events": [
+            {
+              "sec": 96.33,
+              "type": "low_hp",
+              "role": "setup",
+              "weight": 3,
+              "detail": "hp_4%",
+              "desc": "残血 4%"
+            },
+            {
+              "sec": 97.4,
+              "type": "kill",
+              "target": "npc_dota_hero_ursa",
+              "role": "climax",
+              "weight": 5,
+              "desc": "击杀 熊战士",
+              "target_slot": 130
+            }
+          ],
+          "tags": [
+            "clutch",
+            "clutch_kill",
+            "clutch_trade"
+          ],
+          "camera": {
+            "mode": "hero_chase",
+            "reason": "default"
+          }
+        },
+        {
+          "id": "clip-2",
+          "type": "skillshot_kill",
+          "label": "SKILLSHOT KILL",
+          "label_cn": "预判狙杀",
+          "summary": "超远狙杀，2492码蜥蜴绝吻狙杀暗影恶魔",
+          "start_tick": 15968,
+          "end_tick": 16312,
+          "start_sec": 372.73,
+          "end_sec": 384.2,
+          "score": 68,
+          "key_events": [
+            {
+              "sec": 377.73,
+              "type": "cast",
+              "role": "setup",
+              "weight": 3.5,
+              "detail": "snapfire_mortimer_kisses",
+              "desc": "预判释放 蜥蜴绝吻"
+            },
+            {
+              "sec": 380.2,
+              "type": "kill",
+              "target": "npc_dota_hero_shadow_demon",
+              "role": "climax",
+              "weight": 7,
+              "detail": "snapfire_mortimer_kisses",
+              "desc": "蜥蜴绝吻 击杀 暗影恶魔",
+              "target_slot": 132
+            }
+          ],
+          "tags": [
+            "skillshot",
+            "skillshot_kill",
+            "long_range"
+          ],
+          "camera": {
+            "mode": "hero_chase",
+            "reason": "rule:skillshot_long_range"
+          }
+        },
+        {
+          "id": "clip-3",
+          "type": "clutch_save",
+          "label": "CLUTCH SAVE",
+          "label_cn": "极限救人",
+          "summary": "卫士胫甲极限救下濒危队友马格纳斯",
+          "start_tick": 21568,
+          "end_tick": 21942,
+          "start_sec": 559.4,
+          "end_sec": 571.87,
+          "score": 55,
+          "key_events": [
+            {
+              "sec": 564.4,
+              "type": "ally_low_hp",
+              "target": "npc_dota_hero_magnataur",
+              "role": "setup",
+              "weight": 3,
+              "desc": "队友 马格纳斯 濒危",
+              "target_slot": 1
+            },
+            {
+              "sec": 566.87,
+              "type": "save",
+              "target": "npc_dota_hero_magnataur",
+              "role": "climax",
+              "weight": 7,
+              "detail": "item_guardian_greaves",
+              "desc": "卫士胫甲 救下 马格纳斯",
+              "target_slot": 1
+            }
+          ],
+          "tags": [
+            "clutch_save",
+            "support_play"
+          ],
+          "camera": {
+            "mode": "hero_chase",
+            "reason": "default"
+          }
+        }
+      ]
+    },
+    {
+      "case_id": "9096739298_140599753",
+      "match_id": 9096739298,
+      "steam32_id": 140599753,
+      "hero_npc": "npc_dota_hero_magnataur",
+      "hero_cn": "马格纳斯",
+      "clip_count": 4,
+      "clips": [
+        {
+          "id": "clip-1",
+          "type": "skillshot_kill",
+          "label": "SKILLSHOT KILL",
+          "label_cn": "预判狙杀",
+          "summary": "超远狙杀狙杀马格纳斯",
+          "start_tick": 24555,
+          "end_tick": 24840,
+          "start_sec": 658.97,
+          "end_sec": 668.47,
+          "score": 68,
+          "key_events": [
+            {
+              "sec": 664.47,
+              "type": "kill",
+              "target": "npc_dota_hero_magnataur",
+              "role": "climax",
+              "weight": 7,
+              "desc": "击杀 马格纳斯",
+              "target_slot": 1
+            }
+          ],
+          "tags": [
+            "skillshot",
+            "skillshot_kill",
+            "long_range"
+          ],
+          "camera": {
+            "mode": "hero_chase",
+            "reason": "rule:skillshot_long_range"
+          }
+        },
+        {
+          "id": "clip-2",
+          "type": "double_kill",
+          "label": "DOUBLE KILL",
+          "label_cn": "双杀斩获",
+          "summary": "9.5秒内双杀斩获 食人魔魔法师、巫妖",
+          "start_tick": 38466,
+          "end_tick": 39200,
+          "start_sec": 1122.67,
+          "end_sec": 1147.13,
+          "score": 48,
+          "key_events": [
+            {
+              "sec": 1132.67,
+              "type": "kill",
+              "target": "npc_dota_hero_ogre_magi",
+              "role": "climax",
+              "weight": 5,
+              "desc": "击杀 食人魔魔法师",
+              "target_slot": 129
+            },
+            {
+              "sec": 1142.13,
+              "type": "kill",
+              "target": "npc_dota_hero_lich",
+              "role": "climax",
+              "weight": 5,
+              "detail": "magnataur_shockwave",
+              "desc": "震荡波 击杀 巫妖",
+              "target_slot": 128
+            }
+          ],
+          "tags": [
+            "multikill",
+            "double_kill"
+          ],
+          "camera": {
+            "mode": "hero_chase",
+            "reason": "default"
+          }
+        },
+        {
+          "id": "clip-3",
+          "type": "buyback_turnaround",
+          "label": "BUYBACK TURNAROUND",
+          "label_cn": "买活反杀",
+          "summary": "买活重返战场完成翻盘反杀，击杀巫妖",
+          "start_tick": 52010,
+          "end_tick": 52400,
+          "start_sec": 1574.13,
+          "end_sec": 1587.13,
+          "score": 70,
+          "key_events": [
+            {
+              "sec": 1582,
+              "type": "low_hp",
+              "role": "setup",
+              "weight": 3,
+              "detail": "hp_14%",
+              "desc": "残血 14%"
+            },
+            {
+              "sec": 1582.13,
+              "type": "kill",
+              "target": "npc_dota_hero_lich",
+              "role": "climax",
+              "weight": 5,
+              "detail": "magnataur_horn_toss",
+              "desc": "Magnataur Horn Toss 击杀 巫妖",
+              "target_slot": 128
+            }
+          ],
+          "tags": [
+            "clutch",
+            "buyback_turnaround",
+            "clutch_kill",
+            "clutch_trade"
+          ],
+          "camera": {
+            "mode": "hero_chase",
+            "reason": "default"
+          }
+        },
+        {
+          "id": "clip-4",
+          "type": "solo_outplay",
+          "label": "SOLO OUTPLAY",
+          "label_cn": "以少打多",
+          "summary": "1v2以少打多反杀巫妖，震荡波终结（高地决战）",
+          "start_tick": 60732,
+          "end_tick": 61091,
+          "start_sec": 1864.87,
+          "end_sec": 1876.83,
+          "score": 66,
+          "key_events": [
+            {
+              "sec": 1872.33,
+              "type": "kill",
+              "target": "npc_dota_hero_lich",
+              "role": "climax",
+              "weight": 5,
+              "detail": "magnataur_shockwave",
+              "desc": "震荡波 击杀 巫妖",
+              "target_slot": 128
+            }
+          ],
+          "tags": [
+            "solo_outplay",
+            "outnumbered",
+            "highground_fight"
+          ],
+          "camera": {
+            "mode": "hero_chase",
+            "reason": "default"
+          }
+        }
+      ]
+    },
+    {
+      "case_id": "9109212944_93535326",
+      "match_id": 9109212944,
+      "steam32_id": 93535326,
+      "hero_npc": "npc_dota_hero_mirana",
+      "hero_cn": "米拉娜",
+      "clip_count": 3,
+      "clips": [
+        {
+          "id": "clip-1",
+          "type": "solo_kill",
+          "label": "HERO KILL",
+          "label_cn": "精准单杀",
+          "summary": "高额输出单杀森海飞霞",
+          "start_tick": 31966,
+          "end_tick": 32306,
+          "start_sec": 913.2,
+          "end_sec": 924.53,
+          "score": 40,
+          "key_events": [
+            {
+              "sec": 920.53,
+              "type": "kill",
+              "target": "npc_dota_hero_hoodwink",
+              "role": "climax",
+              "weight": 5,
+              "desc": "击杀 森海飞霞",
+              "target_slot": 128
+            }
+          ],
+          "tags": [
+            "solo_kill",
+            "solo_damage"
+          ],
+          "camera": {
+            "mode": "hero_chase",
+            "reason": "default"
+          }
+        },
+        {
+          "id": "clip-2",
+          "type": "double_kill",
+          "label": "DOUBLE KILL",
+          "label_cn": "双杀斩获",
+          "summary": "5.7秒内双杀斩获 食人魔魔法师、森海飞霞",
+          "start_tick": 35720,
+          "end_tick": 36340,
+          "start_sec": 1038.33,
+          "end_sec": 1059,
+          "score": 53,
+          "key_events": [
+            {
+              "sec": 1048.33,
+              "type": "kill",
+              "target": "npc_dota_hero_ogre_magi",
+              "role": "climax",
+              "weight": 5,
+              "desc": "击杀 食人魔魔法师",
+              "target_slot": 132
+            },
+            {
+              "sec": 1054,
+              "type": "kill",
+              "target": "npc_dota_hero_hoodwink",
+              "role": "climax",
+              "weight": 5,
+              "desc": "击杀 森海飞霞",
+              "target_slot": 128
+            }
+          ],
+          "tags": [
+            "teamfight",
+            "multikill",
+            "double_kill"
+          ],
+          "camera": {
+            "mode": "hero_chase",
+            "reason": "default"
+          }
+        },
+        {
+          "id": "clip-3",
+          "type": "skillshot_kill",
+          "label": "SKILLSHOT KILL",
+          "label_cn": "预判狙杀",
+          "summary": "超远狙杀，2152码月神之箭狙杀末日使者，同段击杀斯拉克",
+          "start_tick": 65992,
+          "end_tick": 66832,
+          "start_sec": 2047.4,
+          "end_sec": 2075.4,
+          "score": 78,
+          "key_events": [
+            {
+              "sec": 2053.93,
+              "type": "cast",
+              "role": "setup",
+              "weight": 3.5,
+              "detail": "mirana_arrow",
+              "desc": "预判释放 月神之箭"
+            },
+            {
+              "sec": 2056.13,
+              "type": "kill",
+              "target": "npc_dota_hero_doom_bringer",
+              "role": "climax",
+              "weight": 7,
+              "detail": "mirana_arrow",
+              "desc": "月神之箭 击杀 末日使者",
+              "target_slot": 129
+            },
+            {
+              "sec": 2058.47,
+              "type": "kill",
+              "target": "npc_dota_hero_slark",
+              "role": "climax",
+              "weight": 5,
+              "detail": "mirana_celestial_quiver",
+              "desc": "Mirana Celestial Quiver 击杀 斯拉克",
+              "target_slot": 131
+            },
+            {
+              "sec": 2072.13,
+              "type": "low_hp",
+              "role": "setup",
+              "weight": 3,
+              "detail": "hp_0%",
+              "desc": "残血 0%"
+            }
+          ],
+          "tags": [
+            "teamfight",
+            "long_range",
+            "clutch",
+            "multikill",
+            "double_kill",
+            "skillshot",
+            "skillshot_kill"
+          ],
+          "camera": {
+            "mode": "hero_chase",
+            "reason": "rule:skillshot_long_range"
+          }
+        }
+      ]
+    },
+    {
+      "case_id": "9111984664_172287252",
+      "match_id": 9111984664,
+      "steam32_id": 172287252,
+      "hero_npc": "npc_dota_hero_invoker",
+      "hero_cn": "祈求者",
+      "clip_count": 4,
+      "clips": [
+        {
+          "id": "clip-1",
+          "type": "skillshot_kill",
+          "label": "SKILLSHOT KILL",
+          "label_cn": "预判狙杀",
+          "summary": "超远狙杀，1902码阳炎冲击(天火)狙杀獸",
+          "start_tick": 22135,
+          "end_tick": 22472,
+          "start_sec": 581.9,
+          "end_sec": 593.13,
+          "score": 68,
+          "key_events": [
+            {
+              "sec": 587.4,
+              "type": "cast",
+              "role": "setup",
+              "weight": 3.5,
+              "detail": "invoker_sun_strike",
+              "desc": "预判释放 阳炎冲击(天火)"
+            },
+            {
+              "sec": 589.13,
+              "type": "kill",
+              "target": "npc_dota_hero_primal_beast",
+              "role": "climax",
+              "weight": 7,
+              "detail": "invoker_sun_strike",
+              "desc": "阳炎冲击(天火) 击杀 獸",
+              "target_slot": 131
+            }
+          ],
+          "tags": [
+            "skillshot",
+            "skillshot_kill",
+            "long_range"
+          ],
+          "camera": {
+            "mode": "hero_chase",
+            "reason": "rule:skillshot_long_range"
+          }
+        },
+        {
+          "id": "clip-2",
+          "type": "skillshot_kill",
+          "label": "SKILLSHOT KILL",
+          "label_cn": "预判狙杀",
+          "summary": "超远狙杀，1670码阳炎冲击(天火)狙杀杰奇洛，同段击杀獸（高地决战）",
+          "start_tick": 36533,
+          "end_tick": 37373,
+          "start_sec": 1061.83,
+          "end_sec": 1089.83,
+          "score": 79,
+          "key_events": [
+            {
+              "sec": 1065.73,
+              "type": "cast",
+              "role": "setup",
+              "weight": 3.5,
+              "detail": "invoker_sun_strike",
+              "desc": "预判释放 阳炎冲击(天火)"
+            },
+            {
+              "sec": 1067.47,
+              "type": "kill",
+              "target": "npc_dota_hero_jakiro",
+              "role": "climax",
+              "weight": 7,
+              "detail": "invoker_sun_strike",
+              "desc": "阳炎冲击(天火) 击杀 杰奇洛",
+              "target_slot": 132
+            },
+            {
+              "sec": 1087,
+              "type": "kill",
+              "target": "npc_dota_hero_primal_beast",
+              "role": "climax",
+              "weight": 5.5,
+              "detail": "invoker_chaos_meteor",
+              "desc": "混沌陨石 击杀 獸",
+              "target_slot": 131
+            }
+          ],
+          "tags": [
+            "skillshot",
+            "skillshot_kill",
+            "long_range",
+            "highground_fight",
+            "skirmish"
+          ],
+          "camera": {
+            "mode": "hero_chase",
+            "reason": "rule:skillshot_long_range"
+          }
+        },
+        {
+          "id": "clip-3",
+          "type": "godlike",
+          "label": "GODLIKE",
+          "label_cn": "超越神杀",
+          "summary": "击杀杰奇洛达成超越神杀",
+          "start_tick": 44810,
+          "end_tick": 45260,
+          "start_sec": 1337.73,
+          "end_sec": 1352.73,
+          "score": 42,
+          "key_events": [
+            {
+              "sec": 1347.73,
+              "type": "godlike",
+              "role": "climax",
+              "weight": 7,
+              "desc": "达成超越神杀"
+            },
+            {
+              "sec": 1347.73,
+              "type": "kill",
+              "target": "npc_dota_hero_jakiro",
+              "role": "climax",
+              "weight": 5,
+              "detail": "invoker_emp",
+              "desc": "电磁脉冲 击杀 杰奇洛",
+              "target_slot": 132
+            }
+          ],
+          "tags": [
+            "godlike",
+            "streak"
+          ],
+          "camera": {
+            "mode": "hero_chase",
+            "reason": "default"
+          }
+        },
+        {
+          "id": "clip-4",
+          "type": "big_ultimate",
+          "label": "BIG ULTIMATE",
+          "label_cn": "完美团控",
+          "summary": "超震声波完美团控多名敌人，助力团战获胜（高地决战）",
+          "start_tick": 60192,
+          "end_tick": 60708,
+          "start_sec": 1850.47,
+          "end_sec": 1867.67,
+          "score": 64,
+          "key_events": [
+            {
+              "sec": 1856.47,
+              "type": "ultimate",
+              "role": "climax",
+              "weight": 8,
+              "detail": "invoker_deafening_blast",
+              "desc": "超震声波 团控"
+            },
+            {
+              "sec": 1861.67,
+              "type": "assist",
+              "target": "npc_dota_hero_phantom_lancer",
+              "role": "aftermath",
+              "weight": 2,
+              "desc": "助攻 幻影长矛手",
+              "target_slot": 128
+            },
+            {
+              "sec": 1861.67,
+              "type": "assist",
+              "target": "npc_dota_hero_pudge",
+              "role": "aftermath",
+              "weight": 2,
+              "desc": "助攻 帕吉",
+              "target_slot": 130
+            }
+          ],
+          "tags": [
+            "big_ultimate",
+            "teamfight_setup",
+            "highground_fight"
+          ],
+          "camera": {
+            "mode": "hero_chase",
+            "reason": "default"
+          }
+        }
+      ]
+    },
+    {
+      "case_id": "9113320559_118044600",
+      "match_id": 9113320559,
+      "steam32_id": 118044600,
+      "hero_npc": "npc_dota_hero_necrolyte",
+      "hero_cn": "瘟疫法师",
+      "clip_count": 4,
+      "clips": [
+        {
+          "id": "clip-1",
+          "type": "double_kill",
+          "label": "DOUBLE KILL",
+          "label_cn": "双杀斩获",
+          "summary": "2.8秒内双杀斩获 祈求者、米拉娜",
+          "start_tick": 24420,
+          "end_tick": 24924,
+          "start_sec": 658.47,
+          "end_sec": 675.27,
+          "score": 48,
+          "key_events": [
+            {
+              "sec": 667.47,
+              "type": "kill",
+              "target": "npc_dota_hero_invoker",
+              "role": "climax",
+              "weight": 5,
+              "detail": "item_radiance",
+              "desc": "辉耀 击杀 祈求者",
+              "target_slot": 129
+            },
+            {
+              "sec": 670.27,
+              "type": "kill",
+              "target": "npc_dota_hero_mirana",
+              "role": "climax",
+              "weight": 5,
+              "detail": "necrolyte_reapers_scythe",
+              "desc": "死神镰刀 击杀 米拉娜",
+              "target_slot": 132
+            }
+          ],
+          "tags": [
+            "multikill",
+            "double_kill"
+          ],
+          "camera": {
+            "mode": "hero_chase",
+            "reason": "default"
+          }
+        },
+        {
+          "id": "clip-2",
+          "type": "solo_kill",
+          "label": "HERO KILL",
+          "label_cn": "精准单杀",
+          "summary": "高额单杀死神镰刀击杀米拉娜",
+          "start_tick": 28340,
+          "end_tick": 28700,
+          "start_sec": 789.13,
+          "end_sec": 801.13,
+          "score": 43,
+          "key_events": [
+            {
+              "sec": 797.13,
+              "type": "kill",
+              "target": "npc_dota_hero_mirana",
+              "role": "climax",
+              "weight": 5,
+              "detail": "necrolyte_reapers_scythe",
+              "desc": "死神镰刀 击杀 米拉娜",
+              "target_slot": 132
+            }
+          ],
+          "tags": [
+            "solo_kill",
+            "solo_damage"
+          ],
+          "camera": {
+            "mode": "hero_chase",
+            "reason": "default"
+          }
+        },
+        {
+          "id": "clip-3",
+          "type": "triple_kill",
+          "label": "TRIPLE KILL",
+          "label_cn": "三杀收割",
+          "summary": "22秒内三杀收割 黑暗贤者、祈求者、米拉娜",
+          "start_tick": 40139,
+          "end_tick": 41219,
+          "start_sec": 1182.43,
+          "end_sec": 1218.43,
+          "score": 50,
+          "key_events": [
+            {
+              "sec": 1191.47,
+              "type": "kill",
+              "target": "npc_dota_hero_dark_seer",
+              "role": "climax",
+              "weight": 5,
+              "detail": "necrolyte_reapers_scythe",
+              "desc": "死神镰刀 击杀 黑暗贤者",
+              "target_slot": 131
+            },
+            {
+              "sec": 1204.13,
+              "type": "kill",
+              "target": "npc_dota_hero_invoker",
+              "role": "climax",
+              "weight": 5,
+              "detail": "necrolyte_death_pulse",
+              "desc": "死亡脉冲 击杀 祈求者",
+              "target_slot": 129
+            },
+            {
+              "sec": 1213.93,
+              "type": "kill",
+              "target": "npc_dota_hero_mirana",
+              "role": "climax",
+              "weight": 5,
+              "detail": "necrolyte_heartstopper_aura",
+              "desc": "Necrolyte Heartstopper Aura 击杀 米拉娜",
+              "target_slot": 132
+            }
+          ],
+          "tags": [
+            "multikill",
+            "triple_kill"
+          ],
+          "camera": {
+            "mode": "hero_chase",
+            "reason": "default"
+          }
+        },
+        {
+          "id": "clip-4",
+          "type": "double_kill",
+          "label": "DOUBLE KILL",
+          "label_cn": "双杀斩获",
+          "summary": "6.3秒内双杀斩获 沉默术士、黑暗贤者",
+          "start_tick": 54070,
+          "end_tick": 54708,
+          "start_sec": 1646.8,
+          "end_sec": 1668.07,
+          "score": 48,
+          "key_events": [
+            {
+              "sec": 1656.8,
+              "type": "kill",
+              "target": "npc_dota_hero_silencer",
+              "role": "climax",
+              "weight": 5,
+              "detail": "necrolyte_reapers_scythe",
+              "desc": "死神镰刀 击杀 沉默术士",
+              "target_slot": 130
+            },
+            {
+              "sec": 1663.07,
+              "type": "kill",
+              "target": "npc_dota_hero_dark_seer",
+              "role": "climax",
+              "weight": 5,
+              "detail": "necrolyte_death_pulse",
+              "desc": "死亡脉冲 击杀 黑暗贤者",
+              "target_slot": 131
+            }
+          ],
+          "tags": [
+            "multikill",
+            "double_kill"
+          ],
+          "camera": {
+            "mode": "hero_chase",
+            "reason": "default"
+          }
+        }
+      ]
+    },
+    {
+      "case_id": "9118867283_138826046",
+      "match_id": 9118867283,
+      "steam32_id": 138826046,
+      "hero_npc": "npc_dota_hero_medusa",
+      "hero_cn": "美杜莎",
+      "clip_count": 3,
+      "clips": [
+        {
+          "id": "clip-1",
+          "type": "skirmish",
+          "label": "SKIRMISH",
+          "label_cn": "连续收割",
+          "summary": "24秒内连续收割2人：击杀孽主、祈求者（漩涡）",
+          "start_tick": 22625,
+          "end_tick": 23465,
+          "start_sec": 597.97,
+          "end_sec": 625.97,
+          "score": 46,
+          "key_events": [
+            {
+              "sec": 600.53,
+              "type": "kill",
+              "target": "npc_dota_hero_abyssal_underlord",
+              "role": "climax",
+              "weight": 5.5,
+              "detail": "item_maelstrom",
+              "desc": "漩涡 击杀 孽主",
+              "target_slot": 130
+            },
+            {
+              "sec": 624.13,
+              "type": "kill",
+              "target": "npc_dota_hero_invoker",
+              "role": "climax",
+              "weight": 5.5,
+              "detail": "item_maelstrom",
+              "desc": "漩涡 击杀 祈求者",
+              "target_slot": 129
+            }
+          ],
+          "tags": [
+            "skirmish"
+          ],
+          "camera": {
+            "mode": "hero_chase",
+            "reason": "default"
+          }
+        },
+        {
+          "id": "clip-2",
+          "type": "solo_kill",
+          "label": "HERO KILL",
+          "label_cn": "精准单杀",
+          "summary": "22级越级击杀噬魂鬼",
+          "start_tick": 35796,
+          "end_tick": 36156,
+          "start_sec": 1037,
+          "end_sec": 1049,
+          "score": 41,
+          "key_events": [
+            {
+              "sec": 1045,
+              "type": "kill",
+              "target": "npc_dota_hero_life_stealer",
+              "role": "climax",
+              "weight": 5,
+              "desc": "击杀 噬魂鬼",
+              "target_slot": 131
+            }
+          ],
+          "tags": [
+            "solo_kill",
+            "underleveled"
+          ],
+          "camera": {
+            "mode": "hero_chase",
+            "reason": "default"
+          }
+        },
+        {
+          "id": "clip-3",
+          "type": "skillshot_kill",
+          "label": "SKILLSHOT KILL",
+          "label_cn": "预判狙杀",
+          "summary": "超远狙杀，1651码狙杀帕吉",
+          "start_tick": 42895,
+          "end_tick": 43180,
+          "start_sec": 1273.63,
+          "end_sec": 1283.13,
+          "score": 68,
+          "key_events": [
+            {
+              "sec": 1279.13,
+              "type": "kill",
+              "target": "npc_dota_hero_pudge",
+              "role": "climax",
+              "weight": 7,
+              "desc": "击杀 帕吉",
+              "target_slot": 132
+            }
+          ],
+          "tags": [
+            "skillshot",
+            "skillshot_kill",
+            "long_range"
+          ],
+          "camera": {
+            "mode": "hero_chase",
+            "reason": "rule:skillshot_long_range"
+          }
+        }
+      ]
+    },
+    {
+      "case_id": "9135204570_106418825",
+      "match_id": 9135204570,
+      "steam32_id": 106418825,
+      "hero_npc": "npc_dota_hero_bex",
+      "hero_cn": "贝格和波格",
+      "clip_count": 2,
+      "clips": [
+        {
+          "id": "clip-1",
+          "type": "solo_kill",
+          "label": "HERO KILL",
+          "label_cn": "精准单杀",
+          "summary": "Bex Howling Mass击杀米拉娜",
+          "start_tick": 14308,
+          "end_tick": 14668,
+          "start_sec": 342.67,
+          "end_sec": 354.67,
+          "score": 38,
+          "key_events": [
+            {
+              "sec": 350.67,
+              "type": "kill",
+              "target": "npc_dota_hero_mirana",
+              "role": "climax",
+              "weight": 5,
+              "detail": "bex_howling_mass",
+              "desc": "Bex Howling Mass 击杀 米拉娜",
+              "target_slot": 3
+            }
+          ],
+          "tags": [
+            "solo_kill"
+          ],
+          "camera": {
+            "mode": "hero_chase",
+            "reason": "default"
+          }
+        },
+        {
+          "id": "clip-2",
+          "type": "solo_kill",
+          "label": "HERO KILL",
+          "label_cn": "精准单杀",
+          "summary": "Bex Shriek击杀斯拉达",
+          "start_tick": 17632,
+          "end_tick": 17918,
+          "start_sec": 453.47,
+          "end_sec": 463,
+          "score": 38,
+          "key_events": [
+            {
+              "sec": 459,
+              "type": "kill",
+              "target": "npc_dota_hero_slardar",
+              "role": "climax",
+              "weight": 5,
+              "detail": "bex_shriek",
+              "desc": "Bex Shriek 击杀 斯拉达",
+              "target_slot": 4
+            }
+          ],
+          "tags": [
+            "solo_kill"
+          ],
+          "camera": {
+            "mode": "hero_chase",
+            "reason": "default"
+          }
+        }
+      ]
+    },
+    {
+      "case_id": "synthetic_multikills",
+      "match_id": 9999000001,
+      "steam32_id": 100001,
+      "hero_npc": "npc_dota_hero_phantom_assassin",
+      "hero_cn": "幻影刺客",
+      "clip_count": 2,
+      "clips": [
+        {
+          "id": "clip-1",
+          "type": "ultra_kill",
+          "label": "ULTRA KILL",
+          "label_cn": "四杀狂飙",
+          "summary": "12秒内四杀狂飙 水晶室女、莱恩、莉娜等4人",
+          "start_tick": 20700,
+          "end_tick": 21510,
+          "start_sec": 590,
+          "end_sec": 617,
+          "score": 85,
+          "key_events": [
+            {
+              "sec": 600,
+              "type": "kill",
+              "target": "npc_dota_hero_crystal_maiden",
+              "role": "climax",
+              "weight": 5,
+              "desc": "击杀 水晶室女",
+              "target_slot": 128
+            },
+            {
+              "sec": 604,
+              "type": "kill",
+              "target": "npc_dota_hero_lion",
+              "role": "climax",
+              "weight": 5,
+              "desc": "击杀 莱恩",
+              "target_slot": 129
+            },
+            {
+              "sec": 608,
+              "type": "kill",
+              "target": "npc_dota_hero_lina",
+              "role": "climax",
+              "weight": 5,
+              "desc": "击杀 莉娜",
+              "target_slot": 130
+            },
+            {
+              "sec": 612,
+              "type": "kill",
+              "target": "npc_dota_hero_sniper",
+              "role": "climax",
+              "weight": 5,
+              "desc": "击杀 狙击手",
+              "target_slot": 131
+            }
+          ],
+          "tags": [
+            "multikill",
+            "ultra_kill",
+            "teamfight"
+          ],
+          "camera": {
+            "mode": "hero_chase",
+            "reason": "default"
+          }
+        },
+        {
+          "id": "clip-2",
+          "type": "rampage",
+          "label": "RAMPAGE",
+          "label_cn": "五杀暴走",
+          "summary": "12秒内五杀暴走 水晶室女、莱恩、莉娜等5人",
+          "start_tick": 38700,
+          "end_tick": 39510,
+          "start_sec": 1190,
+          "end_sec": 1217,
+          "score": 110,
+          "key_events": [
+            {
+              "sec": 1200,
+              "type": "kill",
+              "target": "npc_dota_hero_crystal_maiden",
+              "role": "climax",
+              "weight": 5,
+              "desc": "击杀 水晶室女",
+              "target_slot": 128
+            },
+            {
+              "sec": 1203,
+              "type": "kill",
+              "target": "npc_dota_hero_lion",
+              "role": "climax",
+              "weight": 5,
+              "desc": "击杀 莱恩",
+              "target_slot": 129
+            },
+            {
+              "sec": 1206,
+              "type": "kill",
+              "target": "npc_dota_hero_lina",
+              "role": "climax",
+              "weight": 5,
+              "desc": "击杀 莉娜",
+              "target_slot": 130
+            },
+            {
+              "sec": 1209,
+              "type": "kill",
+              "target": "npc_dota_hero_sniper",
+              "role": "climax",
+              "weight": 5,
+              "desc": "击杀 狙击手",
+              "target_slot": 131
+            },
+            {
+              "sec": 1212,
+              "type": "godlike",
+              "role": "climax",
+              "weight": 7,
+              "desc": "达成超越神杀"
+            },
+            {
+              "sec": 1212,
+              "type": "kill",
+              "target": "npc_dota_hero_axe",
+              "role": "climax",
+              "weight": 5,
+              "desc": "击杀 斧王",
+              "target_slot": 132
+            }
+          ],
+          "tags": [
+            "multikill",
+            "rampage",
+            "teamfight",
+            "godlike",
+            "streak"
+          ],
+          "camera": {
+            "mode": "hero_chase",
+            "reason": "default"
+          }
+        }
+      ]
+    },
+    {
+      "case_id": "synthetic_objectives_interrupt",
+      "match_id": 9999000002,
+      "steam32_id": 100002,
+      "hero_npc": "npc_dota_hero_rubick",
+      "hero_cn": "拉比克",
+      "clip_count": 4,
+      "clips": [
+        {
+          "id": "clip-1",
+          "type": "tp_countergank",
+          "label": "TP COUNTERGANK",
+          "label_cn": "千里支援",
+          "summary": "千里传送支援落地反打，击杀莱恩",
+          "start_tick": 14850,
+          "end_tick": 15300,
+          "start_sec": 395,
+          "end_sec": 410,
+          "score": 56,
+          "key_events": [
+            {
+              "sec": 400,
+              "type": "tp_arrival",
+              "role": "setup",
+              "weight": 4,
+              "detail": "item_tpscroll",
+              "desc": "传送支援落地"
+            },
+            {
+              "sec": 405,
+              "type": "kill",
+              "target": "npc_dota_hero_lion",
+              "role": "climax",
+              "weight": 5,
+              "detail": "rubick_fade_bolt",
+              "desc": "弱化能流 击杀 莱恩",
+              "target_slot": 129
+            }
+          ],
+          "tags": [
+            "tp_countergank"
+          ],
+          "camera": {
+            "mode": "hero_chase",
+            "reason": "default"
+          }
+        },
+        {
+          "id": "clip-2",
+          "type": "clutch_interrupt",
+          "label": "CLUTCH INTERRUPT",
+          "label_cn": "极限断大",
+          "summary": "极限打断谜团黑洞",
+          "start_tick": 26850,
+          "end_tick": 27135,
+          "start_sec": 795,
+          "end_sec": 804.5,
+          "score": 58,
+          "key_events": [
+            {
+              "sec": 800,
+              "type": "interrupt",
+              "target": "npc_dota_hero_enigma",
+              "role": "climax",
+              "weight": 7,
+              "detail": "enigma_black_hole",
+              "desc": "打断 谜团 黑洞",
+              "target_slot": 128
+            }
+          ],
+          "tags": [
+            "clutch_interrupt",
+            "ult_interrupt"
+          ],
+          "camera": {
+            "mode": "hero_chase",
+            "reason": "default"
+          }
+        },
+        {
+          "id": "clip-3",
+          "type": "aegis_snatch",
+          "label": "AEGIS SNATCH",
+          "label_cn": "极限抢盾",
+          "summary": "敌方击杀肉山瞬间极限抢下不朽之守护",
+          "start_tick": 35760,
+          "end_tick": 36300,
+          "start_sec": 1092,
+          "end_sec": 1110,
+          "score": 60,
+          "key_events": [
+            {
+              "sec": 1102,
+              "type": "aegis_snatch",
+              "role": "climax",
+              "weight": 10,
+              "desc": "极限抢下不朽盾"
+            }
+          ],
+          "tags": [
+            "objective",
+            "aegis_snatch"
+          ],
+          "camera": {
+            "mode": "hero_chase",
+            "reason": "default"
+          }
+        },
+        {
+          "id": "clip-4",
+          "type": "roshan_wipe",
+          "label": "ROSHAN WIPE",
+          "label_cn": "肉山团灭",
+          "summary": "肉山团战配合队友团灭对手",
+          "start_tick": 47910,
+          "end_tick": 48480,
+          "start_sec": 1497,
+          "end_sec": 1516,
+          "score": 70,
+          "key_events": [
+            {
+              "sec": 1505,
+              "type": "assist",
+              "target": "npc_dota_hero_enigma",
+              "role": "aftermath",
+              "weight": 2,
+              "desc": "助攻 谜团",
+              "target_slot": 128
+            },
+            {
+              "sec": 1508,
+              "type": "assist",
+              "target": "npc_dota_hero_lion",
+              "role": "aftermath",
+              "weight": 2,
+              "desc": "助攻 莱恩",
+              "target_slot": 129
+            },
+            {
+              "sec": 1511,
+              "type": "assist",
+              "target": "npc_dota_hero_lina",
+              "role": "aftermath",
+              "weight": 2,
+              "desc": "助攻 莉娜",
+              "target_slot": 130
+            }
+          ],
+          "tags": [
+            "objective",
+            "roshan_wipe"
+          ],
+          "camera": {
+            "mode": "hero_chase",
+            "reason": "default"
+          }
+        }
+      ]
+    }
+  ]
+}

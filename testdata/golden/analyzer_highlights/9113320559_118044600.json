@@ -1,0 +1,178 @@
+{
+  "case_id": "9113320559_118044600",
+  "match_id": 9113320559,
+  "steam32_id": 118044600,
+  "hero_npc": "npc_dota_hero_necrolyte",
+  "hero_cn": "瘟疫法师",
+  "clip_count": 4,
+  "clips": [
+    {
+      "id": "clip-1",
+      "type": "double_kill",
+      "label": "DOUBLE KILL",
+      "label_cn": "双杀斩获",
+      "summary": "2.8秒内双杀斩获 祈求者、米拉娜",
+      "start_tick": 24420,
+      "end_tick": 24924,
+      "start_sec": 658.47,
+      "end_sec": 675.27,
+      "score": 48,
+      "key_events": [
+        {
+          "sec": 667.47,
+          "type": "kill",
+          "target": "npc_dota_hero_invoker",
+          "role": "climax",
+          "weight": 5,
+          "detail": "item_radiance",
+          "desc": "辉耀 击杀 祈求者",
+          "target_slot": 129
+        },
+        {
+          "sec": 670.27,
+          "type": "kill",
+          "target": "npc_dota_hero_mirana",
+          "role": "climax",
+          "weight": 5,
+          "detail": "necrolyte_reapers_scythe",
+          "desc": "死神镰刀 击杀 米拉娜",
+          "target_slot": 132
+        }
+      ],
+      "tags": [
+        "multikill",
+        "double_kill"
+      ],
+      "camera": {
+        "mode": "hero_chase",
+        "reason": "default"
+      }
+    },
+    {
+      "id": "clip-2",
+      "type": "solo_kill",
+      "label": "HERO KILL",
+      "label_cn": "精准单杀",
+      "summary": "高额单杀死神镰刀击杀米拉娜",
+      "start_tick": 28340,
+      "end_tick": 28700,
+      "start_sec": 789.13,
+      "end_sec": 801.13,
+      "score": 43,
+      "key_events": [
+        {
+          "sec": 797.13,
+          "type": "kill",
+          "target": "npc_dota_hero_mirana",
+          "role": "climax",
+          "weight": 5,
+          "detail": "necrolyte_reapers_scythe",
+          "desc": "死神镰刀 击杀 米拉娜",
+          "target_slot": 132
+        }
+      ],
+      "tags": [
+        "solo_kill",
+        "solo_damage"
+      ],
+      "camera": {
+        "mode": "hero_chase",
+        "reason": "default"
+      }
+    },
+    {
+      "id": "clip-3",
+      "type": "triple_kill",
+      "label": "TRIPLE KILL",
+      "label_cn": "三杀收割",
+      "summary": "22秒内三杀收割 黑暗贤者、祈求者、米拉娜",
+      "start_tick": 40139,
+      "end_tick": 41219,
+      "start_sec": 1182.43,
+      "end_sec": 1218.43,
+      "score": 50,
+      "key_events": [
+        {
+          "sec": 1191.47,
+          "type": "kill",
+          "target": "npc_dota_hero_dark_seer",
+          "role": "climax",
+          "weight": 5,
+          "detail": "necrolyte_reapers_scythe",
+          "desc": "死神镰刀 击杀 黑暗贤者",
+          "target_slot": 131
+        },
+        {
+          "sec": 1204.13,
+          "type": "kill",
+          "target": "npc_dota_hero_invoker",
+          "role": "climax",
+          "weight": 5,
+          "detail": "necrolyte_death_pulse",
+          "desc": "死亡脉冲 击杀 祈求者",
+          "target_slot": 129
+        },
+        {
+          "sec": 1213.93,
+          "type": "kill",
+          "target": "npc_dota_hero_mirana",
+          "role": "climax",
+          "weight": 5,
+          "detail": "necrolyte_heartstopper_aura",
+          "desc": "Necrolyte Heartstopper Aura 击杀 米拉娜",
+          "target_slot": 132
+        }
+      ],
+      "tags": [
+        "multikill",
+        "triple_kill"
+      ],
+      "camera": {
+        "mode": "hero_chase",
+        "reason": "default"
+      }
+    },
+    {
+      "id": "clip-4",
+      "type": "double_kill",
+      "label": "DOUBLE KILL",
+      "label_cn": "双杀斩获",
+      "summary": "6.3秒内双杀斩获 沉默术士、黑暗贤者",
+      "start_tick": 54070,
+      "end_tick": 54708,
+      "start_sec": 1646.8,
+      "end_sec": 1668.07,
+      "score": 48,
+      "key_events": [
+        {
+          "sec": 1656.8,
+          "type": "kill",
+          "target": "npc_dota_hero_silencer",
+          "role": "climax",
+          "weight": 5,
+          "detail": "necrolyte_reapers_scythe",
+          "desc": "死神镰刀 击杀 沉默术士",
+          "target_slot": 130
+        },
+        {
+          "sec": 1663.07,
+          "type": "kill",
+          "target": "npc_dota_hero_dark_seer",
+          "role": "climax",
+          "weight": 5,
+          "detail": "necrolyte_death_pulse",
+          "desc": "死亡脉冲 击杀 黑暗贤者",
+          "target_slot": 131
+        }
+      ],
+      "tags": [
+        "multikill",
+        "double_kill"
+      ],
+      "camera": {
+        "mode": "hero_chase",
+        "reason": "default"
+      }
+    }
+  ]
+}

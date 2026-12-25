@@ -1,0 +1,114 @@
+{
+  "case_id": "9118867283_138826046",
+  "match_id": 9118867283,
+  "steam32_id": 138826046,
+  "hero_npc": "npc_dota_hero_medusa",
+  "hero_cn": "美杜莎",
+  "clip_count": 3,
+  "clips": [
+    {
+      "id": "clip-1",
+      "type": "skirmish",
+      "label": "SKIRMISH",
+      "label_cn": "连续收割",
+      "summary": "24秒内连续收割2人：击杀孽主、祈求者（漩涡）",
+      "start_tick": 22625,
+      "end_tick": 23465,
+      "start_sec": 597.97,
+      "end_sec": 625.97,
+      "score": 46,
+      "key_events": [
+        {
+          "sec": 600.53,
+          "type": "kill",
+          "target": "npc_dota_hero_abyssal_underlord",
+          "role": "climax",
+          "weight": 5.5,
+          "detail": "item_maelstrom",
+          "desc": "漩涡 击杀 孽主",
+          "target_slot": 130
+        },
+        {
+          "sec": 624.13,
+          "type": "kill",
+          "target": "npc_dota_hero_invoker",
+          "role": "climax",
+          "weight": 5.5,
+          "detail": "item_maelstrom",
+          "desc": "漩涡 击杀 祈求者",
+          "target_slot": 129
+        }
+      ],
+      "tags": [
+        "skirmish"
+      ],
+      "camera": {
+        "mode": "hero_chase",
+        "reason": "default"
+      }
+    },
+    {
+      "id": "clip-2",
+      "type": "solo_kill",
+      "label": "HERO KILL",
+      "label_cn": "精准单杀",
+      "summary": "22级越级击杀噬魂鬼",
+      "start_tick": 35796,
+      "end_tick": 36156,
+      "start_sec": 1037,
+      "end_sec": 1049,
+      "score": 41,
+      "key_events": [
+        {
+          "sec": 1045,
+          "type": "kill",
+          "target": "npc_dota_hero_life_stealer",
+          "role": "climax",
+          "weight": 5,
+          "desc": "击杀 噬魂鬼",
+          "target_slot": 131
+        }
+      ],
+      "tags": [
+        "solo_kill",
+        "underleveled"
+      ],
+      "camera": {
+        "mode": "hero_chase",
+        "reason": "default"
+      }
+    },
+    {
+      "id": "clip-3",
+      "type": "skillshot_kill",
+      "label": "SKILLSHOT KILL",
+      "label_cn": "预判狙杀",
+      "summary": "超远狙杀，1651码狙杀帕吉",
+      "start_tick": 42895,
+      "end_tick": 43180,
+      "start_sec": 1273.63,
+      "end_sec": 1283.13,
+      "score": 68,
+      "key_events": [
+        {
+          "sec": 1279.13,
+          "type": "kill",
+          "target": "npc_dota_hero_pudge",
+          "role": "climax",
+          "weight": 7,
+          "desc": "击杀 帕吉",
+          "target_slot": 132
+        }
+      ],
+      "tags": [
+        "skillshot",
+        "skillshot_kill",
+        "long_range"
+      ],
+      "camera": {
+        "mode": "hero_chase",
+        "reason": "rule:skillshot_long_range"
+      }
+    }
+  ]
+}

@@ -1,0 +1,145 @@
+{
+  "case_id": "9109212944_93535326",
+  "match_id": 9109212944,
+  "steam32_id": 93535326,
+  "hero_npc": "npc_dota_hero_mirana",
+  "hero_cn": "米拉娜",
+  "clip_count": 3,
+  "clips": [
+    {
+      "id": "clip-1",
+      "type": "solo_kill",
+      "label": "HERO KILL",
+      "label_cn": "精准单杀",
+      "summary": "高额输出单杀森海飞霞",
+      "start_tick": 31966,
+      "end_tick": 32306,
+      "start_sec": 913.2,
+      "end_sec": 924.53,
+      "score": 40,
+      "key_events": [
+        {
+          "sec": 920.53,
+          "type": "kill",
+          "target": "npc_dota_hero_hoodwink",
+          "role": "climax",
+          "weight": 5,
+          "desc": "击杀 森海飞霞",
+          "target_slot": 128
+        }
+      ],
+      "tags": [
+        "solo_kill",
+        "solo_damage"
+      ],
+      "camera": {
+        "mode": "hero_chase",
+        "reason": "default"
+      }
+    },
+    {
+      "id": "clip-2",
+      "type": "double_kill",
+      "label": "DOUBLE KILL",
+      "label_cn": "双杀斩获",
+      "summary": "5.7秒内双杀斩获 食人魔魔法师、森海飞霞",
+      "start_tick": 35720,
+      "end_tick": 36340,
+      "start_sec": 1038.33,
+      "end_sec": 1059,
+      "score": 53,
+      "key_events": [
+        {
+          "sec": 1048.33,
+          "type": "kill",
+          "target": "npc_dota_hero_ogre_magi",
+          "role": "climax",
+          "weight": 5,
+          "desc": "击杀 食人魔魔法师",
+          "target_slot": 132
+        },
+        {
+          "sec": 1054,
+          "type": "kill",
+          "target": "npc_dota_hero_hoodwink",
+          "role": "climax",
+          "weight": 5,
+          "desc": "击杀 森海飞霞",
+          "target_slot": 128
+        }
+      ],
+      "tags": [
+        "teamfight",
+        "multikill",
+        "double_kill"
+      ],
+      "camera": {
+        "mode": "hero_chase",
+        "reason": "default"
+      }
+    },
+    {
+      "id": "clip-3",
+      "type": "skillshot_kill",
+      "label": "SKILLSHOT KILL",
+      "label_cn": "预判狙杀",
+      "summary": "超远狙杀，2152码月神之箭狙杀末日使者，同段击杀斯拉克",
+      "start_tick": 65992,
+      "end_tick": 66832,
+      "start_sec": 2047.4,
+      "end_sec": 2075.4,
+      "score": 78,
+      "key_events": [
+        {
+          "sec": 2053.93,
+          "type": "cast",
+          "role": "setup",
+          "weight": 3.5,
+          "detail": "mirana_arrow",
+          "desc": "预判释放 月神之箭"
+        },
+        {
+          "sec": 2056.13,
+          "type": "kill",
+          "target": "npc_dota_hero_doom_bringer",
+          "role": "climax",
+          "weight": 7,
+          "detail": "mirana_arrow",
+          "desc": "月神之箭 击杀 末日使者",
+          "target_slot": 129
+        },
+        {
+          "sec": 2058.47,
+          "type": "kill",
+          "target": "npc_dota_hero_slark",
+          "role": "climax",
+          "weight": 5,
+          "detail": "mirana_celestial_quiver",
+          "desc": "Mirana Celestial Quiver 击杀 斯拉克",
+          "target_slot": 131
+        },
+        {
+          "sec": 2072.13,
+          "type": "low_hp",
+          "role": "setup",
+          "weight": 3,
+          "detail": "hp_0%",
+          "desc": "残血 0%"
+        }
+      ],
+      "tags": [
+        "teamfight",
+        "long_range",
+        "clutch",
+        "multikill",
+        "double_kill",
+        "skillshot",
+        "skillshot_kill"
+      ],
+      "camera": {
+        "mode": "hero_chase",
+        "reason": "rule:skillshot_long_range"
+      }
+    }
+  ]
+}

@@ -1,0 +1,801 @@
+{
+  "templates": {
+    "default_template_id": "cinema-combat-16x9",
+    "templates": [
+      {
+        "aspect": "16:9",
+        "callout_enabled": true,
+        "default_bgm": "epic",
+        "description": "电影级高燃战斗混剪：开场高潮闪切Hook + 自动裁掉无聊赶路 + 四段自然非线性变速（1.25x蓄力 → 1x实速切入 → 0.5x高潮慢动作特写1.30x推镜 + 闪白/RGB撕裂/微距震动/重低音冲击）+ 真实史诗电音BGM段落踩点拼接 + 技能Bloom辉光 + 2.35:1宽银幕黑边 + hblur甩镜转场。",
+        "editing_mode": "cinema_montage",
+        "extra_credits": 0,
+        "fps": 60,
+        "height": 1080,
+        "id": "cinema-combat-16x9",
+        "is_default": true,
+        "is_montage": true,
+        "is_premium": false,
+        "name": "电影级战斗混剪 (16:9)",
+        "width": 1920
+      },
+      {
+        "aspect": "9:16",
+        "callout_enabled": true,
+        "default_bgm": "edm",
+        "description": "极速高能竖屏战斗剪辑：开场高潮快剪Hook + 自动剔除赶路空窗 + 四段自然变速（1.25x蓄力 → 1x切入 → 0.5x慢动作1.28x动态推镜/闪白/RGB撕裂/震动）+ 真实高能EDM段落踩点拼接 + 技能Bloom辉光 + zoomin冲击转场 + 重低音冲击音效。",
+        "editing_mode": "combat_fast",
+        "extra_credits": 2,
+        "fps": 60,
+        "height": 1920,
+        "id": "combat-rush-9x16",
+        "is_default": false,
+        "is_montage": true,
+        "is_premium": true,
+        "name": "极速高能战斗剪辑 (9:16)",
+        "width": 1080
+      },
+      {
+        "aspect": "9:16",
+        "callout_enabled": true,
+        "default_bgm": "hype",
+        "description": "复刻 TikTok/B站 百万播放 Phonk Edit：0秒开秀 + 暗黑高饱和青红调色 + 强暗角 + 切段闪白/RGB色差/微距震动三件套 + 赛博重影斜切连杀印章 + 绯红进度条。",
+        "editing_mode": "combat_fast",
+        "extra_credits": 2,
+        "fps": 60,
+        "height": 1920,
+        "id": "phonk-montage-9x16",
+        "is_default": false,
+        "is_montage": true,
+        "is_premium": true,
+        "name": "Phonk 暗黑踩点 (9:16)",
+        "width": 1080
+      },
+      {
+        "aspect": "16:9",
+        "callout_enabled": true,
+        "default_bgm": "epic",
+        "description": "赛事直播级纯享横屏集锦：自然通透调色 + 轻度 0.72x 高潮特写推镜（保留流畅操作观感）+ 无闪白无震屏 + 动态战况解说条 + 智能音频避让与响度标准化，适合 B站/YouTube 深度复盘与赛事向观看。",
+        "editing_mode": "cinema_montage",
+        "extra_credits": 0,
+        "fps": 60,
+        "height": 1080,
+        "id": "pro-cast-16x9",
+        "is_default": false,
+        "is_montage": true,
+        "is_premium": false,
+        "name": "赛事纯享解说 (16:9)",
+        "width": 1920
+      },
+      {
+        "aspect": "9:16",
+        "callout_enabled": false,
+        "default_bgm": "",
+        "description": "9:16 竖屏高燃风：居中清晰前景带 + 高斯模糊背景填充 + 2.0s 片头 + 0.5s 淡入淡出转场 + 底部高光角标 + 战绩片尾。",
+        "extra_credits": 0,
+        "fps": 60,
+        "height": 1920,
+        "id": "vertical-hype-9x16",
+        "is_default": false,
+        "is_montage": false,
+        "is_premium": false,
+        "name": "竖屏高燃风 (9:16)",
+        "width": 1080
+      }
+    ]
+  },
+  "plans": {
+    "plans": [
+      {
+        "amount_fen": 990,
+        "credits": 50,
+        "currency": "CNY",
+        "description": "到账 50 积分，长期有效",
+        "kind": "credits",
+        "name": "体验积分包（50 积分）",
+        "sku": "credits_50"
+      },
+      {
+        "amount_fen": 2490,
+        "badge": "最受欢迎",
+        "credits": 150,
+        "currency": "CNY",
+        "description": "到账 150 积分（含赠 30），长期有效",
+        "kind": "credits",
+        "name": "开黑积分包（150 积分）",
+        "sku": "credits_150"
+      },
+      {
+        "amount_fen": 5990,
+        "badge": "超值",
+        "credits": 400,
+        "currency": "CNY",
+        "description": "到账 400 积分（含赠 100），长期有效",
+        "kind": "credits",
+        "name": "战队积分包（400 积分）",
+        "sku": "credits_400"
+      },
+      {
+        "amount_fen": 3990,
+        "badge": "最受欢迎",
+        "currency": "CNY",
+        "description": "30 天内 60 次全特效免扣点 + VIP 优先插队 + 超额享 5 折",
+        "duration_days": 30,
+        "kind": "subscription",
+        "monthly_quota": 60,
+        "name": "创作者月卡（30 天）",
+        "plan_code": "creator_monthly",
+        "sku": "sub_creator_monthly"
+      },
+      {
+        "amount_fen": 9900,
+        "badge": "超值",
+        "credits": 100,
+        "currency": "CNY",
+        "description": "90 天内每月 60 次全特效免扣点 + VIP 优先插队 + 额外赠 100 积分",
+        "duration_days": 90,
+        "kind": "subscription",
+        "monthly_quota": 60,
+        "name": "创作者季卡（90 天）",
+        "plan_code": "creator_quarterly",
+        "sku": "sub_creator_quarterly"
+      }
+    ],
+    "pricing": {
+      "base_render_credits": 10,
+      "custom_clips_credits": 5,
+      "custom_tag_credits": 3,
+      "master_reuse_credits": 3,
+      "no_watermark_credits": 3,
+      "premium_template_credits": 2,
+      "premium_template_ids": [
+        "combat-rush-9x16",
+        "phonk-montage-9x16"
+      ],
+      "quality_high_credits": 5,
+      "referral_invitee_credits": 10,
+      "referral_inviter_credits": 20,
+      "signup_bonus_credits": 20
+    }
+  },
+  "estimates": {
+    "credits_cold_cinema-combat-16x9": {
+      "allowed": true,
+      "available_credits": 100,
+      "billing_mode": "credits",
+      "breakdown": [
+        {
+          "code": "base_render",
+          "credits": 10,
+          "label": "基础录制合成"
+        }
+      ],
+      "cost_credits": 10,
+      "effective_quality": "social",
+      "effective_watermark": true,
+      "has_master_tape": false,
+      "plan_used": "credits",
+      "priority": 5,
+      "sub_quota_remaining": 0
+    },
+    "credits_cold_combat-rush-9x16": {
+      "allowed": true,
+      "available_credits": 100,
+      "billing_mode": "credits",
+      "breakdown": [
+        {
+          "code": "base_render",
+          "credits": 10,
+          "label": "基础录制合成"
+        },
+        {
+          "code": "premium_template",
+          "credits": 2,
+          "label": "高级模板附加"
+        }
+      ],
+      "cost_credits": 12,
+      "effective_quality": "social",
+      "effective_watermark": true,
+      "has_master_tape": false,
+      "plan_used": "credits",
+      "priority": 5,
+      "sub_quota_remaining": 0
+    },
+    "credits_cold_phonk-montage-9x16": {
+      "allowed": true,
+      "available_credits": 100,
+      "billing_mode": "credits",
+      "breakdown": [
+        {
+          "code": "base_render",
+          "credits": 10,
+          "label": "基础录制合成"
+        },
+        {
+          "code": "premium_template",
+          "credits": 2,
+          "label": "高级模板附加"
+        }
+      ],
+      "cost_credits": 12,
+      "effective_quality": "social",
+      "effective_watermark": true,
+      "has_master_tape": false,
+      "plan_used": "credits",
+      "priority": 5,
+      "sub_quota_remaining": 0
+    },
+    "credits_cold_pro-cast-16x9": {
+      "allowed": true,
+      "available_credits": 100,
+      "billing_mode": "credits",
+      "breakdown": [
+        {
+          "code": "base_render",
+          "credits": 10,
+          "label": "基础录制合成"
+        }
+      ],
+      "cost_credits": 10,
+      "effective_quality": "social",
+      "effective_watermark": true,
+      "has_master_tape": false,
+      "plan_used": "credits",
+      "priority": 5,
+      "sub_quota_remaining": 0
+    },
+    "credits_cold_vertical-hype-9x16": {
+      "allowed": true,
+      "available_credits": 100,
+      "billing_mode": "credits",
+      "breakdown": [
+        {
+          "code": "base_render",
+          "credits": 10,
+          "label": "基础录制合成"
+        }
+      ],
+      "cost_credits": 10,
+      "effective_quality": "social",
+      "effective_watermark": true,
+      "has_master_tape": false,
+      "plan_used": "credits",
+      "priority": 5,
+      "sub_quota_remaining": 0
+    },
+    "credits_high_nowm_cinema-combat-16x9": {
+      "allowed": true,
+      "available_credits": 100,
+      "billing_mode": "credits",
+      "breakdown": [
+        {
+          "code": "base_render",
+          "credits": 10,
+          "label": "基础录制合成"
+        },
+        {
+          "code": "quality_high",
+          "credits": 5,
+          "label": "1080p60 原画"
+        },
+        {
+          "code": "no_watermark",
+          "credits": 3,
+          "label": "去除品牌水印"
+        },
+        {
+          "code": "custom_tag",
+          "credits": 3,
+          "label": "主播自定义角标"
+        }
+      ],
+      "cost_credits": 21,
+      "effective_quality": "high",
+      "effective_watermark": false,
+      "has_master_tape": false,
+      "plan_used": "credits",
+      "priority": 5,
+      "sub_quota_remaining": 0
+    },
+    "credits_high_nowm_combat-rush-9x16": {
+      "allowed": true,
+      "available_credits": 100,
+      "billing_mode": "credits",
+      "breakdown": [
+        {
+          "code": "base_render",
+          "credits": 10,
+          "label": "基础录制合成"
+        },
+        {
+          "code": "premium_template",
+          "credits": 2,
+          "label": "高级模板附加"
+        },
+        {
+          "code": "quality_high",
+          "credits": 5,
+          "label": "1080p60 原画"
+        },
+        {
+          "code": "no_watermark",
+          "credits": 3,
+          "label": "去除品牌水印"
+        },
+        {
+          "code": "custom_tag",
+          "credits": 3,
+          "label": "主播自定义角标"
+        }
+      ],
+      "cost_credits": 23,
+      "effective_quality": "high",
+      "effective_watermark": false,
+      "has_master_tape": false,
+      "plan_used": "credits",
+      "priority": 5,
+      "sub_quota_remaining": 0
+    },
+    "credits_high_nowm_phonk-montage-9x16": {
+      "allowed": true,
+      "available_credits": 100,
+      "billing_mode": "credits",
+      "breakdown": [
+        {
+          "code": "base_render",
+          "credits": 10,
+          "label": "基础录制合成"
+        },
+        {
+          "code": "premium_template",
+          "credits": 2,
+          "label": "高级模板附加"
+        },
+        {
+          "code": "quality_high",
+          "credits": 5,
+          "label": "1080p60 原画"
+        },
+        {
+          "code": "no_watermark",
+          "credits": 3,
+          "label": "去除品牌水印"
+        },
+        {
+          "code": "custom_tag",
+          "credits": 3,
+          "label": "主播自定义角标"
+        }
+      ],
+      "cost_credits": 23,
+      "effective_quality": "high",
+      "effective_watermark": false,
+      "has_master_tape": false,
+      "plan_used": "credits",
+      "priority": 5,
+      "sub_quota_remaining": 0
+    },
+    "credits_high_nowm_pro-cast-16x9": {
+      "allowed": true,
+      "available_credits": 100,
+      "billing_mode": "credits",
+      "breakdown": [
+        {
+          "code": "base_render",
+          "credits": 10,
+          "label": "基础录制合成"
+        },
+        {
+          "code": "quality_high",
+          "credits": 5,
+          "label": "1080p60 原画"
+        },
+        {
+          "code": "no_watermark",
+          "credits": 3,
+          "label": "去除品牌水印"
+        },
+        {
+          "code": "custom_tag",
+          "credits": 3,
+          "label": "主播自定义角标"
+        }
+      ],
+      "cost_credits": 21,
+      "effective_quality": "high",
+      "effective_watermark": false,
+      "has_master_tape": false,
+      "plan_used": "credits",
+      "priority": 5,
+      "sub_quota_remaining": 0
+    },
+    "credits_high_nowm_vertical-hype-9x16": {
+      "allowed": true,
+      "available_credits": 100,
+      "billing_mode": "credits",
+      "breakdown": [
+        {
+          "code": "base_render",
+          "credits": 10,
+          "label": "基础录制合成"
+        },
+        {
+          "code": "quality_high",
+          "credits": 5,
+          "label": "1080p60 原画"
+        },
+        {
+          "code": "no_watermark",
+          "credits": 3,
+          "label": "去除品牌水印"
+        },
+        {
+          "code": "custom_tag",
+          "credits": 3,
+          "label": "主播自定义角标"
+        }
+      ],
+      "cost_credits": 21,
+      "effective_quality": "high",
+      "effective_watermark": false,
+      "has_master_tape": false,
+      "plan_used": "credits",
+      "priority": 5,
+      "sub_quota_remaining": 0
+    },
+    "credits_reuse_cinema-combat-16x9": {
+      "allowed": true,
+      "available_credits": 100,
+      "billing_mode": "credits",
+      "breakdown": [
+        {
+          "code": "master_reuse",
+          "credits": 3,
+          "label": "母带复用重合成"
+        }
+      ],
+      "cost_credits": 3,
+      "effective_quality": "social",
+      "effective_watermark": true,
+      "has_master_tape": true,
+      "plan_used": "credits",
+      "priority": 5,
+      "sub_quota_remaining": 0
+    },
+    "credits_reuse_combat-rush-9x16": {
+      "allowed": true,
+      "available_credits": 100,
+      "billing_mode": "credits",
+      "breakdown": [
+        {
+          "code": "master_reuse",
+          "credits": 3,
+          "label": "母带复用重合成"
+        },
+        {
+          "code": "premium_template",
+          "credits": 2,
+          "label": "高级模板附加"
+        }
+      ],
+      "cost_credits": 5,
+      "effective_quality": "social",
+      "effective_watermark": true,
+      "has_master_tape": true,
+      "plan_used": "credits",
+      "priority": 5,
+      "sub_quota_remaining": 0
+    },
+    "credits_reuse_phonk-montage-9x16": {
+      "allowed": true,
+      "available_credits": 100,
+      "billing_mode": "credits",
+      "breakdown": [
+        {
+          "code": "master_reuse",
+          "credits": 3,
+          "label": "母带复用重合成"
+        },
+        {
+          "code": "premium_template",
+          "credits": 2,
+          "label": "高级模板附加"
+        }
+      ],
+      "cost_credits": 5,
+      "effective_quality": "social",
+      "effective_watermark": true,
+      "has_master_tape": true,
+      "plan_used": "credits",
+      "priority": 5,
+      "sub_quota_remaining": 0
+    },
+    "credits_reuse_pro-cast-16x9": {
+      "allowed": true,
+      "available_credits": 100,
+      "billing_mode": "credits",
+      "breakdown": [
+        {
+          "code": "master_reuse",
+          "credits": 3,
+          "label": "母带复用重合成"
+        }
+      ],
+      "cost_credits": 3,
+      "effective_quality": "social",
+      "effective_watermark": true,
+      "has_master_tape": true,
+      "plan_used": "credits",
+      "priority": 5,
+      "sub_quota_remaining": 0
+    },
+    "credits_reuse_vertical-hype-9x16": {
+      "allowed": true,
+      "available_credits": 100,
+      "billing_mode": "credits",
+      "breakdown": [
+        {
+          "code": "master_reuse",
+          "credits": 3,
+          "label": "母带复用重合成"
+        }
+      ],
+      "cost_credits": 3,
+      "effective_quality": "social",
+      "effective_watermark": true,
+      "has_master_tape": true,
+      "plan_used": "credits",
+      "priority": 5,
+      "sub_quota_remaining": 0
+    },
+    "guest_cold_cinema-combat-16x9": {
+      "allowed": true,
+      "available_credits": 0,
+      "billing_mode": "guest_quota",
+      "breakdown": [],
+      "cost_credits": 0,
+      "effective_quality": "social",
+      "effective_watermark": true,
+      "has_master_tape": false,
+      "plan_used": "guest",
+      "priority": 0,
+      "sub_quota_remaining": 0
+    },
+    "guest_cold_combat-rush-9x16": {
+      "allowed": false,
+      "available_credits": 0,
+      "billing_mode": "guest_quota",
+      "breakdown": [],
+      "cost_credits": 0,
+      "denial_code": "FEATURE_REQUIRES_LOGIN",
+      "denial_message": "该高级功能需登录后使用",
+      "effective_quality": "social",
+      "effective_watermark": true,
+      "has_master_tape": false,
+      "plan_used": "guest",
+      "priority": 0,
+      "sub_quota_remaining": 0
+    },
+    "guest_cold_phonk-montage-9x16": {
+      "allowed": false,
+      "available_credits": 0,
+      "billing_mode": "guest_quota",
+      "breakdown": [],
+      "cost_credits": 0,
+      "denial_code": "FEATURE_REQUIRES_LOGIN",
+      "denial_message": "该高级功能需登录后使用",
+      "effective_quality": "social",
+      "effective_watermark": true,
+      "has_master_tape": false,
+      "plan_used": "guest",
+      "priority": 0,
+      "sub_quota_remaining": 0
+    },
+    "guest_cold_pro-cast-16x9": {
+      "allowed": true,
+      "available_credits": 0,
+      "billing_mode": "guest_quota",
+      "breakdown": [],
+      "cost_credits": 0,
+      "effective_quality": "social",
+      "effective_watermark": true,
+      "has_master_tape": false,
+      "plan_used": "guest",
+      "priority": 0,
+      "sub_quota_remaining": 0
+    },
+    "guest_cold_vertical-hype-9x16": {
+      "allowed": true,
+      "available_credits": 0,
+      "billing_mode": "guest_quota",
+      "breakdown": [],
+      "cost_credits": 0,
+      "effective_quality": "social",
+      "effective_watermark": true,
+      "has_master_tape": false,
+      "plan_used": "guest",
+      "priority": 0,
+      "sub_quota_remaining": 0
+    },
+    "sub_cold_cinema-combat-16x9": {
+      "allowed": true,
+      "available_credits": 0,
+      "billing_mode": "sub_quota",
+      "breakdown": [
+        {
+          "code": "base_render",
+          "credits": 10,
+          "label": "基础录制合成"
+        },
+        {
+          "code": "quality_high",
+          "credits": 5,
+          "label": "1080p60 原画"
+        },
+        {
+          "code": "no_watermark",
+          "credits": 3,
+          "label": "去除品牌水印"
+        },
+        {
+          "code": "sub_quota_cover",
+          "credits": -18,
+          "label": "月卡额度免扣"
+        }
+      ],
+      "cost_credits": 0,
+      "effective_quality": "high",
+      "effective_watermark": false,
+      "has_master_tape": false,
+      "plan_used": "creator_sub",
+      "priority": 10,
+      "sub_quota_remaining": 15
+    },
+    "sub_cold_combat-rush-9x16": {
+      "allowed": true,
+      "available_credits": 0,
+      "billing_mode": "sub_quota",
+      "breakdown": [
+        {
+          "code": "base_render",
+          "credits": 10,
+          "label": "基础录制合成"
+        },
+        {
+          "code": "premium_template",
+          "credits": 2,
+          "label": "高级模板附加"
+        },
+        {
+          "code": "quality_high",
+          "credits": 5,
+          "label": "1080p60 原画"
+        },
+        {
+          "code": "no_watermark",
+          "credits": 3,
+          "label": "去除品牌水印"
+        },
+        {
+          "code": "sub_quota_cover",
+          "credits": -20,
+          "label": "月卡额度免扣"
+        }
+      ],
+      "cost_credits": 0,
+      "effective_quality": "high",
+      "effective_watermark": false,
+      "has_master_tape": false,
+      "plan_used": "creator_sub",
+      "priority": 10,
+      "sub_quota_remaining": 15
+    },
+    "sub_cold_phonk-montage-9x16": {
+      "allowed": true,
+      "available_credits": 0,
+      "billing_mode": "sub_quota",
+      "breakdown": [
+        {
+          "code": "base_render",
+          "credits": 10,
+          "label": "基础录制合成"
+        },
+        {
+          "code": "premium_template",
+          "credits": 2,
+          "label": "高级模板附加"
+        },
+        {
+          "code": "quality_high",
+          "credits": 5,
+          "label": "1080p60 原画"
+        },
+        {
+          "code": "no_watermark",
+          "credits": 3,
+          "label": "去除品牌水印"
+        },
+        {
+          "code": "sub_quota_cover",
+          "credits": -20,
+          "label": "月卡额度免扣"
+        }
+      ],
+      "cost_credits": 0,
+      "effective_quality": "high",
+      "effective_watermark": false,
+      "has_master_tape": false,
+      "plan_used": "creator_sub",
+      "priority": 10,
+      "sub_quota_remaining": 15
+    },
+    "sub_cold_pro-cast-16x9": {
+      "allowed": true,
+      "available_credits": 0,
+      "billing_mode": "sub_quota",
+      "breakdown": [
+        {
+          "code": "base_render",
+          "credits": 10,
+          "label": "基础录制合成"
+        },
+        {
+          "code": "quality_high",
+          "credits": 5,
+          "label": "1080p60 原画"
+        },
+        {
+          "code": "no_watermark",
+          "credits": 3,
+          "label": "去除品牌水印"
+        },
+        {
+          "code": "sub_quota_cover",
+          "credits": -18,
+          "label": "月卡额度免扣"
+        }
+      ],
+      "cost_credits": 0,
+      "effective_quality": "high",
+      "effective_watermark": false,
+      "has_master_tape": false,
+      "plan_used": "creator_sub",
+      "priority": 10,
+      "sub_quota_remaining": 15
+    },
+    "sub_cold_vertical-hype-9x16": {
+      "allowed": true,
+      "available_credits": 0,
+      "billing_mode": "sub_quota",
+      "breakdown": [
+        {
+          "code": "base_render",
+          "credits": 10,
+          "label": "基础录制合成"
+        },
+        {
+          "code": "quality_high",
+          "credits": 5,
+          "label": "1080p60 原画"
+        },
+        {
+          "code": "no_watermark",
+          "credits": 3,
+          "label": "去除品牌水印"
+        },
+        {
+          "code": "sub_quota_cover",
+          "credits": -18,
+          "label": "月卡额度免扣"
+        }
+      ],
+      "cost_credits": 0,
+      "effective_quality": "high",
+      "effective_watermark": false,
+      "has_master_tape": false,
+      "plan_used": "creator_sub",
+      "priority": 10,
+      "sub_quota_remaining": 15
+    }
+  }
+}

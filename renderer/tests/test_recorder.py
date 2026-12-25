@@ -1302,13 +1302,14 @@ class CaptureStatsTests(unittest.TestCase):
         clip = Clip(id="clip-1", label="DOUBLE KILL", start_tick=3000, end_tick=3300,
                     start_sec=100.0, end_sec=110.0)
         try:
-            # Healthy clip: INFO logged, NO WARNING
+            # Healthy clip: INFO logged, NO WARNING, and duration_sec=got is forwarded
             healthy = {"total_frames": 600, "dup_frames": 6, "dup_ratio": 0.01, "eff_fps": 59.4, "max_dup_run": 1}
             with mock.patch.object(recorder, "probe_duration", return_value=10.0), \
-                    mock.patch.object(recorder, "probe_capture_stats", return_value=healthy), \
+                    mock.patch.object(recorder, "probe_capture_stats", return_value=healthy) as mock_probe_stats, \
                     mock.patch.object(recorder.time, "sleep", lambda *_: None), \
                     self.assertLogs("recorder", level="INFO") as cm:
                 out = r.record_clip(clip, 0, 1, 1)
+            mock_probe_stats.assert_called_once_with(out, expected_fps=60.0, duration_sec=10.0)
             self.assertIsInstance(out, str)
             self.assertTrue(os.path.isfile(out))
             self.assertEqual(r._clip_capture_stats[out], healthy)
@@ -1445,6 +1446,328 @@ class CaptureStatsTests(unittest.TestCase):
             self.assertAlmostEqual(stats_dup["eff_fps"], 10.0, delta=0.5)
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_probe_capture_stats_maps_video_stream0_and_skips_probe_duration_when_duration_given(self):
+        # Mix a stream-1 line into framemd5 output to ensure only stream 0 is counted
+        mixed_stdout = (
+            self._framemd5_stdout(["a", "a", "b", "c"])
+            + "1,          0,          0, 1, 1024, ignored_audio_hash\n"
+        )
+        proc_ok = subprocess.CompletedProcess(["ffmpeg"], 0, stdout=mixed_stdout, stderr="")
+        with mock.patch.object(recorder.subprocess, "run", return_value=proc_ok) as mock_run, \
+                mock.patch.object(
+                    recorder,
+                    "probe_duration",
+                    side_effect=AssertionError("probe_duration must not be called when duration_sec is provided"),
+                ):
+            stats = recorder.probe_capture_stats("/fake/clip.mp4", expected_fps=60.0, duration_sec=0.5)
+
+        called_cmd = mock_run.call_args[0][0]
+        self.assertIn("-map", called_cmd)
+        self.assertEqual(called_cmd[called_cmd.index("-map") + 1], "0:v:0")
+        self.assertIn("-an", called_cmd)
+        self.assertIn("-sn", called_cmd)
+        self.assertIn("-dn", called_cmd)
+        self.assertEqual(stats, {
+            "total_frames": 4,
+            "dup_frames": 1,
+            "dup_ratio": round(1 / 3, 4),
+            "eff_fps": 6.0,
+            "max_dup_run": 1,
+        })
+
+    def test_capture_dup_warn_ratio_validates_bounds_and_warns_above_one(self):
+        for valid_raw, expected in (("0", 0.0), ("0.05", 0.05), ("1.0", 1.0)):
+            with mock.patch.dict(os.environ, {"CAPTURE_DUP_WARN_RATIO": valid_raw}):
+                self.assertAlmostEqual(recorder.capture_dup_warn_ratio(), expected)
+
+        for invalid_raw in ("1.01", "1.5", "-0.1", "nan", "inf", "not_a_number"):
+            with self.subTest(raw=invalid_raw):
+                with mock.patch.dict(os.environ, {"CAPTURE_DUP_WARN_RATIO": invalid_raw}), \
+                        self.assertLogs("recorder", level="WARNING"):
+                    self.assertAlmostEqual(
+                        recorder.capture_dup_warn_ratio(),
+                        recorder.CAPTURE_DUP_WARN_RATIO,
+                    )
+
+
+class GraphicsProfileTests(unittest.TestCase):
+    """Tests B1 graphics ConVar presets, fps_max validation, and VConsole2 readback."""
+
+    EXPECTED_BALANCED_11 = [
+        "mat_viewportscale 1.0",
+        "cl_globallight_shadow_mode 1",
+        "dota_cheap_water 1",
+        "r_ssao 0",
+        "r_deferred_specular 0",
+        "r_deferred_specular_bloom 0",
+        "r_deferred_height_fog 0",
+        "dota_ambient_creatures 0",
+        "r_dota_allow_wind_on_trees 0",
+        "r_grass_quality 0",
+        "r_dota_fxaa 0",
+    ]
+
+    def test_graphics_profile_commands_balanced_ultra_off_and_unknown_fallback(self):
+        clean_env = {k: v for k, v in os.environ.items()
+                     if k not in ("RENDERER_GRAPHICS_PROFILE", "RENDERER_FPS_MAX")}
+        with mock.patch.dict(os.environ, clean_env, clear=True):
+            cmds = recorder.graphics_profile_commands()
+        self.assertEqual(cmds, self.EXPECTED_BALANCED_11 + ["fps_max 120"])
+
+        with mock.patch.dict(os.environ, {**clean_env, "RENDERER_GRAPHICS_PROFILE": "ultra"}, clear=True):
+            self.assertEqual(recorder.graphics_profile_commands(), ["fps_max 120"])
+
+        with mock.patch.dict(os.environ, {**clean_env, "RENDERER_GRAPHICS_PROFILE": "off"}, clear=True):
+            self.assertEqual(recorder.graphics_profile_commands(), [])
+
+        with mock.patch.dict(os.environ, {**clean_env, "RENDERER_GRAPHICS_PROFILE": "turbo_potato"}, clear=True), \
+                self.assertLogs("recorder", level="WARNING") as cm:
+            fallback = recorder.graphics_profile_commands()
+        self.assertEqual(fallback, self.EXPECTED_BALANCED_11 + ["fps_max 120"])
+        self.assertTrue(any("RENDERER_GRAPHICS_PROFILE" in m for m in cm.output))
+
+    def test_renderer_fps_max_parsing_warnings_and_fallbacks(self):
+        clean_env = {k: v for k, v in os.environ.items() if k != "RENDERER_FPS_MAX"}
+        with mock.patch.dict(os.environ, clean_env, clear=True):
+            self.assertEqual(recorder.renderer_fps_max(), 120)
+
+        for valid_raw, expected in (("0", 0), ("90", 90), ("120", 120), ("144", 144)):
+            with mock.patch.dict(os.environ, {"RENDERER_FPS_MAX": valid_raw}):
+                self.assertEqual(recorder.renderer_fps_max(), expected)
+
+        # Explicit 60 logs beat-frequency warning but respects user's choice
+        with mock.patch.dict(os.environ, {"RENDERER_FPS_MAX": "60", "RENDERER_GRAPHICS_PROFILE": "balanced"}), \
+                self.assertLogs("recorder", level="WARNING") as cm60:
+            val = recorder.renderer_fps_max()
+            cmds = recorder.graphics_profile_commands()
+        self.assertEqual(val, 60)
+        self.assertEqual(cmds[-1], "fps_max 60")
+        self.assertTrue(any("60Hz" in m or "拍频" in m for m in cm60.output))
+
+        # Invalid values warn and fall back to 120
+        for bad_raw in ("-1", "30", "75", "89", "abc", "120.5"):
+            with self.subTest(fps_max=bad_raw):
+                with mock.patch.dict(os.environ, {"RENDERER_FPS_MAX": bad_raw}), \
+                        self.assertLogs("recorder", level="WARNING"):
+                    self.assertEqual(recorder.renderer_fps_max(), 120)
+
+    def test_apply_graphics_profile_sends_and_logs_readback(self):
+        class ReadbackVC:
+            def __init__(self):
+                self.sent = []
+                self._buf = ""
+
+            def mark(self):
+                return len(self._buf)
+
+            def send_all(self, cmds):
+                for cmd in cmds:
+                    self.sent.append(cmd)
+                    if cmd == "cl_globallight_shadow_mode":
+                        self._buf += "cl_globallight_shadow_mode = 1\n"
+                    elif cmd == "dota_cheap_water":
+                        self._buf += '"dota_cheap_water" = "1"\n'
+                    elif cmd == "r_ssao":
+                        self._buf += "[Console] r_ssao = 0\n"
+                    elif cmd == "fps_max":
+                        self._buf += "fps_max = 120.000000\n"
+                    elif cmd.startswith("echo "):
+                        self._buf += cmd[5:] + "\n"
+
+            def text_since(self, mark):
+                return self._buf[mark:], len(self._buf)
+
+        clean_env = {k: v for k, v in os.environ.items()
+                     if k not in ("RENDERER_GRAPHICS_PROFILE", "RENDERER_FPS_MAX")}
+        r = ReplayRenderer(hud_mode="raw")
+        vc = ReadbackVC()
+        r._vc = vc  # type: ignore[assignment]
+
+        with mock.patch.dict(os.environ, clean_env, clear=True), \
+                self.assertLogs("recorder", level="INFO") as cm:
+            result = r.apply_graphics_profile(readback_timeout=0.5)
+
+        for expected_cmd in self.EXPECTED_BALANCED_11 + ["fps_max 120"]:
+            self.assertIn(expected_cmd, vc.sent)
+        self.assertEqual(result, {
+            "cl_globallight_shadow_mode": "1",
+            "dota_cheap_water": "1",
+            "r_ssao": "0",
+            "fps_max": "120.000000",
+        })
+        self.assertTrue(any("graphics profile readback" in m and "r_ssao=0" in m for m in cm.output))
+        self.assertFalse(any("WARNING" in m for m in cm.output))
+
+        # ultra mode sends fps_max only (no balanced downgrade ConVars)
+        vc_ultra = ReadbackVC()
+        r._vc = vc_ultra  # type: ignore[assignment]
+        with mock.patch.dict(os.environ, {**clean_env, "RENDERER_GRAPHICS_PROFILE": "ultra", "RENDERER_FPS_MAX": "0"}, clear=True), \
+                self.assertLogs("recorder", level="INFO"):
+            r.apply_graphics_profile(readback_timeout=0.5)
+        self.assertIn("fps_max 0", vc_ultra.sent)
+        self.assertNotIn("r_ssao 0", vc_ultra.sent)
+
+        # off mode must skip VConsole entirely
+        class ExplodingVC:
+            def send_all(self, cmds):
+                raise AssertionError("off mode must not touch VConsole2")
+
+            send = send_all
+
+        r._vc = ExplodingVC()  # type: ignore[assignment]
+        with mock.patch.dict(os.environ, {**clean_env, "RENDERER_GRAPHICS_PROFILE": "off"}, clear=True):
+            self.assertEqual(r.apply_graphics_profile(), {})
+
+    def test_apply_graphics_profile_degrades_non_fatally_on_vconsole_errors(self):
+        clean_env = {k: v for k, v in os.environ.items()
+                     if k not in ("RENDERER_GRAPHICS_PROFILE", "RENDERER_FPS_MAX")}
+        r = ReplayRenderer(hud_mode="raw")
+
+        # 1. Mock VC without readback methods -> sends commands, warns, does not raise
+        sent = []
+
+        class MinimalVC:
+            def send_all(self, cmds):
+                sent.extend(cmds)
+
+        r._vc = MinimalVC()  # type: ignore[assignment]
+        with mock.patch.dict(os.environ, clean_env, clear=True), \
+                self.assertLogs("recorder", level="WARNING") as cm_unsup:
+            res = r.apply_graphics_profile()
+        self.assertEqual(res, {})
+        self.assertEqual(sent, self.EXPECTED_BALANCED_11 + ["fps_max 120"])
+        self.assertTrue(any("readback unsupported" in m for m in cm_unsup.output))
+
+        # 2. VConsole send error -> warns, does not raise
+        class FailingSendVC:
+            def send_all(self, cmds):
+                raise recorder.VConsoleDisconnectedError("pipe broken")
+
+        r._vc = FailingSendVC()  # type: ignore[assignment]
+        with mock.patch.dict(os.environ, clean_env, clear=True), \
+                self.assertLogs("recorder", level="WARNING") as cm_send:
+            self.assertEqual(r.apply_graphics_profile(), {})
+        self.assertTrue(any("send failed" in m for m in cm_send.output))
+
+        # 3. VConsole readback exception -> warns, does not raise
+        class FailingReadbackVC:
+            def send_all(self, cmds):
+                pass
+
+            def mark(self):
+                return 0
+
+            def text_since(self, mark):
+                raise recorder.VConsoleError("readback error")
+
+        r._vc = FailingReadbackVC()  # type: ignore[assignment]
+        with mock.patch.dict(os.environ, clean_env, clear=True), \
+                self.assertLogs("recorder", level="WARNING") as cm_rb:
+            self.assertEqual(r.apply_graphics_profile(readback_timeout=0.1), {})
+        self.assertTrue(any("readback failed" in m for m in cm_rb.output))
+
+        # 4. Readback timeout (no sentinel echoed) -> warns, does not raise
+        class SilentVC:
+            def send_all(self, cmds):
+                pass
+
+            def mark(self):
+                return 0
+
+            def text_since(self, mark):
+                return "", 0
+
+        r._vc = SilentVC()  # type: ignore[assignment]
+        with mock.patch.dict(os.environ, clean_env, clear=True), \
+                self.assertLogs("recorder", level="WARNING") as cm_to:
+            self.assertEqual(r.apply_graphics_profile(readback_timeout=0.02), {})
+        self.assertTrue(any("readback incomplete" in m for m in cm_to.output))
+
+    def test_prepare_replay_invokes_apply_graphics_profile(self):
+        sent = []
+
+        class FakeVC:
+            def __init__(self, *args, **kwargs):
+                pass
+
+            def connect(self, **kwargs):
+                return self
+
+            def ping(self, timeout=3.0):
+                return True
+
+            def send_all(self, cmds):
+                sent.extend(cmds)
+
+            def close(self):
+                pass
+
+        clean_env = {k: v for k, v in os.environ.items()
+                     if k not in ("RENDERER_GRAPHICS_PROFILE", "RENDERER_FPS_MAX")}
+        r = ReplayRenderer(hud_mode="raw")
+        r._wait_console_marker = lambda *a, **k: True  # type: ignore[method-assign]
+        with mock.patch.dict(os.environ, clean_env, clear=True), \
+                mock.patch.object(recorder, "VConsole2", FakeVC):
+            r.prepare_replay(2)
+        for cmd in self.EXPECTED_BALANCED_11 + ["fps_max 120"]:
+            self.assertIn(cmd, sent)
+
+
+class RendererEnvScriptsTests(unittest.TestCase):
+    """Static and shell assertions for B2 xenv.sh (@60Hz) and launch-dota2.sh (Mesa shader cache)."""
+
+    @staticmethod
+    def _docker_renderer_script(filename: str) -> str:
+        repo_root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+        candidate = os.path.join(repo_root, "docker", "renderer", filename)
+        if os.path.isfile(candidate):
+            return candidate
+        container_path = os.path.join("/docker", "renderer", filename)
+        if os.path.isfile(container_path):
+            return container_path
+        raise FileNotFoundError("cannot locate docker/renderer/%s" % filename)
+
+    def test_xenv_sh_sets_60hz_refresh_without_duplicate_at(self):
+        script_path = self._docker_renderer_script("xenv.sh")
+        with open(script_path, "r", encoding="utf-8") as fh:
+            content = fh.read()
+        self.assertIn("RENDERER_WAYLAND_REFRESH=${RENDERER_WAYLAND_REFRESH:-60}", content)
+        self.assertIn("renderer_wayland_mode", content)
+        self.assertIn("*@*)", content)
+        self.assertIn("output ${RENDERER_WAYLAND_OUTPUT} resolution ${wayland_mode}", content)
+
+        # Verify syntax and actual renderer_wayland_mode() behavior by sourcing xenv.sh
+        proc = subprocess.run(["bash", "-n", script_path], capture_output=True, text=True)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+
+        out = subprocess.run(
+            [
+                "bash", "-c",
+                'set -euo pipefail; . "$1"; '
+                'renderer_wayland_mode; '
+                'renderer_wayland_mode "1920x1080@60Hz" "60"; '
+                'renderer_wayland_mode "1280x720" "120"',
+                "_", script_path,
+            ],
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout
+        self.assertEqual(out.splitlines(), ["1920x1080@60Hz", "1920x1080@60Hz", "1280x720@120Hz"])
+
+    def test_launch_dota2_sh_persists_mesa_shader_cache(self):
+        script_path = self._docker_renderer_script("launch-dota2.sh")
+        with open(script_path, "r", encoding="utf-8") as fh:
+            content = fh.read()
+        self.assertIn('export MESA_SHADER_CACHE_DIR="${MESA_SHADER_CACHE_DIR:-/data/shader_cache}"', content)
+        self.assertIn('export MESA_SHADER_CACHE_DISABLE="${MESA_SHADER_CACHE_DISABLE:-false}"', content)
+        self.assertIn('mkdir -p "$MESA_SHADER_CACHE_DIR" 2>/dev/null || true', content)
+        self.assertIn('MESA_SHADER_CACHE_DIR="$MESA_SHADER_CACHE_DIR"', content)
+        self.assertIn('MESA_SHADER_CACHE_DISABLE="$MESA_SHADER_CACHE_DISABLE"', content)
+
+        proc = subprocess.run(["bash", "-n", script_path], capture_output=True, text=True)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
 
 
 if __name__ == "__main__":

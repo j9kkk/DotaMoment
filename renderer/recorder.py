@@ -344,22 +344,158 @@ TIMELINE_NAME = "timeline.json"
 CLIP_FILE_PATTERN = "clip-%02d.mp4"
 
 #: Capture-health observability thresholds (duplicate-frame / effective FPS probe).
+#: ``max_dup_run`` counts consecutive duplicate-frame comparisons (a value of ``k``
+#: means ``k + 1`` identical frames in a row; ``>= 3`` means at least 4 identical
+#: frames in a row, ~50ms+ stutter at 60fps).
 CAPTURE_DUP_WARN_RATIO = 0.10
 CAPTURE_MAX_DUP_RUN_WARN = 3
 CAPTURE_PROBE_TIMEOUT_SEC = 30.0
 
+#: Graphics profile presets applied via VConsole2 before recording clips.
+#: ``balanced`` preserves native 1080p resolution (``mat_viewportscale 1.0``)
+#: and full spell particle fidelity while disabling heavy GPU post-processing
+#: features for integrated GPUs (all 11 ConVars verified against libclient.so).
+GRAPHICS_PROFILE_BALANCED = "balanced"
+GRAPHICS_PROFILE_ULTRA = "ultra"
+GRAPHICS_PROFILE_OFF = "off"
+GRAPHICS_PROFILES = (
+    GRAPHICS_PROFILE_BALANCED,
+    GRAPHICS_PROFILE_ULTRA,
+    GRAPHICS_PROFILE_OFF,
+)
+DEFAULT_GRAPHICS_PROFILE = GRAPHICS_PROFILE_BALANCED
+DEFAULT_RENDERER_FPS_MAX = 120
+RENDERER_FPS_MAX_MIN_RECOMMENDED = 90
+GRAPHICS_READBACK_TIMEOUT_SEC = 2.0
+GRAPHICS_READBACK_CVARS: Tuple[str, ...] = (
+    "cl_globallight_shadow_mode",
+    "dota_cheap_water",
+    "r_ssao",
+    "fps_max",
+)
+BALANCED_GRAPHICS_CVARS: Tuple[str, ...] = (
+    "mat_viewportscale 1.0",
+    "cl_globallight_shadow_mode 1",
+    "dota_cheap_water 1",
+    "r_ssao 0",
+    "r_deferred_specular 0",
+    "r_deferred_specular_bloom 0",
+    "r_deferred_height_fog 0",
+    "dota_ambient_creatures 0",
+    "r_dota_allow_wind_on_trees 0",
+    "r_grass_quality 0",
+    "r_dota_fxaa 0",
+)
+
+
+def renderer_graphics_profile(raw: Optional[str] = None) -> str:
+    """Resolve ``RENDERER_GRAPHICS_PROFILE`` (``balanced`` / ``ultra`` / ``off``).
+
+    Unknown values log a warning and fall back to ``"balanced"``.
+    """
+    value = os.environ.get("RENDERER_GRAPHICS_PROFILE") if raw is None else raw
+    if value is None or not str(value).strip():
+        return DEFAULT_GRAPHICS_PROFILE
+    norm = str(value).strip().lower()
+    if norm in GRAPHICS_PROFILES:
+        return norm
+    log.warning(
+        "unknown RENDERER_GRAPHICS_PROFILE=%r (expected %s); falling back to %r",
+        value,
+        "/".join(GRAPHICS_PROFILES),
+        DEFAULT_GRAPHICS_PROFILE,
+    )
+    return DEFAULT_GRAPHICS_PROFILE
+
+
+def renderer_fps_max(raw: Optional[Any] = None) -> int:
+    """Resolve ``RENDERER_FPS_MAX`` (default ``120``).
+
+    Accepts ``0`` (uncapped) or integers ``>= 90``. An explicit ``60`` emits a
+    warning about potential beat-frequency duplicate frames against a 60Hz
+    headless Wayland output, while still honoring the user's explicit value.
+    Invalid values log a warning and fall back to ``120``.
+    """
+    value = os.environ.get("RENDERER_FPS_MAX") if raw is None else raw
+    if value is None:
+        return DEFAULT_RENDERER_FPS_MAX
+    if isinstance(value, bool):
+        log.warning("invalid RENDERER_FPS_MAX=%r; falling back to %d", value, DEFAULT_RENDERER_FPS_MAX)
+        return DEFAULT_RENDERER_FPS_MAX
+    text = str(value).strip()
+    if not text:
+        return DEFAULT_RENDERER_FPS_MAX
+    try:
+        parsed = int(text)
+    except ValueError:
+        log.warning("invalid RENDERER_FPS_MAX=%r; falling back to %d", value, DEFAULT_RENDERER_FPS_MAX)
+        return DEFAULT_RENDERER_FPS_MAX
+    if parsed == 0 or parsed >= RENDERER_FPS_MAX_MIN_RECOMMENDED:
+        return parsed
+    if parsed == 60:
+        log.warning(
+            "RENDERER_FPS_MAX=60 可能与 60Hz headless 输出产生拍频/重复帧，建议设为 %d 或 0；仍尊重显式设定",
+            DEFAULT_RENDERER_FPS_MAX,
+        )
+        return parsed
+    log.warning(
+        "invalid RENDERER_FPS_MAX=%r (expected 0 or >=%d); falling back to %d",
+        value,
+        RENDERER_FPS_MAX_MIN_RECOMMENDED,
+        DEFAULT_RENDERER_FPS_MAX,
+    )
+    return DEFAULT_RENDERER_FPS_MAX
+
+
+def graphics_profile_commands(
+    profile: Optional[str] = None,
+    fps_max: Optional[Any] = None,
+) -> List[str]:
+    """Build VConsole2 ConVar commands for the configured graphics profile."""
+    resolved_profile = renderer_graphics_profile(profile)
+    if resolved_profile == GRAPHICS_PROFILE_OFF:
+        return []
+    resolved_fps = renderer_fps_max(fps_max)
+    if resolved_profile == GRAPHICS_PROFILE_ULTRA:
+        return ["fps_max %d" % resolved_fps]
+    return list(BALANCED_GRAPHICS_CVARS) + ["fps_max %d" % resolved_fps]
+
+
+def _parse_convar_readback(output: str, cvars: Sequence[str]) -> Dict[str, str]:
+    """Extract ``name = value`` pairs from VConsole2 PRNT output."""
+    found: Dict[str, str] = {}
+    if not output or not cvars:
+        return found
+    for raw_line in output.splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        for cvar in cvars:
+            match = re.search(
+                r'(?:^|[\s"\'\[\]])' + re.escape(cvar) + r'["\']?\s*=\s*["\']?([^\s"\'()]+)',
+                line,
+            )
+            if match:
+                found[cvar] = match.group(1)
+    return found
+
 
 def capture_dup_warn_ratio() -> float:
-    """Return duplicate-frame warning ratio threshold (env ``CAPTURE_DUP_WARN_RATIO``)."""
+    """Return duplicate-frame warning ratio threshold (env ``CAPTURE_DUP_WARN_RATIO``, 0.0..1.0)."""
     raw = os.environ.get("CAPTURE_DUP_WARN_RATIO")
     if raw is None or not str(raw).strip():
         return CAPTURE_DUP_WARN_RATIO
     try:
         val = float(raw)
-        if math.isfinite(val) and val >= 0.0:
+        if math.isfinite(val) and 0.0 <= val <= 1.0:
             return val
     except (TypeError, ValueError):
         pass
+    log.warning(
+        "invalid CAPTURE_DUP_WARN_RATIO=%r (expected 0.0..1.0); falling back to %.2f",
+        raw,
+        CAPTURE_DUP_WARN_RATIO,
+    )
     return CAPTURE_DUP_WARN_RATIO
 
 
@@ -374,12 +510,16 @@ def probe_capture_stats(
 
     Returns ``{total_frames, dup_frames, dup_ratio, eff_fps, max_dup_run}``, or
     ``None`` when ffmpeg is missing, times out, fails, or produces no frames.
+    ``max_dup_run`` is the longest consecutive streak of duplicate-frame
+    comparisons (``max_dup_run >= 3`` means at least 4 consecutive identical
+    frames, ~50ms+ stutter at 60fps).
     Never raises so observability cannot fail recording or rendering.
     """
     cmd = [
         "ffmpeg", "-hide_banner", "-loglevel", "error",
         "-i", video_path,
-        "-an",
+        "-map", "0:v:0",
+        "-an", "-sn", "-dn",
         "-vf", "scale=64:36,format=gray",
         "-f", "framemd5", "-",
     ]
@@ -408,7 +548,13 @@ def probe_capture_stats(
         line = raw_line.strip()
         if not line or line.startswith("#"):
             continue
-        token = line.rsplit(",", 1)[-1].strip() if "," in line else line.split()[-1].strip()
+        if "," in line:
+            parts = [p.strip() for p in line.split(",")]
+            if parts[0] != "0":
+                continue
+            token = parts[-1]
+        else:
+            token = line.split()[-1].strip()
         if token:
             hashes.append(token)
 
@@ -1088,12 +1234,103 @@ class ReplayRenderer:
             # Observer hygiene + deterministic camera: kill the auto-director so the
             # hero-chase camera we select stays put, and drop the chat feed.
             vc.send_all(["tv_nochat 1", "spec_autodirector 0"])
+            self.apply_graphics_profile()
             self.follow_player(spectator_index)
             self.apply_hud_mode()
         except RenderError:
             raise
         except (VConsoleError, OSError) as exc:
             raise self._wrap_vconsole_error(exc, "初始化回放控制") from exc
+
+    def apply_graphics_profile(
+        self,
+        *,
+        readback_timeout: float = GRAPHICS_READBACK_TIMEOUT_SEC,
+    ) -> Dict[str, str]:
+        """Apply iGPU-friendly graphics & fps_max ConVars via VConsole2 and log readback.
+
+        Any VConsole2 send/readback failure or unsupported mock VConsole is
+        logged as a warning and never blocks or fails recording.
+        """
+        profile = renderer_graphics_profile()
+        if profile == GRAPHICS_PROFILE_OFF:
+            log.info("graphics_profile=off: skipping graphics & fps_max ConVars")
+            return {}
+        cmds = graphics_profile_commands(profile=profile)
+        vc = self._vc
+        if vc is None:
+            log.warning("apply_graphics_profile skipped: VConsole2 not connected (profile=%s)", profile)
+            return {}
+        try:
+            if callable(getattr(vc, "send_all", None)):
+                vc.send_all(cmds)
+            else:
+                for cmd in cmds:
+                    vc.send(cmd)
+        except Exception as exc:  # noqa: BLE001 - graphics preset must never fail recording
+            log.warning(
+                "apply_graphics_profile send failed (profile=%s, non-fatal): %s",
+                profile,
+                exc,
+            )
+            return {}
+        log.info("applied graphics_profile=%s (%d ConVars): %s", profile, len(cmds), "; ".join(cmds))
+
+        if not (callable(getattr(vc, "mark", None)) and callable(getattr(vc, "text_since", None))):
+            log.warning(
+                "graphics profile readback unsupported on %s (profile=%s, non-fatal)",
+                type(vc).__name__,
+                profile,
+            )
+            return {}
+
+        readback: Dict[str, str] = {}
+        try:
+            sentinel = "__gfx_readback_%d" % int(time.monotonic() * 1000)
+            mark = vc.mark()
+            query_cmds = list(GRAPHICS_READBACK_CVARS) + ["echo %s" % sentinel]
+            if callable(getattr(vc, "send_all", None)):
+                vc.send_all(query_cmds)
+            else:
+                for cmd in query_cmds:
+                    vc.send(cmd)
+            deadline = time.monotonic() + max(0.0, float(readback_timeout))
+            raw_out = ""
+            reached_sentinel = False
+            while True:
+                raw_out, _ = vc.text_since(mark)
+                if sentinel in raw_out:
+                    reached_sentinel = True
+                    break
+                if self._stopped or self._stop_event.is_set():
+                    break
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    break
+                time.sleep(min(0.05, remaining))
+            readback = _parse_convar_readback(raw_out, GRAPHICS_READBACK_CVARS)
+            if readback:
+                summary = " ".join(
+                    "%s=%s" % (name, readback[name])
+                    for name in GRAPHICS_READBACK_CVARS
+                    if name in readback
+                )
+                log.info("graphics profile readback (profile=%s): %s", profile, summary)
+            missing = [name for name in GRAPHICS_READBACK_CVARS if name not in readback]
+            if missing or not reached_sentinel:
+                log.warning(
+                    "graphics profile readback incomplete (profile=%s, sentinel=%s, missing=%s)",
+                    profile,
+                    reached_sentinel,
+                    missing,
+                )
+        except Exception as exc:  # noqa: BLE001 - readback failure must never fail recording
+            log.warning(
+                "graphics profile readback failed (profile=%s, non-fatal): %s",
+                profile,
+                exc,
+            )
+        return readback
 
     def apply_hud_mode(self) -> None:
         """Shape the on-screen HUD according to ``self.hud_mode`` (see docs)."""
@@ -1418,7 +1655,7 @@ class ReplayRenderer:
                 retryable=False,
             )
         try:
-            stats = probe_capture_stats(out, expected_fps=float(self.fps))
+            stats = probe_capture_stats(out, expected_fps=float(self.fps), duration_sec=got)
         except Exception as exc:  # noqa: BLE001 - observability must never fail recording
             log.warning("clip %d probe_capture_stats unexpected error (non-fatal): %s", index, exc)
             stats = None
@@ -1438,11 +1675,13 @@ class ReplayRenderer:
             if stats["dup_ratio"] > warn_ratio or stats["max_dup_run"] >= CAPTURE_MAX_DUP_RUN_WARN:
                 log.warning(
                     "clip %d high duplicate frames: dup_ratio=%.1f%% (threshold=%.1f%%) "
-                    "max_dup_run=%d eff_fps=%.1f/%s (%s)",
+                    "max_dup_run=%d (%d identical frames in a row, threshold>=%d) eff_fps=%.1f/%s (%s)",
                     index,
                     stats["dup_ratio"] * 100.0,
                     warn_ratio * 100.0,
                     stats["max_dup_run"],
+                    stats["max_dup_run"] + 1 if stats["max_dup_run"] > 0 else 1,
+                    CAPTURE_MAX_DUP_RUN_WARN,
                     stats["eff_fps"],
                     self.fps,
                     out,

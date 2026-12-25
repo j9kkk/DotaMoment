@@ -90,6 +90,9 @@ services:
       XDG_RUNTIME_DIR: /tmp/xdg-runtime
       PULSE_SERVER: unix:/tmp/pulse-native
       LIBVA_DRIVER_NAME: ${LIBVA_DRIVER_NAME:-}
+      MESA_SHADER_CACHE_DIR: ${MESA_SHADER_CACHE_DIR:-/data/shader_cache}
+      RENDERER_GRAPHICS_PROFILE: ${RENDERER_GRAPHICS_PROFILE:-balanced}
+      RENDERER_FPS_MAX: ${RENDERER_FPS_MAX:-120}
     volumes:
       - ./data:/data
       - ./templates:/templates:ro

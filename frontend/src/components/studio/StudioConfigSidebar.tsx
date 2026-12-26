@@ -30,6 +30,8 @@ export interface StudioConfigSidebarProps {
   onOpenTemplatePicker: (target: 'primary' | 'secondary', previewId?: string) => void;
   bgm: string;
   onChangeBgm: (bgm: string) => void;
+  bgmPickerOpen?: boolean;
+  onBgmPickerOpenChange?: (open: boolean) => void;
   dualExport: boolean;
   dualModeLabel: string;
   isCrossAspectDual: boolean;
@@ -87,6 +89,8 @@ export function StudioConfigSidebar({
   onOpenTemplatePicker,
   bgm,
   onChangeBgm,
+  bgmPickerOpen,
+  onBgmPickerOpenChange,
   dualExport,
   dualModeLabel,
   isCrossAspectDual,
@@ -251,6 +255,8 @@ export function StudioConfigSidebar({
         selectedTemplateId={templateId}
         defaultBgm={selectedTemplate.default_bgm}
         onChange={onChangeBgm}
+        pickerOpen={bgmPickerOpen}
+        onPickerOpenChange={onBgmPickerOpenChange}
       />
 
       {/* 3. 横竖屏双出 / 双模板联剪开关 */}

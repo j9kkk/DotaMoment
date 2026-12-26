@@ -1,269 +1,395 @@
-import { Music, Square, Volume2, VolumeX } from 'lucide-react';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { ArrowRightLeft, Music, Square, Volume2, VolumeX } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { resolveEffectiveTrackId, useBgmPlayer } from '../hooks/useBgmPlayer';
 import { useBgmCatalog } from '../services/templates';
+import { formatBgmMetaLine } from '../utils/bgmMeta';
 import { cn } from '../utils/cn';
+import { BgmPickerModal } from './BgmPickerModal';
 
-export interface BgmOption {
-  value: string;
-  label: string;
-  desc: string;
-  track?: string;
-  url?: string;
-  bpm?: number;
-}
-
-interface BgmPickerProps {
+export interface BgmPickerProps {
   value: string;
   selectedTemplateId?: string;
   defaultBgm?: string;
   onChange: (next: string) => void;
+  /** 可选受控弹窗开关（供移动端快捷栏等外部入口复用同一弹窗与音频实例） */
+  pickerOpen?: boolean;
+  onPickerOpenChange?: (open: boolean) => void;
 }
 
-export function BgmPicker({ value, defaultBgm, onChange }: BgmPickerProps) {
+export function BgmPicker({
+  value,
+  defaultBgm,
+  onChange,
+  pickerOpen,
+  onPickerOpenChange,
+}: BgmPickerProps) {
   const catalogItems = useBgmCatalog();
-  const audioRef = useRef<HTMLAudioElement | null>(null);
-  const [playingRowKey, setPlayingRowKey] = useState<string>('');
-  const [progressPct, setProgressPct] = useState<number>(0);
-  const [audioErr, setAudioErr] = useState<string>('');
+  const [internalOpen, setInternalOpen] = useState(false);
+  const triggerBtnRef = useRef<HTMLButtonElement | null>(null);
+  const lastTriggerElRef = useRef<HTMLElement | null>(null);
+  const prevOpenRef = useRef<boolean>(pickerOpen !== undefined ? pickerOpen : false);
+  const handledCloseRef = useRef<boolean>(false);
 
-  const options = useMemo<BgmOption[]>(() => {
-    const dynamicTracks: BgmOption[] = catalogItems.map((item) => {
-      const descParts = [
-        item.genre?.trim(),
-        item.mood?.trim(),
-        item.bpm ? `${Math.round(item.bpm)} BPM` : '',
-      ].filter(Boolean);
-      return {
-        value: item.id,
-        label: item.name || item.id,
-        desc: descParts.length > 0 ? descParts.join(' · ') : '精选免版税电竞配乐',
-        track: item.id,
-        url: item.preview_url || `/api/assets/bgm/${encodeURIComponent(item.id)}`,
-        bpm: item.bpm,
-      };
-    });
-    return [
-      { value: '', label: '跟随模板', desc: '使用所选模板内置节奏' },
-      ...dynamicTracks,
-      { value: 'none', label: '纯游戏原声', desc: '保留原汁原味击杀播报与技能音效' },
-    ];
-  }, [catalogItems]);
-
-  const stopAudio = () => {
-    const a = audioRef.current;
-    if (a) {
-      a.pause();
-      a.currentTime = 0;
-    }
-    setPlayingRowKey('');
-    setProgressPct(0);
-  };
-
-  useEffect(() => {
-    const onMediaPlay = (ev: Event) => {
-      const detail = (ev as CustomEvent<{ source?: string }>).detail;
-      if (detail?.source && detail.source !== 'bgm') {
-        stopAudio();
+  const isPickerOpen = pickerOpen !== undefined ? pickerOpen : internalOpen;
+  const setPickerOpen = useCallback(
+    (next: boolean) => {
+      if (pickerOpen === undefined) {
+        setInternalOpen(next);
       }
-    };
-    window.addEventListener('dm:media-play', onMediaPlay);
-    return () => {
-      window.removeEventListener('dm:media-play', onMediaPlay);
-      if (audioRef.current) {
-        audioRef.current.pause();
-        audioRef.current.src = '';
-        audioRef.current = null;
-      }
-    };
-  }, []);
+      onPickerOpenChange?.(next);
+    },
+    [pickerOpen, onPickerOpenChange],
+  );
 
-  const togglePreview = (rowKey: string, trackKey: string, explicitUrl?: string) => {
-    if (!trackKey) return;
-    setAudioErr('');
-
-    if (playingRowKey === rowKey) {
-      stopAudio();
-      return;
-    }
-
-    stopAudio();
-    window.dispatchEvent(new CustomEvent('dm:media-play', { detail: { source: 'bgm' } }));
-    const url = explicitUrl || `/api/assets/bgm/${encodeURIComponent(trackKey)}`;
-    try {
-      const audio = new Audio(url);
-      audioRef.current = audio;
-      audio.volume = 0.7;
-
-      audio.ontimeupdate = () => {
-        if (audio.duration && Number.isFinite(audio.duration)) {
-          setProgressPct(Math.min(100, (audio.currentTime / audio.duration) * 100));
-        }
-      };
-      audio.onended = () => {
-        setPlayingRowKey('');
-        setProgressPct(0);
-      };
-      audio.onerror = () => {
-        setPlayingRowKey('');
-        setProgressPct(0);
-        setAudioErr('试听音频加载失败，请确认服务端素材可用');
-      };
-
-      setPlayingRowKey(rowKey);
-      const p = audio.play();
-      if (p && typeof p.catch === 'function') {
-        p.catch(() => {
-          setPlayingRowKey('');
-          setProgressPct(0);
-          setAudioErr('浏览器拦截了自动播放，请再次点击试听');
-        });
-      }
-    } catch {
-      setPlayingRowKey('');
-      setAudioErr('当前环境不支持音频试听');
-    }
-  };
-
-  const templateTrack =
+  const templateTrackId =
     typeof defaultBgm === 'string' && defaultBgm.trim() && defaultBgm.trim() !== 'none'
       ? defaultBgm.trim()
       : '';
-  const templateTrackItem = templateTrack
-    ? catalogItems.find((item) => item.id === templateTrack)
-    : undefined;
+
+  const templateTrackItem = useMemo(
+    () => (templateTrackId ? catalogItems.find((item) => item.id === templateTrackId) : undefined),
+    [catalogItems, templateTrackId],
+  );
+
+  const effectiveTrackId = resolveEffectiveTrackId(value, templateTrackId);
+  const effectiveTrackItem = useMemo(
+    () => (effectiveTrackId ? catalogItems.find((item) => item.id === effectiveTrackId) : undefined),
+    [catalogItems, effectiveTrackId],
+  );
+
+  const player = useBgmPlayer({
+    activeValue: value,
+    templateTrackId,
+  });
+
+  const isAutoMode = value === '';
+  const isNoneMode = value === 'none';
+  const isCustomMode = !isAutoMode && !isNoneMode;
+
+  const restoreTriggerFocus = useCallback(() => {
+    const active = document.activeElement;
+    const insideModal =
+      active instanceof Element && Boolean(active.closest('[data-testid="bgm-picker-modal"]'));
+    if (insideModal || active === document.body) {
+      const remembered = lastTriggerElRef.current;
+      if (remembered && remembered.isConnected && remembered !== document.body) {
+        remembered.focus();
+        return;
+      }
+      triggerBtnRef.current?.focus();
+    }
+  }, []);
+
+  const { reconcileOnModalClose, reconcileOnSelect } = player;
+
+  const handleClosePicker = useCallback(() => {
+    handledCloseRef.current = true;
+    reconcileOnModalClose(value, templateTrackId);
+    setPickerOpen(false);
+    restoreTriggerFocus();
+  }, [reconcileOnModalClose, value, templateTrackId, setPickerOpen, restoreTriggerFocus]);
+
+  const handleModalSelect = useCallback(
+    (nextValue: string) => {
+      handledCloseRef.current = true;
+      reconcileOnSelect(nextValue, templateTrackId);
+      onChange(nextValue);
+      setPickerOpen(false);
+      restoreTriggerFocus();
+    },
+    [reconcileOnSelect, templateTrackId, onChange, setPickerOpen, restoreTriggerFocus],
+  );
+
+  // 捕获受控 pickerOpen 由外部从 true 直接变为 false 的关闭边沿，防止音频泄漏与状态失步
+  useEffect(() => {
+    const wasOpen = prevOpenRef.current;
+    prevOpenRef.current = isPickerOpen;
+
+    if (!wasOpen && isPickerOpen) {
+      handledCloseRef.current = false;
+      const active = document.activeElement;
+      lastTriggerElRef.current =
+        active instanceof HTMLElement && active !== document.body ? active : null;
+      return;
+    }
+
+    if (wasOpen && !isPickerOpen) {
+      if (!handledCloseRef.current) {
+        reconcileOnModalClose(value, templateTrackId);
+        restoreTriggerFocus();
+      }
+      handledCloseRef.current = false;
+    }
+  }, [isPickerOpen, reconcileOnModalClose, value, templateTrackId, restoreTriggerFocus]);
+
+  const handleQuickMode = (mode: 'auto' | 'custom' | 'none') => {
+    if (mode === 'custom') {
+      setPickerOpen(true);
+      return;
+    }
+    const nextValue = mode === 'auto' ? '' : 'none';
+    player.reconcileOnSelect(nextValue, templateTrackId);
+    onChange(nextValue);
+  };
+
+  const canPreviewSelected = Boolean(effectiveTrackId);
+  const isSummaryPlaying =
+    canPreviewSelected && player.isPlaying && player.playingTrackId === effectiveTrackId;
+
+  const summaryTitle = isNoneMode
+    ? '纯游戏原声'
+    : isAutoMode
+      ? templateTrackId
+        ? templateTrackItem?.name || templateTrackId
+        : '跟随模板'
+      : effectiveTrackItem?.name || value;
+
+  const summaryModeBadge = isNoneMode ? '原声' : isAutoMode ? '跟随模板' : '自选';
+
+  const summarySubtitle = isNoneMode
+    ? '保留原汁原味击杀播报与技能音效'
+    : isAutoMode && !templateTrackId
+      ? '当前模板无内置配乐（使用原声）'
+      : effectiveTrackItem
+        ? formatBgmMetaLine(effectiveTrackItem)
+        : isCustomMode
+          ? `自定义配乐（${value}）`
+          : '使用所选模板内置节奏';
+
+  const previewAriaTarget = isAutoMode ? '跟随模板' : summaryTitle;
+
+  const hasUnknownValue =
+    isCustomMode && !catalogItems.some((item) => item.id === value);
+
+  const handleToggleSummaryPreview = () => {
+    if (!effectiveTrackId) return;
+    const targetRowKey = isAutoMode ? '__auto__' : effectiveTrackId;
+    if (isSummaryPlaying) {
+      player.stopAudio();
+      return;
+    }
+    player.togglePreview({
+      rowKey: targetRowKey,
+      trackId: effectiveTrackId,
+      url: effectiveTrackItem?.preview_url,
+    });
+  };
 
   return (
     <div data-testid="bgm-picker" className="relative">
+      {/* 标题栏（对齐上方「包装模板 / 切换模板」） */}
       <div className="mb-1.5 flex items-center justify-between gap-2">
         <label htmlFor="bgm" className="!mb-0 inline-flex items-center gap-1.5">
           <Music className="h-3.5 w-3.5 text-[#f0b849]" />
           <span>背景音乐（BGM）</span>
         </label>
-        {playingRowKey && (
-          <button
-            type="button"
-            onClick={stopAudio}
-            className="inline-flex items-center gap-1 border-0 bg-transparent p-0 text-[11px] font-semibold text-[#ff8585] hover:text-white cursor-pointer"
-          >
-            <Square className="h-2.5 w-2.5 fill-current" />
-            停止试听
-          </button>
-        )}
+        <button
+          ref={triggerBtnRef}
+          type="button"
+          data-testid="open-bgm-picker"
+          onClick={() => setPickerOpen(true)}
+          className="inline-flex items-center gap-1 border-0 bg-transparent p-0 text-xs font-semibold text-[#f0b849] hover:text-[#ffd479] cursor-pointer"
+        >
+          <ArrowRightLeft className="h-3 w-3" />
+          <span>
+            切换配乐{catalogItems.length > 0 ? ` (${catalogItems.length})` : ''}
+          </span>
+        </button>
       </div>
 
-      {/* 隐藏同步 select，保持无障碍标签与表单语义 */}
+      {/* 隐藏同步 select，保持无障碍标签与表单语义（含未知 ID 兜底） */}
       <select
         id="bgm"
         name="bgm"
         value={value}
-        onChange={(e) => onChange(e.target.value)}
+        onChange={(e) => {
+          const next = e.target.value;
+          player.reconcileOnSelect(next, templateTrackId);
+          onChange(next);
+        }}
         className="sr-only"
       >
-        {options.map((opt) => (
-          <option key={opt.value} value={opt.value}>
-            {opt.label}
+        <option value="">跟随模板</option>
+        {catalogItems.map((item) => (
+          <option key={item.id} value={item.id}>
+            {item.name || item.id}
           </option>
         ))}
+        {hasUnknownValue && <option value={value}>{value}</option>}
+        <option value="none">纯游戏原声</option>
       </select>
 
-      <div className="grid grid-cols-1 gap-1.5">
-        {options.map((opt) => {
-          const rowKey = opt.value || '__auto__';
-          const isSelected = value === opt.value;
-          const previewKey = opt.value === '' ? templateTrack : opt.track || '';
-          const previewUrl = opt.value === '' ? templateTrackItem?.preview_url : opt.url;
-          const isPlaying = Boolean(previewKey) && playingRowKey === rowKey;
-          const isMute = opt.value === 'none';
-
-          return (
+      {/* 紧凑已选摘要卡 */}
+      <div
+        data-testid="bgm-summary-card"
+        data-bgm-active-mode={isNoneMode ? 'none' : isAutoMode ? 'auto' : 'custom'}
+        data-playing={isSummaryPlaying ? 'true' : 'false'}
+        className={cn(
+          'relative flex items-center gap-2.5 overflow-hidden rounded-xl border bg-[#08090e] p-2.5 transition',
+          isSummaryPlaying
+            ? 'border-[#f0b849]/50'
+            : 'border-white/10 hover:border-white/20',
+        )}
+      >
+        {isSummaryPlaying && (
+          <div
+            className="pointer-events-none absolute inset-x-0 bottom-0 h-0.5 bg-white/10"
+            aria-hidden="true"
+          >
             <div
-              key={opt.value || 'auto'}
-              data-bgm-row={opt.value || 'auto'}
-              data-playing={isPlaying ? 'true' : 'false'}
-              className={cn(
-                'relative flex items-center justify-between gap-2 overflow-hidden rounded-lg border px-2.5 py-2 transition',
-                isSelected
-                  ? 'border-[#e5484d]/60 bg-[#e5484d]/10'
-                  : 'border-white/8 bg-[#08090e] hover:border-white/20',
-              )}
-            >
-              {/* 试听进度底纹 */}
-              {isPlaying && (
-                <div
-                  className="pointer-events-none absolute inset-y-0 left-0 bg-[#f0b849]/12 transition-all duration-200"
-                  style={{ width: `${progressPct}%` }}
-                />
-              )}
+              className="h-full bg-[#f0b849] transition-all duration-200"
+              style={{ width: `${player.progressPct}%` }}
+            />
+          </div>
+        )}
 
-              <button
-                type="button"
-                onClick={() => onChange(opt.value)}
-                className="relative z-10 flex min-w-0 flex-1 items-center gap-2 border-0 bg-transparent p-0 text-left cursor-pointer"
+        <button
+          type="button"
+          onClick={() => setPickerOpen(true)}
+          className="flex min-w-0 flex-1 items-center gap-2.5 border-0 bg-transparent p-0 text-left cursor-pointer"
+        >
+          <span
+            className={cn(
+              'flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border transition',
+              isNoneMode
+                ? 'border-white/10 bg-white/[0.03] text-white/40'
+                : isSummaryPlaying
+                  ? 'border-[#f0b849]/55 bg-[#f0b849]/15 text-[#f0b849]'
+                  : 'border-white/10 bg-[#141722] text-[#f0b849]',
+            )}
+          >
+            {isNoneMode ? (
+              <VolumeX className="h-4 w-4" />
+            ) : (
+              <Music className="h-4 w-4" />
+            )}
+          </span>
+
+          <div className="min-w-0 flex-1">
+            <div className="flex items-center gap-1.5">
+              <span
+                className={cn(
+                  'shrink-0 rounded px-1.5 py-0.5 text-[9px] font-bold',
+                  isNoneMode
+                    ? 'bg-white/10 text-white/65'
+                    : isAutoMode
+                      ? 'bg-[#e5484d]/20 text-[#ff9390]'
+                      : 'bg-[#f0b849]/20 text-[#f0b849]',
+                )}
               >
-                <span
-                  className={cn(
-                    'h-2 w-2 shrink-0 rounded-full',
-                    isSelected ? 'bg-[#e5484d] shadow-[0_0_8px_#e5484d]' : 'bg-white/20',
-                  )}
-                />
-                <div className="min-w-0 flex-1">
-                  <div className="flex items-center gap-1.5 text-xs font-semibold text-white">
-                    <span>{opt.label}</span>
-                    {opt.value === '' && templateTrack && (
-                      <span className="text-[10px] font-normal text-white/45">
-                        ({templateTrackItem?.name || templateTrack})
-                      </span>
-                    )}
-                    {opt.bpm ? (
-                      <span className="text-[10px] font-normal text-white/40 dm-tnum">
-                        {Math.round(opt.bpm)} BPM
-                      </span>
-                    ) : null}
-                  </div>
-                  <div className="truncate text-[10px] text-white/45">{opt.desc}</div>
-                </div>
-              </button>
-
-              {previewKey ? (
-                <button
-                  type="button"
-                  onClick={() => togglePreview(rowKey, previewKey, previewUrl)}
-                  aria-label={isPlaying ? `暂停试听 ${opt.label}` : `试听 ${opt.label}`}
-                  title={isPlaying ? '暂停试听' : `试听 ${opt.label}`}
-                  className={cn(
-                    'relative z-10 inline-flex h-7 shrink-0 items-center gap-1 rounded-md border px-2 text-[11px] font-semibold transition cursor-pointer',
-                    isPlaying
-                      ? 'border-[#f0b849]/50 bg-[#f0b849]/15 text-[#f0b849]'
-                      : 'border-white/10 bg-white/[0.04] text-white/75 hover:border-white/25 hover:text-white',
-                  )}
-                >
-                  {isPlaying ? (
-                    <>
-                      <Square className="h-2.5 w-2.5 fill-current" />
-                      <span>停止</span>
-                    </>
-                  ) : (
-                    <>
-                      <Volume2 className="h-3 w-3" />
-                      <span>试听</span>
-                    </>
-                  )}
-                </button>
-              ) : isMute ? (
-                <span className="relative z-10 pr-1 text-white/30" aria-hidden="true">
-                  <VolumeX className="h-3.5 w-3.5" />
-                </span>
-              ) : null}
+                {summaryModeBadge}
+              </span>
+              <span
+                className="min-w-0 flex-1 truncate text-xs font-bold text-white"
+                title={summaryTitle}
+              >
+                {summaryTitle}
+              </span>
             </div>
-          );
-        })}
+            <div className="mt-0.5 truncate text-[11px] text-white/50 dm-tnum">
+              {summarySubtitle}
+            </div>
+          </div>
+        </button>
+
+        {canPreviewSelected && (
+          <button
+            type="button"
+            onClick={handleToggleSummaryPreview}
+            aria-label={
+              isSummaryPlaying
+                ? `暂停试听 ${previewAriaTarget}`
+                : `试听 ${previewAriaTarget}`
+            }
+            title={isSummaryPlaying ? '停止试听' : `试听 ${previewAriaTarget}`}
+            className={cn(
+              'inline-flex h-7 shrink-0 items-center gap-1 rounded-md border px-2 text-[11px] font-semibold transition cursor-pointer',
+              isSummaryPlaying
+                ? 'border-[#f0b849]/50 bg-[#f0b849]/15 text-[#f0b849]'
+                : 'border-white/10 bg-white/[0.04] text-white/75 hover:border-white/25 hover:text-white',
+            )}
+          >
+            {isSummaryPlaying ? (
+              <>
+                <Square className="h-2.5 w-2.5 fill-current" />
+                <span>停止</span>
+              </>
+            ) : (
+              <>
+                <Volume2 className="h-3 w-3" />
+                <span>试听</span>
+              </>
+            )}
+          </button>
+        )}
       </div>
 
-      {audioErr && (
+      {/* 语义化三态快捷分段条 */}
+      <div
+        role="group"
+        aria-label="背景音乐快捷模式"
+        className="mt-1.5 grid grid-cols-3 gap-1 rounded-lg border border-white/[0.08] bg-[#08090e] p-1"
+      >
+        <button
+          type="button"
+          data-testid="bgm-quick-auto"
+          aria-pressed={isAutoMode}
+          onClick={() => handleQuickMode('auto')}
+          className={cn(
+            'rounded-md border-0 py-1 text-[11px] font-semibold transition cursor-pointer',
+            isAutoMode
+              ? 'bg-[#e5484d]/20 text-white shadow-[inset_0_0_0_1px_rgba(229,72,77,0.45)]'
+              : 'bg-transparent text-white/60 hover:bg-white/[0.05] hover:text-white',
+          )}
+        >
+          跟随模板
+        </button>
+        <button
+          type="button"
+          data-testid="bgm-quick-custom"
+          aria-pressed={isCustomMode}
+          onClick={() => handleQuickMode('custom')}
+          className={cn(
+            'rounded-md border-0 py-1 text-[11px] font-semibold transition cursor-pointer',
+            isCustomMode
+              ? 'bg-[#f0b849]/20 text-[#ffd479] shadow-[inset_0_0_0_1px_rgba(240,184,73,0.45)]'
+              : 'bg-transparent text-white/60 hover:bg-white/[0.05] hover:text-white',
+          )}
+        >
+          曲库自选
+        </button>
+        <button
+          type="button"
+          data-testid="bgm-quick-none"
+          aria-pressed={isNoneMode}
+          onClick={() => handleQuickMode('none')}
+          className={cn(
+            'rounded-md border-0 py-1 text-[11px] font-semibold transition cursor-pointer',
+            isNoneMode
+              ? 'bg-white/15 text-white shadow-[inset_0_0_0_1px_rgba(255,255,255,0.22)]'
+              : 'bg-transparent text-white/60 hover:bg-white/[0.05] hover:text-white',
+          )}
+        >
+          纯游戏原声
+        </button>
+      </div>
+
+      {!isPickerOpen && player.audioError && (
         <div className="mt-1.5 text-[11px] text-[#ff9390]" role="alert">
-          {audioErr}
+          {player.audioError}
         </div>
       )}
+
+      <BgmPickerModal
+        open={isPickerOpen}
+        value={value}
+        templateTrackId={templateTrackId}
+        templateTrackItem={templateTrackItem}
+        catalogItems={catalogItems}
+        player={player}
+        onSelect={handleModalSelect}
+        onClose={handleClosePicker}
+      />
     </div>
   );
 }

@@ -243,16 +243,19 @@ describe('M3 Clean-Slate: runtime catalog, dynamic BGM, TemplatePicker v2, zero-
     await waitFor(() => {
       expect(screen.getAllByText('霓虹超频（动态曲目）').length).toBeGreaterThan(0);
     });
-    expect(screen.getByText('synthwave · cyber · 138 BPM')).toBeInTheDocument();
+    // 摘要卡展示中文流派/情绪、BPM 与时长（不暴露 raw snake_case）
+    expect(screen.getByText('合成器浪潮 · 赛博 · 138 BPM · 2:00')).toBeInTheDocument();
 
-    const row = document.querySelector('[data-bgm-row="neon_hyperdrive"] button') as HTMLButtonElement;
-    expect(row).not.toBeNull();
-    fireEvent.click(row);
-    expect(onChange).toHaveBeenCalledWith('neon_hyperdrive');
+    // 打开曲库弹窗进行试听与选用
+    fireEvent.click(screen.getByTestId('open-bgm-picker'));
 
     // Preview button uses backend preview_url directly
     fireEvent.click(screen.getByRole('button', { name: '试听 霓虹超频（动态曲目）' }));
     expect(audioSpy).toHaveBeenCalledWith('/api/assets/bgm/neon_hyperdrive');
+
+    const chooseBtn = screen.getByRole('button', { name: '选用 霓虹超频（动态曲目）' });
+    fireEvent.click(chooseBtn);
+    expect(onChange).toHaveBeenCalledWith('neon_hyperdrive');
   });
 
   it('aligns TemplatePicker v2 with real full-list backend Recommendations (reasons[]) and filters matched items only', () => {

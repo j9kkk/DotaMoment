@@ -423,18 +423,23 @@ describe('Jobs page', () => {
       <BgmPicker value="" selectedTemplateId="cinema-combat-16x9" onChange={onChange} />,
     );
 
-    // 点击“试听 史诗电竞”
+    // 打开 BGM 曲库弹窗
+    await user.click(screen.getByTestId('open-bgm-picker'));
+
+    // 点击“试听 史诗电竞”（点曲目行仅试听不关窗）
     await user.click(screen.getByRole('button', { name: '试听 史诗电竞' }));
     expect(constructedUrls).toContain('/api/assets/bgm/epic');
     expect(playSpy).toHaveBeenCalledTimes(1);
+    expect(screen.getByTestId('bgm-picker-modal')).toBeInTheDocument();
 
     // 再次点击停止试听
     await user.click(screen.getByRole('button', { name: '暂停试听 史诗电竞' }));
     expect(pauseSpy).toHaveBeenCalled();
 
-    // 选择“电音高燃”
-    await user.click(screen.getByRole('button', { name: /^电音高燃/ }));
+    // 点击“选用 电音高燃”提交选中并关闭弹窗
+    await user.click(screen.getByRole('button', { name: '选用 电音高燃' }));
     expect(onChange).toHaveBeenCalledWith('edm');
+    expect(screen.queryByTestId('bgm-picker-modal')).not.toBeInTheDocument();
 
     vi.unstubAllGlobals();
   });

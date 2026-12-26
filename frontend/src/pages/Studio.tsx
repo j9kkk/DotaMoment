@@ -170,6 +170,7 @@ export function Studio() {
   const [templatePickerTarget, setTemplatePickerTarget] = useState<'primary' | 'secondary'>(
     'primary',
   );
+  const [bgmPickerOpen, setBgmPickerOpen] = useState(false);
 
   // Phase 4: 赛后自动监测未读提醒（监测配置已迁移至 /settings 设置页）
   const [watchAlerts, setWatchAlerts] = useState<WatchAlert[]>([]);
@@ -1160,6 +1161,7 @@ export function Studio() {
             setTemplatePreviewId(undefined);
             setTemplatePickerOpen(true);
           }}
+          onOpenBgmPicker={() => setBgmPickerOpen(true)}
           templatesCount={templates.length}
           onToggleDualExport={() => {
             userModifiedDraftRef.current = true;
@@ -1227,6 +1229,8 @@ export function Studio() {
               userModifiedDraftRef.current = true;
               setBgm(nextBgm);
             }}
+            bgmPickerOpen={bgmPickerOpen}
+            onBgmPickerOpenChange={setBgmPickerOpen}
             dualExport={dualExport}
             dualModeLabel={dualModeLabel}
             isCrossAspectDual={isCrossAspectDual}

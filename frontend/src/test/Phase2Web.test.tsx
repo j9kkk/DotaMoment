@@ -780,6 +780,8 @@ describe('Phase 2 Web Frontend Upgrades', () => {
     );
 
     await user.click(screen.getByRole('button', { name: '试听 跟随模板' }));
+    // 打开 BGM 曲库弹窗核对单行高亮（auto 与 epic 不双高亮）
+    await user.click(screen.getByTestId('open-bgm-picker'));
     const autoRow = document.querySelector('[data-bgm-row="auto"]');
     const epicRow = document.querySelector('[data-bgm-row="epic"]');
     expect(autoRow).toHaveAttribute('data-playing', 'true');
@@ -789,6 +791,7 @@ describe('Phase 2 Web Frontend Upgrades', () => {
     await user.click(screen.getAllByRole('button', { name: '播样片' })[0]);
     expect(pauseSpy).toHaveBeenCalled();
     expect(autoRow).toHaveAttribute('data-playing', 'false');
+    expect(screen.getByTestId('bgm-summary-card')).toHaveAttribute('data-playing', 'false');
     vi.unstubAllGlobals();
 
     // HeroPortrait alias & src change reset

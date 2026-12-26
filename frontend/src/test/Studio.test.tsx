@@ -286,4 +286,128 @@ describe('Studio page', () => {
     expect(formatMatchMode(2, 2)).toBe('锦标赛 · 队长模式');
     expect(formatMatchMode(22)).toBe('天梯/全选');
   });
+
+  it('mobile quick-config "换 BGM" opens shared BgmPickerModal, updates Studio bgm state and prevents default preset override', async () => {
+    const user = userEvent.setup();
+    const presetsDeferred: { resolve?: (res: Response) => void } = {};
+    const estimateBgms: string[] = [];
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url === '/api/auth/me') {
+        return jsonResponse({
+          auth_enabled: true,
+          authenticated: true,
+          is_guest: false,
+          guest_id: '',
+          user: { id: 'u1', email: 'u1@example.com', role: 'user' },
+          balance: 100,
+          frozen: 0,
+          subscription: null,
+          guest_quota: { day: '2026-12-26', used: 0, limit: 2, remaining: 2 },
+          features: {
+            dev_login_enabled: false,
+            wechat_web_enabled: false,
+            wechat_mp_enabled: false,
+            payment_provider: 'sandbox',
+          },
+        });
+      }
+      if (url === '/api/templates') {
+        return jsonResponse({
+          default_template_id: 'cinema-combat-16x9',
+          templates: [
+            {
+              id: 'cinema-combat-16x9',
+              name: '电影级战斗混剪 (16:9)',
+              description: '高燃混剪',
+              aspect: '16:9',
+              width: 1920,
+              height: 1080,
+              fps: 60,
+              is_default: true,
+              default_bgm: 'epic',
+            },
+          ],
+        });
+      }
+      if (url === '/api/billing/plans') {
+        return jsonResponse({ plans: [], pricing: { premium_template_ids: [] } });
+      }
+      if (url === '/api/me/presets') {
+        return new Promise<Response>((resolve) => {
+          presetsDeferred.resolve = resolve;
+        });
+      }
+      if (url === '/api/me/watch/alerts') {
+        return jsonResponse({ items: [] });
+      }
+      if (url === '/api/billing/estimate') {
+        const body = JSON.parse(String(init?.body || '{}')) as { bgm?: string };
+        estimateBgms.push(String(body.bgm ?? ''));
+        return jsonResponse({
+          allowed: true,
+          billing_mode: 'free',
+          cost_credits: 0,
+          available_credits: 0,
+          plan_used: 'free',
+        });
+      }
+      if (url.startsWith('/api/jobs?')) return jsonResponse([]);
+      return jsonResponse({});
+    });
+
+    render(
+      <MemoryRouter initialEntries={['/studio']}>
+        <AuthProvider>
+          <Studio />
+        </AuthProvider>
+      </MemoryRouter>,
+    );
+
+    const mobileSummary = await screen.findByTestId('mobile-render-summary');
+    expect(mobileSummary).toHaveTextContent('BGM: 跟随模板');
+
+    // Expand mobile quick-config bar and click "换 BGM"
+    await user.click(screen.getByRole('button', { name: '快捷设置' }));
+    await user.click(screen.getByTestId('mobile-open-bgm-picker'));
+
+    // Shared modal opens
+    const modal = await screen.findByTestId('bgm-picker-modal');
+    expect(modal).toBeInTheDocument();
+
+    // Select "电音高燃" (edm from test setup catalog)
+    await user.click(screen.getByRole('button', { name: '选用 电音高燃' }));
+
+    expect(screen.queryByTestId('bgm-picker-modal')).not.toBeInTheDocument();
+    expect(mobileSummary).toHaveTextContent('BGM: 电音高燃');
+    expect(screen.getByTestId('bgm-summary-card')).toHaveTextContent('电音高燃');
+
+    // Now resolve late default preset with a different BGM -> must NOT override user-modified bgm
+    presetsDeferred.resolve?.(
+      jsonResponse({
+        items: [
+          {
+            preset_id: 'p_default',
+            name: '默认预设',
+            is_default: true,
+            template_ids: ['cinema-combat-16x9'],
+            quality: 'social',
+            bgm: 'hype',
+            watermark: true,
+            show_callout: true,
+            custom_tag: '',
+          },
+        ],
+        max_presets: 5,
+      }),
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId('preset-p_default')).toBeInTheDocument();
+      expect(estimateBgms).toContain('edm');
+    });
+    expect(mobileSummary).toHaveTextContent('BGM: 电音高燃');
+    expect(screen.getByTestId('bgm-summary-card')).toHaveTextContent('电音高燃');
+  });
 });

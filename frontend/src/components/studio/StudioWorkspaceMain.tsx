@@ -42,6 +42,7 @@ export interface StudioWatchAndMobileProps {
   mobileQuickConfigOpen: boolean;
   onToggleMobileQuickConfig: () => void;
   onOpenPrimaryTemplatePicker: () => void;
+  onOpenBgmPicker: () => void;
   templatesCount: number;
   onToggleDualExport: () => void;
   onToggleQuality: () => void;
@@ -67,6 +68,7 @@ export function StudioWatchAndMobileBanners({
   mobileQuickConfigOpen,
   onToggleMobileQuickConfig,
   onOpenPrimaryTemplatePicker,
+  onOpenBgmPicker,
   templatesCount,
   onToggleDualExport,
   onToggleQuality,
@@ -242,6 +244,14 @@ export function StudioWatchAndMobileBanners({
               onClick={onOpenPrimaryTemplatePicker}
             >
               切换模板
+            </button>
+            <button
+              type="button"
+              data-testid="mobile-open-bgm-picker"
+              className="dm-btn secondary sm"
+              onClick={onOpenBgmPicker}
+            >
+              换 BGM
             </button>
             <button
               type="button"
